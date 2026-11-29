@@ -82057,6 +82057,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 _tl_r.font.name = 'Arial'
                 _tl_r.font.size = Pt(10)
                 _tl_r.font.color.rgb = RGBColor(0x71, 0x80, 0x96)
+                format_governance_front_matter(_tl, _tl_r)
             doc.add_page_break()
         except Exception as _toc_docx_err:
             print(f'DOCX TOC (non-fatal): {_toc_docx_err}', flush=True)
@@ -82155,6 +82156,28 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             rtl_elem = parse_xml(f'<w:rtl {nsdecls("w")} w:val="1"/>')
             rPr.append(rtl_elem)
     
+    def format_governance_front_matter(paragraph, run):
+        if governance_headings is None or not is_arabic:
+            return
+        from unicodedata import bidirectional
+
+        strong = [d for char in run.text if (d := bidirectional(char)) in ('R', 'AL', 'L')]
+        rtl = bool(strong and strong[0] != 'L')
+        props = paragraph._p.get_or_add_pPr()
+        props.insert_element_before(
+            parse_xml(f'<w:bidi {nsdecls("w")} w:val="{int(rtl)}"/>'),
+            'w:spacing', 'w:ind', 'w:jc')
+        if paragraph.alignment != WD_ALIGN_PARAGRAPH.CENTER:
+            props.get_or_add_jc().set(qn('w:val'), 'start' if rtl else 'right')
+        # Mixed names and credits keep Unicode's intrinsic run directions.
+        if not strong or all((d != 'L') == rtl for d in strong):
+            run.font.rtl = rtl
+        props = run._r.get_or_add_rPr()
+        props.rFonts.set(qn('w:cs'), run.font.name)
+        props.append(parse_xml(
+            f'<w:szCs {nsdecls("w")} w:val="{int(run.font.size.pt * 2)}"/>'))
+        run.font.cs_bold = run.bold
+
     def set_rtl_run(run):
         """Set RTL on a single run."""
         if not is_arabic:
@@ -82534,8 +82557,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                         else:
                             paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         
-        # Add spacing after table
-        doc.add_paragraph()
+        # Retain the generated spacer so the caller can identify it at the end of the body.
+        return doc.add_paragraph()
     
     # ── DOCX Cover Page ─────────────────────────────────────────────────────
     import datetime as _dt_docx
@@ -82783,6 +82806,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             bar_p.paragraph_format.space_after  = Pt(0)
             bar_p.paragraph_format.left_indent  = Inches(-1.0)
             bar_p.paragraph_format.right_indent = Inches(-1.0)
+            format_governance_front_matter(bar_p, bar_run)
 
             doc.add_paragraph()  # spacer
 
@@ -82811,6 +82835,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             title_run.font.color.rgb = RGBColor(0x1D, 0x2B, 0x4F)
             title_p.paragraph_format.space_before = Pt(18)
             title_p.paragraph_format.space_after  = Pt(4)
+            format_governance_front_matter(title_p, title_run)
 
             # ── Domain subtitle ───────────────────────────────────────────────
             sub_p = doc.add_paragraph()
@@ -82820,6 +82845,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             sub_run.font.size = Pt(13)
             sub_run.font.color.rgb = RGBColor(0x44, 0x54, 0x63)
             sub_p.paragraph_format.space_after = Pt(6)
+            format_governance_front_matter(sub_p, sub_run)
 
             # ── Orange accent divider rule ────────────────────────────────────
             rule_p = doc.add_paragraph()
@@ -82896,6 +82922,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 vr = vp.add_run(_val)
                 vr.font.name = 'Arial'
                 vr.font.size = Pt(10)
+                format_governance_front_matter(lp, lr)
+                format_governance_front_matter(vp, vr)
                 # Shading
                 for _ci, _cell in enumerate(row.cells):
                     shd_fill = 'F3F4F6' if _ri % 2 == 0 else 'F8F9FA'
@@ -82932,6 +82960,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             tl_run.font.size = Pt(10)
             tl_run.font.color.rgb = RGBColor(0x1D, 0x2B, 0x4F)
             tagline_p.paragraph_format.space_before = Pt(8)
+            format_governance_front_matter(tagline_p, tl_run)
 
             # ── Page break before body ────────────────────────────────────────
             doc.add_page_break()
@@ -84567,6 +84596,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         _docx_rep.append(_dl2)
     content = '\n'.join(_docx_rep)
     
+    last_table_spacer = None
     lines = [] if (_docx_is_strategy or _docx_professional) else content.split('\n')
     i = 0
     
@@ -84588,7 +84618,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 table_data, new_idx = parse_markdown_table(lines, i)
                 table_data = _normalize_export_table_rows(table_data)
                 if table_data and len(table_data) >= 2:  # Need header + at least 1 data row
-                    add_table_to_doc(doc, table_data, lang)
+                    last_table_spacer = add_table_to_doc(doc, table_data, lang)
                 elif table_data and len(table_data) == 1:
                     # Header-only table — skip it silently (data rows were stripped)
                     print(f"DOCX: Skipping header-only table: {table_data[0][:3]}...", flush=True)
@@ -84840,6 +84870,14 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 pass
             i += 1
     
+    if (governance_headings is not None and last_table_spacer is not None
+            and last_table_spacer._p.getnext() is doc._element.body.sectPr):
+        # Word lays out a final paragraph mark after a table. Keep it without
+        # reserving a normal text line or inter-table spacing on another page.
+        fmt = last_table_spacer.paragraph_format
+        fmt.space_before = fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(0.05)  # one twip, only on this empty paragraph
+
     # PR-CY51 — strategy exports must never silently emit raw sections 1–7.
     # An active saved preserve context refuses model_context before the
     # ordinary professional-tuple RuntimeError.

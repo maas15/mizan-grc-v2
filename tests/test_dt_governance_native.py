@@ -687,6 +687,51 @@ def test_native_heading_association(production_app, native_sections, evidence_di
                for err in observations["exchanged_headings"]["blocking_errors"])
 
 
+def _check_governance_front_matter(doc):
+    import re
+    from docx.oxml.ns import qn
+
+    def check(paragraph, rtl, alignment):
+        props = paragraph._p.pPr
+        assert props.find(qn("w:bidi")).get(qn("w:val")) == str(int(rtl))
+        assert props.jc.get(qn("w:val")) == alignment
+
+    paragraphs = {p.text: p for p in doc.paragraphs}
+    for text in ("جهة الاختبار", "الحوكمة • المخاطر • الامتثال"):
+        check(paragraphs[text], True, "center")
+    for text in ("نموذج الحوكمة", "التحول الرقمي", "هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي."):
+        check(paragraphs[text], True, "start")
+    rows = doc.tables[0].rows
+    assert [row.cells[0].text for row in rows] == [
+        "نوع الوثيقة", "القطاع", "التصنيف", "الإصدار", "الحالة", "تاريخ الإعداد", "أعد بواسطة"]
+    values = [row.cells[1].text for row in rows]
+    assert values[:5] == ["نموذج الحوكمة", "بلدي", "سري", "1.0", "مسودة"]
+    assert re.fullmatch(r"[0-9]{2} [^\W\d_]+ [0-9]{4}", values[5])
+    assert values[6] == "منصة ميزان GRC"
+    for row in rows:
+        label, value = (cell.paragraphs[0] for cell in row.cells)
+        check(label, True, "start")
+        ltr = label.text in ("الإصدار", "تاريخ الإعداد")
+        check(value, not ltr, "right" if ltr else "start")
+        if ltr:
+            assert all(run.font.rtl is False for run in value.runs if run.text)
+
+
+def test_governance_final_prose_keeps_normal_spacing(production_app, native_sections):
+    from docx import Document
+    from release_engine_v3.rel31_authority import rel3_export_authoritative
+
+    closing = "خاتمة حوكمة التحول الرقمي."
+    native_sections["raci"] += "\n\n" + closing
+    result, evidence = rel3_export_authoritative(
+        "docx", _artifact(native_sections), backend=_fresh_backend(production_app),
+        flags=FLAGS, export_kwargs=EXPORT_KWARGS)
+    assert evidence.export_return_allowed, evidence.blocking_errors
+    doc = Document(BytesIO(result.docx_bytes))
+    assert doc.paragraphs[-1].text == closing
+    assert not doc.element.body.xpath('./w:p/w:pPr/w:spacing[@w:line="1"]')
+
+
 def _check_downloaded_governance_docx(raw, headings, sections):
     """Independently read actual TOC paragraphs and each heading's following table."""
     from docx import Document
@@ -695,6 +740,15 @@ def _check_downloaded_governance_docx(raw, headings, sections):
     from docx.oxml.ns import qn
 
     doc = Document(BytesIO(raw))
+    _check_governance_front_matter(doc)
+    # Only the writer's structural paragraph after the final table is compact.
+    final_mark = doc.paragraphs[-1]
+    assert final_mark.text == ""
+    assert final_mark._p.getprevious().tag == qn("w:tbl")
+    assert final_mark._p.getnext().tag == qn("w:sectPr")
+    compact = doc.element.body.xpath(
+        './w:p[w:pPr/w:spacing[@w:before="0" and @w:after="0" and @w:line="1" and @w:lineRule="exact"]]')
+    assert compact == [final_mark._p]
     entries = [p for p in doc.paragraphs if p._p.xpath(
         './w:pPr/w:pBdr/w:bottom[@w:val="dotted"]')]
     numbered = [p.text for p in entries]
