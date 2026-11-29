@@ -15,6 +15,8 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -932,3 +934,214 @@ def test_owned_saved_governance_delivery_and_reuse(
     finally:
         canonical_document._ARTIFACT_REGISTRY.pop(key, None)
         _save_json(evidence_dir / "observations.json", observations)
+
+
+def _history_popup_request(page_html, document_response, record, fmt, *, no_token=False):
+    """Execute rendered page/popup scripts in separate windows, capturing transport only.
+
+    Node supplies the JS engine without npm dependencies. The popup must compose
+    its own headers: the parent window's real base.html fetch wrapper is executed
+    but is deliberately not inherited by the popup. Browser layout, networking,
+    and polling are outside this harness; the captured POST is exercised against
+    the protected Flask application below.
+    """
+    class Scripts(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.scripts, self.meta_token, self.current = [], "", None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "script" and "src" not in attrs:
+                self.current = []
+            elif tag == "meta" and attrs.get("name") == "csrf-token":
+                self.meta_token = attrs.get("content", "")
+
+        def handle_data(self, data):
+            if self.current is not None:
+                self.current.append(data)
+
+        def handle_endtag(self, tag):
+            if tag == "script" and self.current is not None:
+                self.scripts.append("".join(self.current))
+                self.current = None
+
+    parsed = Scripts()
+    parsed.feed(page_html)
+    parsed.close()
+    node = shutil.which("node")
+    assert node, "Node.js is required to exercise the actual history popup JavaScript"
+    runner = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const requests = [], alerts = [], errors = [], reads = [];
+let popup, popupHtml = '';
+const consoleStub = {log() {}, error(...args) { errors.push(args.map(String).join(' ')); }};
+const parent = {
+    Headers, console: consoleStub,
+    localStorage: {getItem() { return null; }},
+    XMLHttpRequest: function() {},
+    document: {
+        documentElement: {setAttribute() {}},
+        querySelectorAll() { return []; },
+        querySelector(selector) {
+            if (selector !== 'meta[name="csrf-token"]') throw Error('Unexpected selector: ' + selector);
+            return {getAttribute() { return input.metaToken; }};
+        }
+    },
+    fetch: async function(url, options = {}) {
+        reads.push({url, method: options.method || 'GET'});
+        if (url !== '/api/document/strategy/' + input.record) throw Error('Unexpected document read: ' + url);
+        return {headers: new Headers(input.responseHeaders), json: async () => input.document};
+    },
+    open() {
+        popup = {
+            Headers, console: consoleStub, location: {href: ''},
+            alert(message) { alerts.push(String(message)); },
+            setTimeout() {},
+            fetch: async function(url, options) {
+                requests.push({url, ...options, headers: Object.fromEntries(new Headers(options.headers))});
+                return {status: 200, json: async () => ({task_id: 'captured-transport'})};
+            },
+            document: {
+                write(text) { popupHtml += text; },
+                close() {
+                    const scripts = /<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi;
+                    for (const match of popupHtml.matchAll(scripts)) {
+                        vm.runInContext(match[1], popup, {timeout: 2000});
+                    }
+                }
+            }
+        };
+        popup.window = popup;
+        vm.createContext(popup);
+        return popup;
+    }
+};
+parent.window = parent;
+parent.XMLHttpRequest.prototype.open = function() {};
+parent.XMLHttpRequest.prototype.send = function() {};
+vm.createContext(parent);
+(async () => {
+    for (const script of input.scripts) vm.runInContext(script, parent, {timeout: 2000});
+    parent.viewDocument('strategy', input.record);
+    await new Promise(setImmediate);
+    if (!popup || typeof popup.downloadDoc !== 'function') throw Error('History did not create an export popup: ' + errors);
+    popup.downloadDoc(input.format);
+    await new Promise(setImmediate);
+    process.stdout.write(JSON.stringify({requests, alerts, errors, reads}));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [node, "-e", runner],
+        input=json.dumps({
+            "scripts": parsed.scripts,
+            "metaToken": "" if no_token else parsed.meta_token,
+            "responseHeaders": {} if no_token else dict(document_response.headers),
+            "document": document_response.get_json(), "record": record, "format": fmt,
+        }),
+        text=True, encoding="utf-8", capture_output=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    result = json.loads(result.stdout)
+    assert not result["errors"], result
+    assert result["reads"] == [{"url": f"/api/document/strategy/{record}", "method": "GET"}]
+    return result
+
+
+@pytest.mark.parametrize("fmt", ["docx", "pdf"])
+def test_history_popup_governance_export_with_csrf(
+        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt):
+    """Use popup-composed requests with the real CSRF hook and native exports."""
+    from contextlib import closing
+    from mizan_correction_support import client_for, wait_terminal
+    from release_engine_v3 import canonical_document
+    from release_engine_v3.rel33_governance_evidence import evaluate_governance_export_evidence
+
+    app = production_app
+    db = str(tmp_path / "history-governance.db")
+    monkeypatch.setattr(app.config, "DB_PATH", db)
+    monkeypatch.setenv("DATABASE_PATH", db)
+    app.init_db()
+    owner, record = 101, 10101
+    key = f"saved-governance:{owner}:{record}"
+    monkeypatch.delitem(canonical_document._ARTIFACT_REGISTRY, key, raising=False)
+    text = "\n\n".join(native_sections[k].strip() for k in SECTION_KEYS)
+    with closing(app.get_db_direct()) as conn, conn:
+        conn.execute("INSERT INTO users (id,username,email,password_hash) VALUES (?,?,?,?)",
+                     (owner, "history-governance", "history-governance@example.invalid", "synthetic"))
+        conn.execute("INSERT INTO strategies (id,user_id,domain,language,generation_mode,artifact_status,"
+                     "org_name,sector,content,sections_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (record, owner, "dt", "ar", "drafting", "draft", "جهة الاختبار", "بلدي", text,
+                      json.dumps(dict(native_sections, _document_type="governance_model"))))
+    client = client_for(app, owner)  # Authentication only; do not use the header-injecting post() helper.
+    observations = {}
+    try:
+        page = client.get("/history?lang=ar")
+        assert page.status_code == 200
+        # Keep the already-rendered page's meta token stale. The owned GET must
+        # provide the current token rather than copying the old page snapshot.
+        current_token = "history-current-session-csrf"
+        with client.session_transaction() as session:
+            session["csrf_token"] = current_token
+        document = client.get(f"/api/document/strategy/{record}")
+        assert document.status_code == 200 and document.json["success"]
+        assert document.headers["X-CSRFToken"] == current_token
+        captured = _history_popup_request(page.get_data(as_text=True), document, record, fmt)
+        assert not captured["alerts"] and len(captured["requests"]) == 1, captured
+        request = captured["requests"][0]
+        assert request["url"] == f"/api/generate-{fmt}-async"
+        assert request["headers"].get("x-csrftoken") == current_token, request["headers"]
+        assert request["method"] == "POST" and request["credentials"] == "same-origin"
+        payload = json.loads(request["body"])
+        assert (payload["artifact_type"], payload["artifact_id"], payload["content"]) == (
+            "strategy", record, document.json["content"])
+
+        empty = _history_popup_request(page.get_data(as_text=True), document, record, fmt, no_token=True)
+        assert not empty["requests"] and len(empty["alerts"]) == 1, empty
+        # Keep the real session/cookie and request body; only alter the captured
+        # header. Missing and invalid tokens must fail before a task is created.
+        with closing(app.get_db_direct()) as conn:
+            initial_tasks = conn.execute("SELECT COUNT(*) FROM export_tasks").fetchone()[0]
+        observations["csrf_rejections"] = {}
+        for label, token in (("missing", None), ("invalid", "wrong-history-csrf")):
+            headers = dict(request["headers"])
+            headers.pop("x-csrftoken")
+            if token is not None:
+                headers["X-CSRFToken"] = token
+            rejected = client.post(request["url"], data=request["body"], headers=headers, buffered=True)
+            assert rejected.status_code == 403 and rejected.json["reason"] == "csrf_invalid", rejected.json
+            assert "task_id" not in rejected.json
+            with closing(app.get_db_direct()) as conn:
+                assert conn.execute("SELECT COUNT(*) FROM export_tasks").fetchone()[0] == initial_tasks
+            observations["csrf_rejections"][label] = rejected.status_code
+
+        submitted = client.post(request["url"], data=request["body"],
+                                headers=request["headers"], buffered=True)
+        assert submitted.status_code == 200, submitted.get_json(silent=True)
+        task = submitted.json["task_id"]
+        terminal = wait_terminal(client, task)
+        assert terminal.json["status"] == "done", terminal.json
+        row = app._read_export_task(task)
+        assert (row["record_id"], row["user_id"], row["fmt"]) == (record, owner, fmt)
+        downloaded = client.get("/api/export-download/" + task, buffered=True)
+        try:
+            assert downloaded.status_code == 200
+            assert downloaded.headers["Content-Disposition"].startswith("attachment;")
+            assert downloaded.mimetype == (
+                "application/pdf" if fmt == "pdf" else
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            actual = evaluate_governance_export_evidence(
+                route=fmt, sections=native_sections, **{fmt + "_bytes": downloaded.data})
+            assert actual["passed"] and actual["checked_cells"] == 45, actual
+            (evidence_dir / ("history-delivered." + fmt)).write_bytes(downloaded.data)
+            observations.update(create_status=submitted.status_code, task_id=task,
+                                terminal=terminal.json, content=actual,
+                                sha256=sha256(downloaded.data).hexdigest(),
+                                current_response_token_used=True, missing_token_sent_no_request=True)
+        finally:
+            downloaded.close()
+    finally:
+        canonical_document._ARTIFACT_REGISTRY.pop(key, None)
+        _save_json(evidence_dir / "history-popup-observations.json", observations)

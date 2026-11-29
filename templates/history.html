@@ -233,7 +233,11 @@ document.querySelectorAll('#docFilters .hf').forEach(function(btn){
 });
 /* View document */
 function viewDocument(type, id){
-    fetch('/api/document/'+type+'/'+id).then(function(r){return r.json()}).then(function(d){
+    var currentCsrfToken = '';
+    fetch('/api/document/'+type+'/'+id).then(function(r){
+        currentCsrfToken = r.headers.get('X-CSRFToken') || '';
+        return r.json();
+    }).then(function(d){
         if(d.success){
             var content = d.content || d.data?.content || 'No content';
             var docLang = d.language || 'en';
@@ -282,10 +286,12 @@ function viewDocument(type, id){
             w.document.write('var rawMd='+JSON.stringify(content)+';');
             w.document.write('var _docType="'+type+'";var _docId='+id+';');
             w.document.write('function downloadDoc(fmt){');
+            w.document.write('  var csrfToken=window.historyExportCsrfToken||"";');
+            w.document.write('  if(!csrfToken){alert("Export blocked: reload the history page and try again.");return;}');
             w.document.write('  var asyncEp=fmt==="pdf"?"/api/generate-pdf-async":"/api/generate-docx-async";');
             w.document.write('  var payload={content:rawMd,filename:"'+type+'_'+id+'",language:"'+docLang+'",');
             w.document.write('    artifact_type:_docType,artifact_id:_docId,generation_mode:"consulting"};');
-            w.document.write('  fetch(asyncEp,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})');
+            w.document.write('  fetch(asyncEp,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":csrfToken},body:JSON.stringify(payload)})');
             w.document.write('  .then(function(r){');
             w.document.write('    if(r.status===403){return r.json().then(function(e){throw new Error(e.error||"Export blocked");})}');
             w.document.write('    return r.json();');
@@ -308,6 +314,8 @@ function viewDocument(type, id){
             w.document.write('}');
             w.document.write('<\/script></body></html>');
             w.document.close();
+            // Keep the session token out of generated HTML and independent of the opener.
+            w.historyExportCsrfToken = currentCsrfToken;
         }
     }).catch(function(e){console.error(e)});
 }
