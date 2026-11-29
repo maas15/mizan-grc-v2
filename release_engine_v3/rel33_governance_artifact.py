@@ -63,6 +63,16 @@ def governance_model_canonical_sections(
     }
 
 
+def governance_section_blocks(sections):
+    """Yield native sections in schema order, anchored at their source heading."""
+    from release_engine_v3.canonical_document import parse_saved_markdown_structure
+    for key in governance_model_section_order():
+        blocks, error = parse_saved_markdown_structure(sections[key])
+        if error or not blocks or blocks[0]['kind'] != 'heading':
+            raise ValueError(f'{key}:section_heading_missing_or_invalid')
+        yield key, blocks
+
+
 def governance_model_markdown(sections: Mapping[str, Any]) -> str:
     """Join exact native section strings in schema order without repairing them."""
     return '\n\n'.join(

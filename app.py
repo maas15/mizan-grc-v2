@@ -51820,7 +51820,7 @@ def _rel2_backend_callables(*, pipeline_cache=None):
     def _rel2_build_docx_bytes(
             content, filename, lang, org_name='', sector='',
             doc_type='Strategy Document', domain='',
-            selected_frameworks=None, sections=None, saved_cover=None):
+            selected_frameworks=None, sections=None, saved_cover=None, governance_headings=None):
         from release_engine_v3.rel31_authority import rel31_in_export_adapter
         return _build_docx_bytes(
             content, filename, lang,
@@ -51828,7 +51828,8 @@ def _rel2_backend_callables(*, pipeline_cache=None):
             domain=domain, selected_frameworks=selected_frameworks,
             rel2_export_validation=rel31_in_export_adapter(),
             sections=sections,
-            saved_cover=saved_cover)
+            saved_cover=saved_cover,
+            **({'governance_headings': governance_headings} if governance_headings is not None else {}))
 
     backend['build_docx_bytes'] = _rel2_build_docx_bytes
     backend['split_sections'] = _split_strategy_sections_by_h2
@@ -81839,7 +81840,7 @@ def _saved_cover_tuple_from_connection(conn, snapshot, record_id, owner_id):
     )
 
 
-def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None):
+def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None, governance_headings=None):
     """Build a DOCX and return raw bytes. Called by both the sync route and async thread.
 
     PR-5B.7C.2 — final-mile fragment guard. Every PDF/DOCX route already
@@ -81965,13 +81966,19 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             'وثيقة استراتيجية',
         )
 
+    if governance_headings is not None:
+        _docx_is_strategy_early = False
+
     def _docx_render_toc_page(doc_model=None):
         """PR-CY55 — TOC page; uses full model entries when available."""
         if _saved_cover_active:
             _docx_render_saved_contents_page(doc_model)
             return
         try:
-            if is_arabic:
+            if governance_headings is not None:
+                _toc_title = 'المحتويات' if is_arabic else 'Contents'
+                _toc_secs = enumerate(governance_headings, start=1)
+            elif is_arabic:
                 _toc_title = 'المحتويات'
                 _toc_secs = [
                     ('1', 'الرؤية والأهداف الاستراتيجية'),

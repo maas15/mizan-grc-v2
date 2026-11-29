@@ -231,6 +231,13 @@ def export_docx(
             pop_saved_docx_fidelity_rendering,
             push_saved_docx_fidelity_rendering,
         )
+        native_options = {}
+        if getattr(frozen_artifact, 'document_type', None) == 'governance_model':
+            from release_engine_v3.rel33_governance_artifact import governance_section_blocks
+            native_options['governance_headings'] = [
+                blocks[0]['text']
+                for _, blocks in governance_section_blocks(frozen_artifact.legacy_sections)
+            ]
         fidelity_token = push_saved_docx_fidelity_rendering(saved_render)
         try:
             with rel31_export_adapter_context():
@@ -247,6 +254,7 @@ def export_docx(
                         'cyber_sealed_artifact': cyber_sealed_artifact,
                         'sections': sec_map,
                         'saved_cover': saved_cover,
+                        **native_options,
                     }),
                 )
         finally:

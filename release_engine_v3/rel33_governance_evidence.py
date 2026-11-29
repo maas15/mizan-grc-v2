@@ -13,6 +13,7 @@ from release_engine_v3.rel33_governance_artifact import (
     governance_model_blockers,
     governance_model_markdown,
     governance_model_section_order,
+    governance_section_blocks,
 )
 
 
@@ -69,12 +70,8 @@ class _Preview(HTMLParser):
 
 
 def _source(sections):
-    from release_engine_v3.canonical_document import parse_saved_markdown_structure
     expected = []
-    for section in governance_model_section_order():
-        blocks, error = parse_saved_markdown_structure(sections[section])
-        if error or not blocks or blocks[0]['kind'] != 'heading':
-            raise ValueError(f'{section}:section_heading_missing_or_invalid')
+    for section, blocks in governance_section_blocks(sections):
         for block in blocks:
             value = ([block['header'], *block['rows']] if block['kind'] == 'table'
                      else block['text'])
@@ -108,20 +105,45 @@ def _docx_surface(data):
             blocks.append(('table', table))
         elif item.tag.endswith('}p'):
             text = paragraph_text(item).strip()
-            if text:
+            if not text and item.find('w:r/w:br[@w:type="page"]', ns) is not None:
+                blocks.append(('page_break', None))
+            elif text:
                 style = item.find('w:pPr/w:pStyle', ns)
                 heading = style is not None and style.get('{%s}val' % ns['w'], '').startswith('Heading')
                 blocks.append(('heading' if heading else 'prose', text))
     return blocks
 
 
-def _check_surface(expected, actual, route):
-    if route == 'docx':
-        # Word adds a cover and static contents before the native body.
-        headings = {_normal(value) for _, kind, value in expected if kind == 'heading'}
-        start = next((i for i, (kind, value) in enumerate(actual)
-                      if kind == 'heading' and _normal(value) in headings), len(actual))
-        actual = actual[start:]
+def _docx_body_after_contents(expected, blocks):
+    # The shared writer separates cover, contents and body with hard page
+    # breaks. An entry repeating a native title is never a body heading.
+    breaks = [i for i, (kind, _) in enumerate(blocks) if kind == 'page_break']
+    if len(breaks) < 2:
+        raise ValueError('contents:page_boundary_missing')
+    front = blocks[breaks[0] + 1:breaks[1]]
+    if not front or front[0] not in (('heading', 'المحتويات'), ('heading', 'Contents')):
+        raise ValueError('contents:title_missing')
+    entries = front[1:]
+    notes = (
+        'هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي.',
+        'This document is confidential and prepared exclusively for internal use. '
+        'All recommendations are grounded in the diagnostic data provided.',
+    )
+    if entries and entries[-1][0] == 'prose' and entries[-1][1] in notes:
+        entries = entries[:-1]
+    titles = {}
+    for section, kind, text in expected:
+        if kind == 'heading':
+            titles.setdefault(section, text)
+    if len(entries) != len(titles):
+        raise ValueError(f'contents:entry_count:{len(entries)}:{len(titles)}')
+    for number, ((section, title), (kind, entry)) in enumerate(zip(titles.items(), entries), 1):
+        if kind != 'prose' or _normal(entry) != _normal(f'{number} {title}'):
+            raise ValueError(f'contents:entry_mismatch:{number}:{section}')
+    return [block for block in blocks[breaks[1] + 1:] if block[0] != 'page_break']
+
+
+def _check_surface(expected, actual):
     cells = 0
     for index, (section, kind, value) in enumerate(expected):
         if index >= len(actual) or actual[index][0] != kind:
@@ -162,11 +184,13 @@ def evaluate_governance_export_evidence(
             surface = _Preview()
             surface.feed(preview_html)
             surface.close()
-            cells = _check_surface(_source(sections), surface.blocks, route)
+            cells = _check_surface(_source(sections), surface.blocks)
         elif route == 'docx':
             if not docx_bytes:
                 raise ValueError('actual_bytes_missing')
-            cells = _check_surface(_source(sections), _docx_surface(docx_bytes), route)
+            expected = _source(sections)
+            body = _docx_body_after_contents(expected, _docx_surface(docx_bytes))
+            cells = _check_surface(expected, body)
         elif route == 'pdf':
             if not pdf_bytes:
                 raise ValueError('actual_bytes_missing')

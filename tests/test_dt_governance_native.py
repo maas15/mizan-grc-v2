@@ -687,9 +687,92 @@ def test_native_heading_association(production_app, native_sections, evidence_di
                for err in observations["exchanged_headings"]["blocking_errors"])
 
 
-@pytest.mark.parametrize("fmt", ["docx", "pdf"])
+def _check_downloaded_governance_docx(raw, headings, sections):
+    """Independently read actual TOC paragraphs and each heading's following table."""
+    from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from docx.oxml.ns import qn
+
+    doc = Document(BytesIO(raw))
+    numbered = [p.text for p in doc.paragraphs if p._p.xpath(
+        './w:pPr/w:pBdr/w:bottom[@w:val="dotted"]')]
+    assert numbered == [f"{i}  {title}" for i, title in enumerate(headings, 1)]
+    # Read fixture pipe rows independently of both the writer and the production validator.
+    tables = {}
+    current = None
+    for child in doc.element.body:
+        if child.tag == qn("w:p"):
+            para = Paragraph(child, doc)
+            if para.text in headings and para.style.style_id.startswith("Heading"):
+                current = para.text
+                assert current not in tables
+                tables[current] = []
+        elif child.tag == qn("w:tbl") and current is not None:
+            tables[current].append([[cell.text.strip() for cell in row.cells]
+                                    for row in Table(child, doc).rows])
+    assert tuple(tables) == tuple(headings)
+    cells = 0
+    for key, title in zip(SECTION_KEYS, headings):
+        rows = [[v.strip() for v in line.strip().strip("|").split("|")]
+                for line in sections[key].splitlines() if line.startswith("|")]
+        expected = [rows[0], *rows[2:]]  # omit the Markdown separator
+        assert tables[title] == [expected], title
+        cells += sum(len(row) for row in expected)
+    assert cells == 45
+    return {"entries": numbered, "checked_cells": cells, "sha256": sha256(raw).hexdigest()}
+
+
+def _check_corrupted_download_contents(raw, frozen):
+    from docx import Document
+    from release_engine_v3.contracts import ExportResult
+    from release_engine_v3.evidence.evidence_validator import validate_returned_export_bytes
+
+    outcomes = {}
+    for variant in ("missing", "strategy_entry", "duplicate", "order"):
+        doc = Document(BytesIO(raw))
+        entries = [p for p in doc.paragraphs if p._p.xpath(
+            './w:pPr/w:pBdr/w:bottom[@w:val="dotted"]')]
+        assert len(entries) == 4
+        boundary = next(p._p for p in doc.paragraphs
+                        if p.text == EXPECTED_SECTION_HEADINGS[0] and p.style.style_id == "Heading1")
+        body_before = [node.xml for node in (boundary, *boundary.itersiblings())]
+        if variant == "missing":
+            entries[0]._p.getparent().remove(entries[0]._p)
+        elif variant == "strategy_entry":
+            entries[0].runs[-1].text = "الرؤية والأهداف الاستراتيجية"
+        elif variant == "duplicate":
+            entries[1].runs[-1].text = entries[0].runs[-1].text
+        else:
+            entries[0].runs[-1].text, entries[1].runs[-1].text = (
+                entries[1].runs[-1].text, entries[0].runs[-1].text)
+        stream = BytesIO()
+        doc.save(stream)
+        mutated = stream.getvalue()
+        reopened = Document(BytesIO(mutated))
+        first = next(p._p for p in reopened.paragraphs if p.text == EXPECTED_SECTION_HEADINGS[0]
+                     and p.style.style_id == "Heading1")
+        assert [node.xml for node in (first, *first.itersiblings())] == body_before
+        digest = sha256(mutated).hexdigest()
+        export = ExportResult(route_name="docx", artifact_id=frozen.artifact_id,
+                              render_tree_hash=frozen.render_tree_hash, canonical_hash=frozen.canonical_hash,
+                              docx_bytes=mutated, bytes_data=mutated, returned_bytes_sha256=digest,
+                              evidence_bytes_sha256=digest, returned_equals_evidence_bytes=True)
+        decision = validate_returned_export_bytes(export, frozen, route="docx")
+        assert decision.exact_bytes_checked and decision.returned_equals_evidence_bytes
+        assert not decision.export_return_allowed and any(
+            "rel33_governance_export_mismatch:docx:contents:" in err for err in decision.blocking_errors)
+        outcomes[variant] = {"sha256": digest, "return_allowed": decision.export_return_allowed,
+                             "errors": decision.blocking_errors}
+    return outcomes
+
+
+@pytest.mark.parametrize(("fmt", "variation"), [
+    pytest.param("docx", False, id="docx"), pytest.param("pdf", False, id="pdf"),
+    pytest.param("docx", True, id="docx-varied-headings"),
+])
 def test_owned_saved_governance_delivery_and_reuse(
-        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt):
+        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt, variation):
     from contextlib import closing
     from mizan_correction_support import client_for, post, wait_terminal
     from release_engine_v3 import canonical_document
@@ -701,6 +784,14 @@ def test_owned_saved_governance_delivery_and_reuse(
     monkeypatch.setenv("DATABASE_PATH", db)
     app.init_db()
     owner, record = (97, 9701) if fmt == "docx" else (98, 9801)
+    headings = EXPECTED_SECTION_HEADINGS
+    if variation:
+        owner, record = 99, 9901
+        headings = ("تكليف الأدوار التشغيلية", "اختصاصات لجان التحول",
+                    "إجراءات رفع القرارات", "مصفوفة توزيع المسؤوليات RACI")
+        for key, title, replacement in zip(SECTION_KEYS, EXPECTED_SECTION_HEADINGS, headings):
+            native_sections[key] = native_sections[key].replace("## " + title, "## " + replacement, 1)
+        native_sections["roles"] += "\n### تفصيل داخلي للأدوار\n\nوصف إضافي للمسؤوليات.\n"
     key = f"saved-governance:{owner}:{record}"
     monkeypatch.delitem(canonical_document._ARTIFACT_REGISTRY, key, raising=False)
 
@@ -758,6 +849,11 @@ def test_owned_saved_governance_delivery_and_reuse(
         assert original.frozen and original.document_type == "governance_model"
         assert original.legacy_sections == native_sections
         assert original.final_markdown_view == "\n\n".join(native_sections.values())
+        if fmt == "docx":
+            observations["fresh_docx"] = _check_downloaded_governance_docx(
+                downloaded.data, headings, native_sections)
+            if not variation:
+                observations["contents_corruption"] = _check_corrupted_download_contents(downloaded.data, original)
         save_sections(dict(reversed(list(native_sections.items()))))
         reuse = post(client, route, payload)
         observations["reuse_status"] = reuse.status_code
@@ -765,6 +861,9 @@ def test_owned_saved_governance_delivery_and_reuse(
         assert canonical_document._ARTIFACT_REGISTRY[key] is original
         assert evaluate_governance_export_evidence(
             route=fmt, sections=native_sections, **{field: reuse.data})["passed"]
+        if fmt == "docx":
+            (evidence_dir / "reused.docx").write_bytes(reuse.data)
+            observations["reuse_docx"] = _check_downloaded_governance_docx(reuse.data, headings, native_sections)
         changed = dict(native_sections, roles=native_sections["roles"].replace("DTGROLE01", "DTGROLE09"))
         save_sections(changed)
         stale = post(client, route, payload)
