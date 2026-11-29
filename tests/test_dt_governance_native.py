@@ -695,9 +695,14 @@ def _check_downloaded_governance_docx(raw, headings, sections):
     from docx.oxml.ns import qn
 
     doc = Document(BytesIO(raw))
-    numbered = [p.text for p in doc.paragraphs if p._p.xpath(
+    entries = [p for p in doc.paragraphs if p._p.xpath(
         './w:pPr/w:pBdr/w:bottom[@w:val="dotted"]')]
+    numbered = [p.text for p in entries]
     assert numbered == [f"{i}  {title}" for i, title in enumerate(headings, 1)]
+    for entry in entries:
+        assert entry._p.xpath('./w:pPr/w:bidi[@w:val="1"]')
+        assert entry._p.xpath('./w:pPr/w:jc[@w:val="start"]')
+        assert all(run.font.rtl for run in entry.runs)
     # Read fixture pipe rows independently of both the writer and the production validator.
     tables = {}
     current = None

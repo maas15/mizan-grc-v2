@@ -82035,6 +82035,10 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 _tr = _ep.add_run(_st)
                 _tr.font.name = 'Arial'
                 _tr.font.size = Pt(10)
+                if is_arabic and governance_headings is not None:
+                    set_rtl_paragraph(_ep)
+                    _ep._p.get_or_add_pPr().get_or_add_jc().set(qn('w:val'), 'start')
+                    _nr.font.cs_bold = True
                 _ep.paragraph_format.space_before = Pt(4)
                 _ep.paragraph_format.space_after = Pt(4)
                 _ep._p.get_or_add_pPr().append(parse_xml(
