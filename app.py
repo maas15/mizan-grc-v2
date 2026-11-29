@@ -51829,6 +51829,8 @@ def _rel2_backend_callables(*, pipeline_cache=None):
             rel2_export_validation=rel31_in_export_adapter(),
             sections=sections,
             saved_cover=saved_cover,
+            **({'governance_status': backend['saved_governance_status']}
+               if 'saved_governance_status' in backend else {}),
             **({'governance_headings': governance_headings} if governance_headings is not None else {}))
 
     backend['build_docx_bytes'] = _rel2_build_docx_bytes
@@ -51907,6 +51909,8 @@ def _rel2_backend_callables(*, pipeline_cache=None):
                 and str(metadata.get('document_type') or '').strip().lower()
                 == 'governance_model'):
             from release_engine_v3.exporters.governance_pdf import render_governance_pdf
+            if 'saved_governance_status' in backend:
+                metadata = dict(metadata, artifact_status=_arabic_governance_cover_status(backend['saved_governance_status']))
             return render_governance_pdf(
                 content, sections=sections, metadata=metadata, domain=domain,
                 lang=lang, font=_ensure_arabic_pdf_font(required=True)[0])
@@ -80762,7 +80766,7 @@ def _docx_bind_arabic_dt(record_id, owner_id, folded, domain_raw):
             )
             if result.accepted and result.snapshot.document_type == 'governance_model':
                 cover = conn.execute(
-                    'SELECT org_name, sector FROM strategies WHERE id=? AND user_id=?',
+                    'SELECT org_name, sector, artifact_status FROM strategies WHERE id=? AND user_id=?',
                     (record_id, owner_id)).fetchone()
                 governance = _saved_governance_binding(result.snapshot, cover)
                 conn.execute('ROLLBACK')
@@ -80850,6 +80854,15 @@ def _docx_bind_arabic_dt(record_id, owner_id, folded, domain_raw):
     return dispatch
 
 
+def _arabic_governance_cover_status(status):
+    """Use the cover's Arabic draft label and History's display rule for other states."""
+    from jinja2.filters import do_title
+
+    if not status or status == 'draft':
+        return 'مسودة'
+    return do_title(status.replace('_', ' '))
+
+
 def _saved_governance_binding(snapshot, cover):
     from release_engine_v3.canonical_document import parse_saved_markdown_structure
     from release_engine_v3.rel33_governance_artifact import (
@@ -80867,6 +80880,7 @@ def _saved_governance_binding(snapshot, cover):
         'kind': 'saved_governance', 'owner_id': snapshot.owner_id, 'record_id': snapshot.record_id,
         'content': snapshot.content, 'sections': sections, 'generation_mode': snapshot.generation_mode,
         'org_name': cover['org_name'] or '', 'sector': cover['sector'] or '',
+        'artifact_status': cover['artifact_status'] or 'draft',
     }
 
 
@@ -80901,6 +80915,7 @@ def _saved_governance_bytes(bound, fmt):
     }
     backend = _rel31_backend_callables()
     backend['saved_governance_key'] = key
+    backend['saved_governance_status'] = bound['artifact_status']
     result = _rel31_authoritative_export_route(
         fmt, artifact_dict=artifact, domain='dt', lang='ar', backend=backend,
         export_kwargs={'lang': 'ar', 'domain': 'dt', 'doc_type': 'نموذج الحوكمة',
@@ -81840,7 +81855,7 @@ def _saved_cover_tuple_from_connection(conn, snapshot, record_id, owner_id):
     )
 
 
-def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None, governance_headings=None):
+def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None, governance_headings=None, governance_status=None):
     """Build a DOCX and return raw bytes. Called by both the sync route and async thread.
 
     PR-5B.7C.2 — final-mile fragment guard. Every PDF/DOCX route already
@@ -82865,7 +82880,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     ['القطاع',       _sector_display],
                     ['التصنيف',      'سري'],
                     ['الإصدار',      '1.0'],
-                    ['الحالة',       'مسودة'],
+                    ['الحالة',       _arabic_governance_cover_status(governance_status)],
                     ['تاريخ الإعداد', _today_docx],
                     ['أعد بواسطة', 'منصة ميزان GRC'],
                 ]

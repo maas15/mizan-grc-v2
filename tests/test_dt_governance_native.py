@@ -689,7 +689,7 @@ def test_native_heading_association(production_app, native_sections, evidence_di
                for err in observations["exchanged_headings"]["blocking_errors"])
 
 
-def _check_governance_front_matter(doc):
+def _check_governance_front_matter(doc, status_label):
     import re
     from docx.oxml.ns import qn
 
@@ -707,13 +707,14 @@ def _check_governance_front_matter(doc):
     assert [row.cells[0].text for row in rows] == [
         "نوع الوثيقة", "القطاع", "التصنيف", "الإصدار", "الحالة", "تاريخ الإعداد", "أعد بواسطة"]
     values = [row.cells[1].text for row in rows]
-    assert values[:5] == ["نموذج الحوكمة", "بلدي", "سري", "1.0", "مسودة"]
+    assert values[:5] == ["نموذج الحوكمة", "بلدي", "سري", "1.0", status_label]
     assert re.fullmatch(r"[0-9]{2} [^\W\d_]+ [0-9]{4}", values[5])
     assert values[6] == "منصة ميزان GRC"
     for row in rows:
         label, value = (cell.paragraphs[0] for cell in row.cells)
         check(label, True, "start")
-        ltr = label.text in ("الإصدار", "تاريخ الإعداد")
+        ltr = (label.text in ("الإصدار", "تاريخ الإعداد")
+               or (label.text == "الحالة" and status_label.isascii()))
         check(value, not ltr, "right" if ltr else "start")
         if ltr:
             assert all(run.font.rtl is False for run in value.runs if run.text)
@@ -734,7 +735,7 @@ def test_governance_final_prose_keeps_normal_spacing(production_app, native_sect
     assert not doc.element.body.xpath('./w:p/w:pPr/w:spacing[@w:line="1"]')
 
 
-def _check_downloaded_governance_docx(raw, headings, sections):
+def _check_downloaded_governance_docx(raw, headings, sections, status_label):
     """Independently read actual TOC paragraphs and each heading's following table."""
     from docx import Document
     from docx.table import Table
@@ -742,7 +743,7 @@ def _check_downloaded_governance_docx(raw, headings, sections):
     from docx.oxml.ns import qn
 
     doc = Document(BytesIO(raw))
-    _check_governance_front_matter(doc)
+    _check_governance_front_matter(doc, status_label)
     # Only the writer's structural paragraph after the final table is compact.
     final_mark = doc.paragraphs[-1]
     assert final_mark.text == ""
@@ -828,12 +829,29 @@ def _check_corrupted_download_contents(raw, frozen):
     return outcomes
 
 
-@pytest.mark.parametrize(("fmt", "variation"), [
-    pytest.param("docx", False, id="docx"), pytest.param("pdf", False, id="pdf"),
-    pytest.param("docx", True, id="docx-varied-headings"),
+def _check_governance_pdf_status(raw, label):
+    import pymupdf
+    from release_engine_v3.exporters.saved_pdf_verification import match_field, painted_rows
+
+    with pymupdf.open(stream=raw, filetype="pdf") as doc:
+        cover = painted_rows(doc[0])
+        match_field("الحالة", cover[3][1][2])
+        match_field(label, cover[4][1][2])
+
+
+@pytest.mark.parametrize(("fmt", "variation", "stored_status", "label"), [
+    pytest.param("docx", False, "draft", "مسودة", id="docx"),
+    pytest.param("pdf", False, "draft", "مسودة", id="pdf"),
+    pytest.param("docx", True, "draft", "مسودة", id="docx-varied-headings"),
+    pytest.param("docx", False, "final", "Final", id="docx-final"),
+    pytest.param("pdf", False, "final", "Final", id="pdf-final"),
+    pytest.param("docx", False, None, "مسودة", id="docx-missing"),
+    pytest.param("pdf", False, None, "مسودة", id="pdf-missing"),
+    pytest.param("docx", False, "legacy_hold", "Legacy Hold", id="docx-legacy"),
+    pytest.param("pdf", False, "legacy_hold", "Legacy Hold", id="pdf-legacy"),
 ])
 def test_owned_saved_governance_delivery_and_reuse(
-        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt, variation):
+        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt, variation, stored_status, label):
     from contextlib import closing
     from mizan_correction_support import client_for, post, wait_terminal
     from release_engine_v3 import canonical_document
@@ -867,11 +885,21 @@ def test_owned_saved_governance_delivery_and_reuse(
                      (owner, "governance-owner", "governance@example.invalid", "synthetic"))
         conn.execute("INSERT INTO strategies (id,user_id,domain,language,generation_mode,artifact_status,"
                      "org_name,sector,content_json) VALUES (?,?,?,?,?,?,?,?,?)",
-                     (record, owner, "dt", "ar", "drafting", "draft", "جهة الاختبار", "بلدي",
+                     (record, owner, "dt", "ar", "drafting", stored_status, "جهة الاختبار", "بلدي",
                       None if fmt == "docx" else json.dumps({"document_type": "governance_model"})))
     save_sections(native_sections)
     client = client_for(app, owner)
-    payload = dict(strategy_id=record, artifact_id=record, artifact_type="strategy",
+    endpoint = f"/api/document/strategy/{record}"
+    saved = client.get(endpoint).json
+    with client.session_transaction() as session:
+        csrf = session["csrf_token"]
+    assert client.put(endpoint, json={"content": saved["content"]},
+                      headers={"X-CSRFToken": csrf}).json["success"]
+    with closing(app.get_db_direct()) as conn:
+        row = conn.execute("SELECT artifact_status FROM strategies WHERE id=? AND user_id=?",
+                           (record, owner)).fetchone()
+        assert row["artifact_status"] == stored_status
+    payload = dict(strategy_id=record, artifact_id=record, artifact_type="strategy", artifact_status="rejected",
                    doc_type="نموذج الحوكمة", language="ar", domain="dt",
                    content="CLIENT DISPLAY COPY", filename="governance")
     route = "/api/generate-" + fmt
@@ -912,9 +940,18 @@ def test_owned_saved_governance_delivery_and_reuse(
         assert original.final_markdown_view == "\n\n".join(native_sections.values())
         if fmt == "docx":
             observations["fresh_docx"] = _check_downloaded_governance_docx(
-                downloaded.data, headings, native_sections)
-            if not variation:
+                downloaded.data, headings, native_sections, label)
+            if not variation and stored_status == "draft":
                 observations["contents_corruption"] = _check_corrupted_download_contents(downloaded.data, original)
+        else:
+            _check_governance_pdf_status(downloaded.data, label)
+        # A later export reuses the same frozen content but reads current cover metadata.
+        reuse_label = label
+        if stored_status == "final":
+            with closing(app.get_db_direct()) as conn, conn:
+                conn.execute("UPDATE strategies SET artifact_status='reviewed' WHERE id=? AND user_id=?",
+                             (record, owner))
+            reuse_label = "Reviewed"
         save_sections(dict(reversed(list(native_sections.items()))))
         reuse = post(client, route, payload)
         observations["reuse_status"] = reuse.status_code
@@ -924,7 +961,9 @@ def test_owned_saved_governance_delivery_and_reuse(
             route=fmt, sections=native_sections, **{field: reuse.data})["passed"]
         if fmt == "docx":
             (evidence_dir / "reused.docx").write_bytes(reuse.data)
-            observations["reuse_docx"] = _check_downloaded_governance_docx(reuse.data, headings, native_sections)
+            observations["reuse_docx"] = _check_downloaded_governance_docx(reuse.data, headings, native_sections, reuse_label)
+        else:
+            _check_governance_pdf_status(reuse.data, reuse_label)
         changed = dict(native_sections, roles=native_sections["roles"].replace("DTGROLE01", "DTGROLE09"))
         save_sections(changed)
         stale = post(client, route, payload)
