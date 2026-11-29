@@ -407,6 +407,34 @@ def resolve_frozen_artifact_for_export(
             meta['blocking_errors'].extend(_risk_blockers)
         return None, meta
 
+    # Saved governance exports have an owner-scoped registry identity. Only
+    # reuse the native frozen object when its renderable sections still match
+    # the source read by the handler. Never reconstruct an old revision.
+    key = backend.get('saved_governance_key')
+    if key and document_type == 'governance_model' and sid == aid == key:
+        from release_engine_v3.rel33_governance_artifact import (
+            governance_model_canonical_sections, governance_model_markdown,
+        )
+        try:
+            cached = rel3_get_frozen_artifact(key)
+        except KeyError:
+            return None, meta
+        sections = artifact_dict['sections']
+        if (not cached.frozen or cached.blocking_errors or cached.artifact_id != key
+                or cached.document_type != document_type or cached.language != lang
+                or cached.domain != domain or cached.legacy_sections != sections
+                or cached.canonical_sections != governance_model_canonical_sections(sections)
+                or cached.final_markdown_view != governance_model_markdown(sections)):
+            meta['blocking_errors'] = ['saved_governance_frozen_source_mismatch']
+            return None, meta
+        _bind_backend_sections(backend, {'sections': sections})
+        backend['_rel32_frozen_canonical_hash'] = cached.canonical_hash
+        backend['_rel32_frozen_render_tree_hash'] = cached.render_tree_hash
+        meta['artifact_loaded_from'] = 'saved_governance_registry'
+        meta['frozen_artifact_complete'] = True
+        meta[f'frozen_artifact_loaded_for_{route_n}'] = True
+        return cached, meta
+
     if not is_rel32_compiler_first(
             domain=domain, lang=lang, flags=flags,
             document_type=document_type):

@@ -80069,6 +80069,8 @@ def api_generate_pdf_async():
     saved = _saved_pdf_request(data)
     if saved and saved.get('response') is not None:
         return saved['response']
+    if saved and saved.get('kind') == 'saved_governance':
+        return _saved_governance_export(saved, data, 'pdf', queued=True)
     if saved:
         data = dict(data, content=saved['content'], language='ar', domain=saved['domain_display'],
                     strategy_id=saved['record_id'], artifact_id=saved['record_id'],
@@ -80453,7 +80455,7 @@ _DOCX_DT_LABELS = frozenset({
 })
 _DOCX_ARABIC_LABELS = frozenset({"ar", "arabic", "عربي", "العربية"})
 _DOCX_OTHER_NAMESPACES = frozenset({"risk", "policy", "audit", "procedure"})
-_DOCX_STRATEGY_FOLDS = frozenset({"strategy", "gap_assessment"})
+_DOCX_STRATEGY_FOLDS = frozenset({"strategy", "gap_assessment", "governance_model"})
 _DOCX_SUPPORTED_LANGUAGE = frozenset({"en", "ar", "arabic"})
 _DOCX_BINDER_HTTP_403 = frozenset({"CALLER_INVALID", "OWNED_STRATEGY_ABSENT"})
 
@@ -80583,7 +80585,11 @@ def _docx_saved_reference_dispatch(data):
                     code="REFERENCE_CONFLICT", detail="aliases_differ"),
             }
         record_id = strategy_value if strategy_state == "ok" else artifact_value
-        return _docx_strategy_scope_dispatch(record_id, owner_id, folded)
+        dispatch = _docx_strategy_scope_dispatch(record_id, owner_id, folded)
+        if (folded == "governance_model" and dispatch.get("response") is None
+                and dispatch.get("kind") != "saved_governance"):
+            return {"response": _docx_refusal(422, "saved_governance_type_conflict")}
+        return dispatch
     if folded in _DOCX_OTHER_NAMESPACES:
         if artifact_state != "ok":
             return {
@@ -80722,7 +80728,7 @@ def _saved_docx_fidelity_from_snapshot(snapshot):
 
 def _docx_bind_arabic_dt(record_id, owner_id, folded, domain_raw):
     from saved_arabic_dt_strategy_binding import (
-        bind_saved_arabic_dt_strategy,
+        bind_saved_arabic_dt_export,
         OwnedStrategyReadAdapter,
     )
     conn = None
@@ -80747,12 +80753,19 @@ def _docx_bind_arabic_dt(record_id, owner_id, folded, domain_raw):
             meta_code = 'saved_cover_metadata_refused:transaction_state'
         else:
             conn.execute('BEGIN')
-            result = bind_saved_arabic_dt_strategy(
+            result = bind_saved_arabic_dt_export(
                 strategy_id=record_id,
                 artifact_id=None,
                 caller_id=owner_id,
                 reader=OwnedStrategyReadAdapter(conn),
             )
+            if result.accepted and result.snapshot.document_type == 'governance_model':
+                cover = conn.execute(
+                    'SELECT org_name, sector FROM strategies WHERE id=? AND user_id=?',
+                    (record_id, owner_id)).fetchone()
+                governance = _saved_governance_binding(result.snapshot, cover)
+                conn.execute('ROLLBACK')
+                return governance
             if (
                     result.accepted
                     and result.snapshot is not None
@@ -80836,6 +80849,107 @@ def _docx_bind_arabic_dt(record_id, owner_id, folded, domain_raw):
     return dispatch
 
 
+def _saved_governance_binding(snapshot, cover):
+    from release_engine_v3.canonical_document import parse_saved_markdown_structure
+    from release_engine_v3.rel33_governance_artifact import (
+        governance_model_blockers, governance_model_markdown, governance_model_section_order,
+    )
+    blockers = governance_model_blockers(snapshot.sections)
+    if blockers:
+        return {'response': _docx_refusal(422, blockers[0])}
+    sections = {key: snapshot.sections[key] for key in governance_model_section_order()}
+    source, error = parse_saved_markdown_structure(snapshot.content)
+    native, native_error = parse_saved_markdown_structure(governance_model_markdown(sections))
+    if error or native_error or source != native:
+        return {'response': _docx_refusal(422, 'saved_governance_source_mismatch')}
+    return {
+        'kind': 'saved_governance', 'owner_id': snapshot.owner_id, 'record_id': snapshot.record_id,
+        'content': snapshot.content, 'sections': sections, 'generation_mode': snapshot.generation_mode,
+        'org_name': cover['org_name'] or '', 'sector': cover['sector'] or '',
+    }
+
+
+def _saved_governance_gate(bound):
+    # Quality and traceability use the strategies storage namespace.
+    try:
+        gate = _enforce_export_gate('strategy', bound['record_id'], bound['content'],
+                                    bound['generation_mode'], bound['owner_id'])
+    except Exception:
+        app.logger.exception("Saved governance export gate failed")
+        return jsonify(error='Saved governance export gate unavailable'), 403
+    if not gate['allowed']:
+        return jsonify(error=gate['reason']), 403
+    try:
+        _enforce_export_domain_isolation_from_text(
+            bound['content'], domain='dt', language='ar', frameworks=[],
+            artifact_type='governance_model', artifact_id=bound['record_id'],
+            document_type='governance_model')
+    except DomainContaminationError:
+        return jsonify(error='Saved governance contains cross-domain content',
+                       reason='domain_contamination'), 422
+
+
+def _saved_governance_bytes(bound, fmt):
+    from release_engine_v3.rel33_governance_artifact import governance_model_markdown
+    key = f"saved-governance:{bound['owner_id']}:{bound['record_id']}"
+    artifact = {
+        'artifact_id': key, 'strategy_id': key, 'domain': 'dt', 'language': 'ar',
+        'document_type': 'governance_model', 'artifact_type': 'governance_model',
+        'sections': bound['sections'], 'final_markdown': governance_model_markdown(bound['sections']),
+        'contract_meta': {'lang': 'ar', 'domain': 'dt', 'document_type': 'governance_model'},
+    }
+    backend = _rel31_backend_callables()
+    backend['saved_governance_key'] = key
+    result = _rel31_authoritative_export_route(
+        fmt, artifact_dict=artifact, domain='dt', lang='ar', backend=backend,
+        export_kwargs={'lang': 'ar', 'domain': 'dt', 'doc_type': 'نموذج الحوكمة',
+                       'org_name': bound['org_name'], 'sector': bound['sector']})
+    if result is None:
+        raise ValueError('saved_governance_authority_unavailable')
+    export, evidence = result
+    if not evidence.export_return_allowed or not export.bytes_data:
+        raise ValueError(', '.join(evidence.blocking_errors) or 'saved_governance_export_refused')
+    return export.bytes_data
+
+
+def _saved_governance_export(bound, data, fmt, *, queued):
+    from flask import copy_current_request_context, send_file
+    from io import BytesIO
+    import uuid
+
+    if request.environ.get('mizan.saved_pdf_revision'):
+        return jsonify(error='Saved source changed after queueing'), 422
+    denied = _saved_governance_gate(bound)
+    if denied is not None:
+        return denied
+    filename = data.get('filename') or 'document'
+    if queued:
+        task_id = str(uuid.uuid4())
+
+        @copy_current_request_context
+        def worker():
+            try:
+                current = _docx_saved_reference_dispatch(data)
+                if current != bound:
+                    raise ValueError('saved_governance_source_changed_after_queueing')
+                denied = _saved_governance_gate(current)
+                if denied is not None:
+                    raise ValueError(denied[0].get_json()['error'])
+                _publish_export_file(task_id, fmt, _saved_governance_bytes(current, fmt))
+            except Exception as exc:
+                _record_export_error(task_id, {'status': 'error', 'error': str(exc)})
+
+        return _start_export_task(task_id, fmt, filename, bound['owner_id'], bound['record_id'], worker)
+    try:
+        raw = _saved_governance_bytes(bound, fmt)
+    except ValueError as exc:
+        return jsonify(error='Saved governance export refused', blocking_errors=[str(exc)]), 422
+    mime = ('application/pdf' if fmt == 'pdf' else
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    return send_file(BytesIO(raw), mimetype=mime, as_attachment=True,
+                     download_name=f'{filename}.{fmt}')
+
+
 def _saved_pdf_request(data):
     # Resolve the namespace and owner before consulting request content or internal flags.
     # Opaque legacy IDs belong to the existing per-domain resolution paths.
@@ -80857,7 +80971,7 @@ def _saved_pdf_request(data):
     bound = _docx_saved_reference_dispatch(data)
     if bound.get('response') is not None:
         return bound
-    if bound.get('kind') != 'arabic_dt':
+    if bound.get('kind') not in ('arabic_dt', 'saved_governance'):
         return None
     return bound
 
@@ -80936,6 +81050,8 @@ def api_generate_docx_async():
     _docx_dispatch = _docx_saved_reference_dispatch(data)
     if _docx_dispatch.get('response') is not None:
         return _docx_dispatch['response']
+    if _docx_dispatch.get('kind') == 'saved_governance':
+        return _saved_governance_export(_docx_dispatch, data, 'docx', queued=True)
     _saved_arabic_dt = _docx_dispatch.get('kind') == 'arabic_dt'
     _saved_cover = (
         _docx_dispatch.get('saved_cover') if _saved_arabic_dt else None)
@@ -84779,6 +84895,8 @@ def api_generate_docx():
     _docx_dispatch = _docx_saved_reference_dispatch(data)
     if _docx_dispatch.get('response') is not None:
         return _docx_dispatch['response']
+    if _docx_dispatch.get('kind') == 'saved_governance':
+        return _saved_governance_export(_docx_dispatch, data, 'docx', queued=False)
     _saved_arabic_dt = _docx_dispatch.get('kind') == 'arabic_dt'
     _saved_cover = (
         _docx_dispatch.get('saved_cover') if _saved_arabic_dt else None)
@@ -85729,6 +85847,8 @@ def api_generate_pdf():
     saved = _saved_pdf_request(data)
     if saved and saved.get('response') is not None:
         return saved['response']
+    if saved and saved.get('kind') == 'saved_governance':
+        return _saved_governance_export(saved, data, 'pdf', queued=False)
     if saved:
         data = dict(data, content=saved['content'], language='ar', domain=saved['domain_display'],
                     strategy_id=saved['record_id'], artifact_id=saved['record_id'],

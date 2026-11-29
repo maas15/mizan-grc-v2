@@ -632,3 +632,145 @@ def test_native_pdf_mismatch_diagnostic_survives_strategy_words(
         assert sha256(pdf_path.read_bytes()).hexdigest() == original_pdf_digest
     finally:
         _save_json(evidence_dir / "observations.json", trace)
+
+
+@pytest.mark.parametrize("fmt", ["preview", "docx"])
+def test_native_heading_association(production_app, native_sections, evidence_dir, fmt):
+    from dataclasses import replace
+    from docx import Document
+    from release_engine_v3.canonical_document import get_frozen_artifact
+    from release_engine_v3.evidence.evidence_validator import validate_returned_export_bytes
+    from release_engine_v3.rel31_authority import rel3_export_authoritative
+    from release_engine_v3.rel33_governance_evidence import evaluate_governance_export_evidence
+
+    source = _artifact(native_sections)
+    result, evidence = rel3_export_authoritative(
+        fmt, source, backend=_fresh_backend(production_app),
+        flags=FLAGS, export_kwargs=EXPORT_KWARGS)
+    assert evidence.export_return_allowed, evidence.blocking_errors
+    first, second = EXPECTED_SECTION_HEADINGS[:2]
+    if fmt == "preview":
+        original = result.preview_html
+        captions = [f"<h2>{label}</h2>" for label in (first, second)]
+        assert all(original.count(label) == 1 for label in captions)
+        altered = original.replace(captions[0], "<swap/>").replace(
+            captions[1], captions[0]).replace("<swap/>", captions[1])
+        field = "preview_html"
+    else:
+        original = result.docx_bytes
+        doc = Document(BytesIO(original))
+        headings = [p for p in doc.paragraphs if p.text in (first, second)]
+        assert [p.text for p in headings] == [first, second]
+        headings[0].text, headings[1].text = second, first
+        buf = BytesIO()
+        doc.save(buf)
+        altered = buf.getvalue()
+        field = "docx_bytes"
+    frozen = get_frozen_artifact(result.artifact_id)
+    observations = {}
+    for label, data in (("original", original), ("exchanged_headings", altered)):
+        observations[label] = evaluate_governance_export_evidence(
+            route=fmt, sections=native_sections, **{field: data})
+        raw = data.encode("utf-8") if fmt == "preview" else data
+        digest = sha256(raw).hexdigest()
+        candidate = replace(result, preview_text="", bytes_data=raw, returned_bytes_sha256=digest,
+                            evidence_bytes_sha256=digest, **{field: data})
+        decision = validate_returned_export_bytes(candidate, frozen, route=fmt)
+        observations[label].update(sha256=digest, return_allowed=decision.export_return_allowed,
+                                   delivery_errors=decision.blocking_errors)
+    _save_json(evidence_dir / "observations.json", observations)
+    assert observations["original"]["passed"] and observations["original"]["checked_cells"] == 45
+    assert observations["original"]["return_allowed"]
+    assert not observations["exchanged_headings"]["return_allowed"]
+    assert not observations["exchanged_headings"]["passed"]
+    assert any("roles:section_table_association" in err
+               for err in observations["exchanged_headings"]["blocking_errors"])
+
+
+@pytest.mark.parametrize("fmt", ["docx", "pdf"])
+def test_owned_saved_governance_delivery_and_reuse(
+        production_app, native_sections, evidence_dir, tmp_path, monkeypatch, fmt):
+    from contextlib import closing
+    from mizan_correction_support import client_for, post, wait_terminal
+    from release_engine_v3 import canonical_document
+    from release_engine_v3.rel33_governance_evidence import evaluate_governance_export_evidence
+
+    app = production_app
+    db = str(tmp_path / "governance.db")
+    monkeypatch.setattr(app.config, "DB_PATH", db)
+    monkeypatch.setenv("DATABASE_PATH", db)
+    app.init_db()
+    owner, record = (97, 9701) if fmt == "docx" else (98, 9801)
+    key = f"saved-governance:{owner}:{record}"
+    monkeypatch.delitem(canonical_document._ARTIFACT_REGISTRY, key, raising=False)
+
+    def save_sections(sections):
+        text = "\n\n".join(sections[k].strip() for k in SECTION_KEYS)
+        with closing(app.get_db_direct()) as conn, conn:
+            conn.execute("UPDATE strategies SET content=?, sections_json=? WHERE id=? AND user_id=?",
+                         (text, json.dumps(dict(sections, _document_type="governance_model")), record, owner))
+
+    with closing(app.get_db_direct()) as conn, conn:
+        conn.execute("INSERT INTO users (id, username, email, password_hash) VALUES (?,?,?,?)",
+                     (owner, "governance-owner", "governance@example.invalid", "synthetic"))
+        conn.execute("INSERT INTO strategies (id,user_id,domain,language,generation_mode,artifact_status,"
+                     "org_name,sector,content_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (record, owner, "dt", "ar", "drafting", "draft", "جهة الاختبار", "بلدي",
+                      None if fmt == "docx" else json.dumps({"document_type": "governance_model"})))
+    save_sections(native_sections)
+    client = client_for(app, owner)
+    payload = dict(strategy_id=record, artifact_id=record, artifact_type="strategy",
+                   doc_type="نموذج الحوكمة", language="ar", domain="dt",
+                   content="CLIENT DISPLAY COPY", filename="governance")
+    route = "/api/generate-" + fmt
+    observations = {}
+    try:
+        refused = post(client_for(app, owner+10), route+"-async", payload)
+        assert refused.status_code == 403 and "task_id" not in refused.json
+        submitted = post(client, route+"-async", payload)
+        observations["create_status"] = submitted.status_code
+        assert submitted.status_code == 200, submitted.get_json(silent=True)
+        task = submitted.json["task_id"]
+        terminal = wait_terminal(client, task)
+        observations.update(task_id=task, terminal=terminal.json)
+        assert terminal.json["status"] == "done", terminal.json
+        row = app._read_export_task(task)
+        assert (row["record_id"], row["user_id"], row["fmt"]) == (record, owner, fmt)
+        denied = client_for(app, owner+10).get("/api/export-download/" + task, buffered=True)
+        assert denied.status_code == 403
+        downloaded = client.get("/api/export-download/" + task, buffered=True)
+        assert downloaded.status_code == 200, downloaded.get_json(silent=True)
+        assert downloaded.headers["Content-Disposition"].startswith("attachment;")
+        field = fmt + "_bytes"
+        actual = evaluate_governance_export_evidence(
+            route=fmt, sections=native_sections, **{field: downloaded.data})
+        observations.update(download_status=downloaded.status_code, mime=downloaded.mimetype,
+                            sha256=sha256(downloaded.data).hexdigest(), content=actual,
+                            nonowner_create=refused.status_code, nonowner_download=denied.status_code)
+        (evidence_dir / ("delivered." + fmt)).write_bytes(downloaded.data)
+        assert actual["passed"] and actual["checked_cells"] == 45, actual
+        assert downloaded.mimetype == (
+            "application/pdf" if fmt == "pdf" else
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        downloaded.close()
+        assert client.get("/api/export-download/" + task).status_code == 404
+        original = canonical_document._ARTIFACT_REGISTRY[key]
+        assert original.frozen and original.document_type == "governance_model"
+        assert original.legacy_sections == native_sections
+        assert original.final_markdown_view == "\n\n".join(native_sections.values())
+        save_sections(dict(reversed(list(native_sections.items()))))
+        reuse = post(client, route, payload)
+        observations["reuse_status"] = reuse.status_code
+        assert reuse.status_code == 200, reuse.get_json(silent=True)
+        assert canonical_document._ARTIFACT_REGISTRY[key] is original
+        assert evaluate_governance_export_evidence(
+            route=fmt, sections=native_sections, **{field: reuse.data})["passed"]
+        changed = dict(native_sections, roles=native_sections["roles"].replace("DTGROLE01", "DTGROLE09"))
+        save_sections(changed)
+        stale = post(client, route, payload)
+        observations["changed_source"] = [stale.status_code, stale.get_json(silent=True)]
+        assert stale.status_code == 422 and "saved_governance_frozen_source_mismatch" in stale.get_data(as_text=True)
+        assert canonical_document._ARTIFACT_REGISTRY[key] is original
+    finally:
+        canonical_document._ARTIFACT_REGISTRY.pop(key, None)
+        _save_json(evidence_dir / "observations.json", observations)

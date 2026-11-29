@@ -468,9 +468,9 @@ def _sections_strategy_token(sections: FrozenMap) -> tuple[str, Any]:
     return _path_token(sections, ("_document_type",))
 
 
-def _parse_content_json(value: Any, *, sections_strategy: bool) -> Any:
+def _parse_content_json(value: Any, *, allow_null: bool) -> Any:
     if value is None:
-        if sections_strategy:
+        if allow_null:
             return None
         return _refuse(
             "SAVED_CONTENT_JSON_MALFORMED",
@@ -488,7 +488,7 @@ def _parse_content_json(value: Any, *, sections_strategy: bool) -> Any:
                 malformed_code="SAVED_CONTENT_JSON_MALFORMED",
             )
     if parsed is None:
-        if sections_strategy:
+        if allow_null:
             return None
         return _refuse(
             "SAVED_CONTENT_JSON_MALFORMED",
@@ -659,19 +659,19 @@ def stored_gap_assessment(sections_json: Any, content_json: Any) -> bool:
     sections = _parse_sections(sections_json)
     if isinstance(sections, BindingResult):
         return False
-    content = _parse_content_json(content_json, sections_strategy=True)
+    content = _parse_content_json(content_json, allow_null=True)
     if isinstance(content, BindingResult):
         return False
     decision = _stored_document_type(sections, content)
     return isinstance(decision, tuple) and decision[0] == "gap_assessment"
 
 
-def _document_type_decision(sections: FrozenMap, content: FrozenMap | None):
+def _document_type_decision(sections, content, supported_types):
     decision = _stored_document_type(sections, content)
     if isinstance(decision, BindingResult):
         return decision
     token = decision[0]
-    if token != "strategy":
+    if token not in supported_types:
         return _refuse(
             "DOCUMENT_TYPE_UNSUPPORTED",
             "not_strategy",
@@ -951,6 +951,16 @@ def bind_saved_arabic_dt_strategy(
     a future HTTP route must reject or ignore the mere presence of those
     fields, including an explicit JSON null alias.
     """
+    return _bind_owned_document(strategy_id, artifact_id, caller_id, reader, ("strategy",))
+
+
+def bind_saved_arabic_dt_export(*, strategy_id, artifact_id, caller_id, reader):
+    """Resolve supported native export types solely from the owned row."""
+    return _bind_owned_document(strategy_id, artifact_id, caller_id, reader,
+                                ("strategy", "governance_model"))
+
+
+def _bind_owned_document(strategy_id, artifact_id, caller_id, reader, supported_types):
     owner_state, owner_id = _parse_supplied_id(caller_id, required=True)
     if owner_state != "ok":
         detail = "caller_missing" if owner_state == "missing" else "caller_invalid"
@@ -1013,17 +1023,17 @@ def bind_saved_arabic_dt_strategy(
             read_attempted=True,
             read_status=READ_ROW,
         )
-    sections_strategy = (
+    stored_type_available = (
         section_token[0] == "present"
-        and section_token[1].strip().lower() == "strategy"
+        and section_token[1].strip().lower() in supported_types
     )
     content_json = _parse_content_json(
         mapped["content_json"],
-        sections_strategy=sections_strategy,
+        allow_null=stored_type_available,
     )
     if isinstance(content_json, BindingResult):
         return content_json
-    document_type = _document_type_decision(sections, content_json)
+    document_type = _document_type_decision(sections, content_json, supported_types)
     if isinstance(document_type, BindingResult):
         return document_type
     dtype, dtype_raw, dtype_origin = document_type

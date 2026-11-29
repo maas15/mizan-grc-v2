@@ -30,105 +30,115 @@ def _normal(value):
 class _Preview(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.tables = []
-        self.text = []
-        self.table = None
-        self.row = None
-        self.cell = None
+        self.blocks = []
+        self.table = self.row = self.cell = None
+        self.text = None
 
     def handle_starttag(self, tag, attrs):
         if tag == 'table':
             self.table = []
         elif tag == 'tr' and self.table is not None:
             self.row = []
-        elif tag in ('th', 'td') and self.row is not None:
+        elif tag in ('td', 'th') and self.row is not None:
             self.cell = []
-        elif tag in ('br', 'p'):
-            if self.cell is not None:
-                self.cell.append('\n')
-            self.text.append('\n')
+        elif tag == 'br':
+            active = self.cell if self.cell is not None else self.text
+            if active is not None:
+                active.append(' ')
+        elif self.table is None and (tag == 'p' or re.fullmatch('h[1-6]', tag)):
+            self.text = []
 
     def handle_data(self, value):
-        self.text.append(value)
-        if self.cell is not None:
-            self.cell.append(value)
+        active = self.cell if self.cell is not None else self.text
+        if active is not None:
+            active.append(value)
 
     def handle_endtag(self, tag):
-        if tag in ('th', 'td') and self.cell is not None:
+        if tag in ('td', 'th') and self.cell is not None:
             self.row.append(''.join(self.cell))
             self.cell = None
         elif tag == 'tr' and self.row is not None:
             self.table.append(self.row)
             self.row = None
         elif tag == 'table' and self.table is not None:
-            self.tables.append(self.table)
+            self.blocks.append(('table', self.table))
             self.table = None
-        self.text.append('\n')
+        elif self.text is not None and (tag == 'p' or re.fullmatch('h[1-6]', tag)):
+            self.blocks.append(('prose' if tag == 'p' else 'heading', ''.join(self.text)))
+            self.text = None
 
 
 def _source(sections):
     from release_engine_v3.canonical_document import parse_saved_markdown_structure
-    tables = []
-    fields = []
-    for key in governance_model_section_order():
-        blocks, error = parse_saved_markdown_structure(sections[key])
-        if error:
-            raise ValueError(f'{key}:unsupported_source_markdown')
+    expected = []
+    for section in governance_model_section_order():
+        blocks, error = parse_saved_markdown_structure(sections[section])
+        if error or not blocks or blocks[0]['kind'] != 'heading':
+            raise ValueError(f'{section}:section_heading_missing_or_invalid')
         for block in blocks:
-            if block['kind'] == 'table':
-                tables.append((key, [block['header'], *block['rows']]))
-            else:
-                fields.append((key, block['text']))
-    return tables, fields
+            value = ([block['header'], *block['rows']] if block['kind'] == 'table'
+                     else block['text'])
+            expected.append((section, block['kind'], value))
+    return expected
 
 
 def _docx_surface(data):
     ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
     with ZipFile(BytesIO(data)) as archive:
-        body = ElementTree.fromstring(archive.read('word/document.xml'))
+        body = ElementTree.fromstring(archive.read('word/document.xml')).find('w:body', ns)
 
     def paragraph_text(paragraph):
-        return ''.join(item.text or '' for item in paragraph.findall('.//w:t', ns))
+        parts = []
+        for node in paragraph.iter():
+            tag = node.tag.rsplit('}', 1)[-1]
+            if tag == 't':
+                parts.append(node.text or '')
+            elif tag in ('br', 'tab'):
+                parts.append(' ')
+        return ''.join(parts)
 
-    tables = []
-    for table in body.findall('.//w:tbl', ns):
-        tables.append([
-            ['\n'.join(paragraph_text(paragraph)
-                       for paragraph in cell.findall('.//w:p', ns))
-             for cell in row.findall('w:tc', ns)]
-            for row in table.findall('w:tr', ns)])
-    text = '\n'.join(paragraph_text(paragraph)
-                     for paragraph in body.findall('.//w:p', ns))
-    return tables, text
+    blocks = []
+    for item in body:
+        if item.tag.endswith('}tbl'):
+            table = [
+                ['\n'.join(paragraph_text(p) for p in cell.findall('w:p', ns))
+                 for cell in row.findall('w:tc', ns)]
+                for row in item.findall('w:tr', ns)
+            ]
+            blocks.append(('table', table))
+        elif item.tag.endswith('}p'):
+            text = paragraph_text(item).strip()
+            if text:
+                style = item.find('w:pPr/w:pStyle', ns)
+                heading = style is not None and style.get('{%s}val' % ns['w'], '').startswith('Heading')
+                blocks.append(('heading' if heading else 'prose', text))
+    return blocks
 
 
-def _same_row(expected, actual):
-    return len(expected) == len(actual) and all(
-        _normal(left) == _normal(right) for left, right in zip(expected, actual))
-
-
-def _check_tables(expected, actual):
-    if not expected:
-        return 0
-    first = expected[0][1][0]
-    start = None
-    for index, table in enumerate(actual):
-        if table and _same_row(first, table[0]):
-            start = index
-            break
-    if start is None:
-        raise ValueError(f'{expected[0][0]}:table_header_missing')
-    native = actual[start:]
-    if len(native) != len(expected):
-        raise ValueError('native_table_count')
+def _check_surface(expected, actual, route):
+    if route == 'docx':
+        # Word adds a cover and static contents before the native body.
+        headings = {_normal(value) for _, kind, value in expected if kind == 'heading'}
+        start = next((i for i, (kind, value) in enumerate(actual)
+                      if kind == 'heading' and _normal(value) in headings), len(actual))
+        actual = actual[start:]
     cells = 0
-    for (section, wanted), table in zip(expected, native):
-        if len(wanted) != len(table):
-            raise ValueError(f'{section}:table_row_count')
-        for row_number, (source_row, actual_row) in enumerate(zip(wanted, table)):
-            if not _same_row(source_row, actual_row):
-                raise ValueError(f'{section}:table_cells:{row_number}')
-            cells += len(source_row)
+    for index, (section, kind, value) in enumerate(expected):
+        if index >= len(actual) or actual[index][0] != kind:
+            raise ValueError(f'{section}:section_table_association:{kind}')
+        observed = actual[index][1]
+        if kind != 'table':
+            if _normal(value) != _normal(observed):
+                raise ValueError(f'{section}:section_table_association:{kind}')
+        else:
+            if len(observed) != len(value):
+                raise ValueError(f'{section}:table_row_count')
+            for number, (wanted, row) in enumerate(zip(value, observed)):
+                if list(map(_normal, wanted)) != list(map(_normal, row)):
+                    raise ValueError(f'{section}:table_cells:{number}')
+                cells += len(row)
+    if len(actual) != len(expected):
+        raise ValueError('unexpected_native_content')
     return cells
 
 
@@ -146,26 +156,17 @@ def evaluate_governance_export_evidence(
     if blockers:
         return result
     try:
-        tables, fields = _source(sections)
         if route == 'preview':
             if not preview_html:
                 raise ValueError('actual_html_missing')
             surface = _Preview()
             surface.feed(preview_html)
-            actual_tables = surface.tables
-            actual_text = '\n'.join(surface.text)
-            cells = _check_tables(tables, actual_tables)
-            for section, value in fields:
-                if _normal(value) not in _normal(actual_text):
-                    raise ValueError(f'{section}:source_text_missing')
+            surface.close()
+            cells = _check_surface(_source(sections), surface.blocks, route)
         elif route == 'docx':
             if not docx_bytes:
                 raise ValueError('actual_bytes_missing')
-            actual_tables, actual_text = _docx_surface(docx_bytes)
-            cells = _check_tables(tables, actual_tables)
-            for section, value in fields:
-                if _normal(value) not in _normal(actual_text):
-                    raise ValueError(f'{section}:source_text_missing')
+            cells = _check_surface(_source(sections), _docx_surface(docx_bytes), route)
         elif route == 'pdf':
             if not pdf_bytes:
                 raise ValueError('actual_bytes_missing')

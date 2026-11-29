@@ -1633,6 +1633,10 @@ def rel3_export_authoritative(
                         blocking_errors=blockers,
                     ), ev
 
+    # English strategy repair rebuilds the joined Markdown even on non-English
+    # inputs. Native governance already has the exact ordered section text.
+    preserve_frozen_source = (document_type == 'governance_model'
+                              or evaluate_saved_source_fidelity(art) == 'preserve')
     if frozen_pre is not None:
         from release_engine_v3.canonical_document import (
             saved_frozen_source_refusal,
@@ -1702,7 +1706,7 @@ def rel3_export_authoritative(
         frozen = frozen_pre
         backend['_rel32_export_artifact_dict'] = art
         # A validated saved DOCX already has its authoritative markdown and sections.
-        if evaluate_saved_source_fidelity(art) != 'preserve':
+        if not preserve_frozen_source:
             try:
                 from release_engine_v3.rel36_4_live_en_cyber_export_path_repair import (
                     apply_rel36_4_to_frozen,
@@ -1776,7 +1780,7 @@ def rel3_export_authoritative(
         with rel31_export_adapter_context():
             frozen = rel3_freeze_artifact(art)
             # A validated saved DOCX already has its authoritative markdown and sections.
-            if evaluate_saved_source_fidelity(art) != 'preserve':
+            if not preserve_frozen_source:
                 try:
                     from release_engine_v3.rel36_4_live_en_cyber_export_path_repair import (
                         apply_rel36_4_to_frozen,
