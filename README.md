@@ -30,47 +30,48 @@ A bilingual (English / Arabic, RTL-compliant) enterprise GRC platform that gener
 ```bash
 git clone <repo>
 cd mizan-grc-v2
-pip install -r requirements.txt
-
-# Copy and configure environment
+python -m pip install -r requirements.txt
 cp .env.example .env
-# Edit .env — add at least one AI provider key
-
-python app.py
+# Fill in the private settings below before starting the server.
+python -X utf8 -m flask --app app run --host 127.0.0.1 --port 5000 --no-reload
 ```
 
-Open `http://localhost:5000`
-
----
+Use Python 3.12.10 for the verified configuration. In PowerShell, use `Copy-Item .env.example .env`.
+Set a private, nonempty `ADMIN_PASSWORD` and a stable random `SECRET_KEY` in the process environment or the local `.env`. SQLite needs write access to the database and its parent directory. For a local acceptance run, set `DATABASE_PATH` to a new file in an existing disposable directory. Open `http://127.0.0.1:5000/login`.
 
 ## Environment Variables
 
 | Variable | Required | Description |
 |---|---|---|
-| `SECRET_KEY` | Yes | Flask session secret — auto-generated on Render |
-| `ANTHROPIC_API_KEY` | Recommended | Claude API key — primary AI provider |
-| `OPENAI_API_KEY` | Optional | OpenAI GPT-4 fallback |
-| `GOOGLE_API_KEY` | Optional | Google Gemini fallback |
-| `GROQ_API_KEY` | Optional | Groq / Llama fallback |
-| `AI_PROVIDER` | Optional | Force provider: `anthropic`, `openai`, `google`, `groq`, or `auto` (default) |
-| `FLASK_ENV` | Optional | `production` (default on Render) or `development` |
-| `DATABASE_PATH` | Optional | SQLite path override (default: `./mizan.db`) |
+| `ADMIN_PASSWORD` | Every startup | Bootstrap password for the admin account. Initialization inserts the account only if absent. Keep the existing service setting on restart. |
+| `SECRET_KEY` | Set for repeatable sessions | Stable Flask session secret. Render generates it on initial creation. Local development otherwise uses the app's key-file mechanism. |
+| `DATABASE_PATH` | Writable SQLite location | Defaults to `./mizan.db`. Select disposable state for testing. |
+| `ANTHROPIC_API_KEY` | For Claude generation | Primary provider |
+| `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` | Provider-specific | Alternative AI providers |
+| `AI_PROVIDER` | Optional | Provider selection, default `auto` |
+| `FLASK_ENV` | Optional | Set to `production` in the Render blueprints. |
 
-At least one AI provider key must be set. The platform auto-selects the best available provider when `AI_PROVIDER=auto`.
-
----
+Startup and the public login checks below work without AI credentials. Configure a supported provider for live AI generation.
 
 ## Deployment on Render
 
-1. Fork this repository
-2. Create a new **Web Service** on [Render](https://render.com) pointed at the repo
-3. Render will auto-detect `render.yaml` — no manual config required
-4. Set secret env vars in the Render dashboard:
-   - `ANTHROPIC_API_KEY` *(recommended primary)*
-   - `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY` *(optional fallbacks)*
-5. Deploy
+For a new Blueprint, use `render.yaml` and supply `ADMIN_PASSWORD` privately when prompted. The blueprint generates the session secret. If an existing service is missing `ADMIN_PASSWORD`, its operator must add it in **Environment** before a separately authorized restart. Keep existing credential values and account data. Configure the provider keys needed by the service. The build installs requirements and runs `scripts/ensure_render_fonts.py`. [Render Blueprint secret settings](https://render.com/docs/blueprint-spec#prompting-for-secret-values)
 
-The build command installs Arabic font packages (`fonts-noto-core`, `fonts-noto-extra`) required for bilingual PDF export.
+`render.staging.yaml` describes the historical release-hardening branch. The legacy REL33 staging campaign retains its original pre-merge assumptions and optional deploy hook.
+
+## Verify an already running release
+
+Start a clean checkout as above, or select an authorized test service that already runs the release. Obtain the **full 40-character SHA** independently from the reviewed release. From the repository root run:
+
+```powershell
+python scripts/verify_post_merge.py --url http://127.0.0.1:5000 --expected-sha (git rev-parse HEAD)
+```
+
+For external verification, supply the selected HTTPS origin and the reviewed release SHA explicitly. Only the English and Arabic public login pages are requested (GET). Each response must identify the expected backend, return HTTP 200 HTML, and contain the localized login form with its username and password fields. The command needs no test account, AI key or deployment hook. It makes no deployment requests and does not follow redirects.
+
+Each worker captures its identity at startup from Render's built-in `RENDER_GIT_COMMIT` or, outside Render, from its own clean Git checkout. A missing identity or a different commit blocks verification. Local verification should start from a clean checkout and write its database and reports outside that checkout. The check covers the workers serving these requests. [Render runtime metadata](https://render.com/docs/environment-variables#render_git_commit)
+
+Standard output contains JSON. Standard error summarizes each check, including `NOT_RUN` for checks skipped after a blocker. Exit codes are 0 for `PASS`, 1 for `FAILED_APPLICATION`, 2 for `BLOCKED_PREREQUISITE`, and 3 for `FAILED_TOOLING`. To keep the JSON, redirect standard output to an external file.
 
 ---
 
@@ -134,7 +135,7 @@ rejected / requires_consultant / requires_evidence
 
 ## System Requirements
 
-- Python 3.11+
+- Python 3.12.10 (verified release runtime)
 - SQLite (bundled)
 - `reportlab`, `arabic-reshaper`, `python-bidi` — Arabic PDF
 - `python-docx` — DOCX export

@@ -8,9 +8,9 @@
 #   OR: New Web Service → use this file as reference for settings.
 #
 # Service name: mizan-grc-staging
-# Expected URL:  https://mizan-grc-staging.onrender.com
-#
-# After create: Settings → Deploy Hook → copy URL into RENDER_STAGING_DEPLOY_HOOK_URL
+# Historical pre-merge service and branch. For an already deployed main release,
+# explicitly select the test service URL and use scripts/verify_post_merge.py.
+# The verification command needs no deploy hook.
 
 services:
   - type: web
@@ -25,6 +25,8 @@ services:
         value: "3.12.10"
       - key: SECRET_KEY
         generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: FLASK_ENV
         value: production
       - key: DATABASE_PATH
