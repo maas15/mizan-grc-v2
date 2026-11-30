@@ -83304,36 +83304,11 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 return True
         return False
 
-    def _docx_saved_relax_floors(
-            floors, classes, identifier, content_width,
-            kpi_prefix_donation=False):
+    def _docx_saved_relax_floors(floors, classes, identifier, content_width):
         """Lower floors until their sum is W. The counter is not a repair counter."""
         count = len(floors)
         relax_bound = sum(floors) - count
         relax_steps = 0
-        if kpi_prefix_donation:
-            donors = (6, 2)
-            while (
-                    sum(floors) > content_width
-                    and any(
-                        index < count and floors[index] > 900
-                        for index in donors)):
-                reduced = False
-                for index in donors:
-                    if index >= count:
-                        continue
-                    if sum(floors) <= content_width:
-                        break
-                    if floors[index] <= 900:
-                        continue
-                    floors[index] -= 1
-                    relax_steps += 1
-                    reduced = True
-                    if relax_steps > relax_bound:
-                        raise RuntimeError(
-                            'saved presentation width relaxation exceeded its bound')
-                if not reduced:
-                    break
         groups = (
             [index for index in range(count) if classes[index] == 'W'],
             [index for index in range(count)
@@ -83364,6 +83339,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     break
         return relax_steps
 
+    saved_cell_padding = 80  # twips on each side of a saved table cell
+
     def _docx_saved_column_widths(headers, content_width, body_rows=None):
         """Source-index widths. Positive integers sum to W when W >= n >= 1.
 
@@ -83376,6 +83353,21 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             return []
         if content_width < n:
             return [1 if i < content_width else 0 for i in range(n)]
+        # These fixed-grid tables have no indent. Distribute the space inside
+        # the section margins after reserving the padding on both sides of each cell.
+        # In the eight-column saved KPI schema the ID needs one line; the two
+        # narrative fields need room to track phrases. Values follow their headers.
+        kpi_weights = {
+            '#': 19, 'وصف المؤشر': 24, 'النوع': 5, 'القيمة المستهدفة': 8,
+            'صيغة الاحتساب': 22, 'مصدر': 8, 'التكرار': 7, 'المالك': 9,
+        }
+        inner_width = content_width - 2 * saved_cell_padding * n
+        if n == len(kpi_weights) and set(headers) == kpi_weights.keys() and inner_width >= n:
+            total = sum(kpi_weights.values())
+            widths = [2 * saved_cell_padding + inner_width * kpi_weights[h] // total
+                      for h in headers]
+            widths[headers.index('وصف المؤشر')] += content_width - sum(widths)
+            return widths
         specs = {
             'N': (2, 1100, 1500),
             'M': (3, 1200, 2100),
@@ -83401,19 +83393,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         if sum(caps) < content_width:
             caps = [content_width] * n
         if sum(floors) > content_width:
-            kpi_prefix_donation = tuple(headers) == (
-                '#',
-                'وصف المؤشر',
-                'النوع',
-                'القيمة المستهدفة',
-                'صيغة الاحتساب',
-                'مصدر',
-                'التكرار',
-                'المالك',
-            )
-            _docx_saved_relax_floors(
-                floors, classes, identifier, content_width,
-                kpi_prefix_donation)
+            _docx_saved_relax_floors(floors, classes, identifier, content_width)
         moves = 0
         while any(values[i] < floors[i] for i in range(n)):
             moves += 1
@@ -83808,7 +83788,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     def _docx_saved_set_cell_box(cell, width):
         tc_pr = cell._tc.get_or_add_tcPr()
-        pad = max(0, min(80, (int(width) - 1) // 2))
+        pad = max(0, min(saved_cell_padding, (int(width) - 1) // 2))
         _docx_saved_place_child(
             tc_pr,
             parse_xml(

@@ -3475,7 +3475,33 @@ def _run_case(name, record, transport, freshness):
 
 
 def test_contract_r_702_sync_fresh():
-    _run_case("test_contract_r_702_sync_fresh", 702, "sync", "fresh")
+    from docx.oxml.ns import qn
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    case = "test_contract_r_702_sync_fresh"
+    _run_case(case, 702, "sync", "fresh")
+    doc = Document(_run_dir() / case / "delivered_sync_owner_response.docx")
+    table, = [t for t in doc.tables if "صيغة الاحتساب" in [c.text for c in t.rows[0].cells]]
+    headers = [c.text for c in table.rows[0].cells]
+    grid = [column.width.twips for column in table.columns]
+    section = doc.sections[0]
+    assert sum(grid) == section.page_width.twips - section.left_margin.twips - section.right_margin.twips
+    for row in table.rows:
+        assert [cell.width.twips for cell in row.cells] == grid
+
+    # Both narrative fields need more room than the compact identifier. Check
+    # usable ID width against its actual single-line text in Arial-compatible
+    # Latin metrics, independently of the writer's allocation weights.
+    id_index = headers.index("#")
+    for name in ("وصف المؤشر", "صيغة الاحتساب"):
+        assert grid[headers.index(name)] > grid[id_index]
+    for row in table.rows[1:]:
+        cell = row.cells[id_index]
+        padding = sum(int(cell._tc.xpath(f"./w:tcPr/w:tcMar/w:{side}")[0].get(qn("w:w")))
+                      for side in ("left", "right"))
+        text = "".join(cell._tc.xpath(".//w:t/text()"))
+        half_points = int(cell._tc.xpath(".//w:rPr/w:sz")[0].get(qn("w:val")))
+        assert (grid[id_index] - padding) / 20 >= stringWidth(text, "Helvetica", half_points / 2)
 
 
 def test_contract_r_702_sync_matching_reuse():
