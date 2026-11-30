@@ -19,6 +19,10 @@ from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash, abort, Response, g
 
 from dotenv import load_dotenv
+from runtime_release import backend_release
+
+# Capture worker identity before dotenv, database initialization or request handling.
+_BACKEND_COMMIT, _BACKEND_COMMIT_SOURCE = backend_release(os.path.dirname(os.path.abspath(__file__)))
 
 # Load environment variables
 load_dotenv()
@@ -973,6 +977,11 @@ def csrf_protect():
 @app.after_request
 def add_security_headers(response):
     """Add security headers to all responses."""
+    if request.endpoint == 'login' and request.method == 'GET':
+        response.cache_control.no_store = True
+        if _BACKEND_COMMIT:
+            response.headers['X-Mizan-Commit'] = _BACKEND_COMMIT
+            response.headers['X-Mizan-Commit-Source'] = _BACKEND_COMMIT_SOURCE
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'SAMEORIGIN'
     response.headers['X-XSS-Protection'] = '1; mode=block'
