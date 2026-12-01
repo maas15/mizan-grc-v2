@@ -70,7 +70,7 @@ function setup(rtl = false) {
     setInterval: (fn, delay) => schedule(fn, delay, Number(delay)), clearInterval: id => timers.delete(id),
     Toast: {success: message => successes.push(message), error: message => errors.push(message)},
     checkSession: response => response.status !== 401,
-    refreshUsageCounts() {}, cleanAILeaks: text => text, normalizeSectionMD: text => text,
+    refreshUsageCounts() {}, refreshArtifactStatus() {}, cleanAILeaks: text => text, normalizeSectionMD: text => text,
     grcMarkdownToHTML: text => text ? '<p>' + text + '</p>' : '', mergeFragmentedPreviewTables() {}, wrapOutputTables() {},
     FormData: class {
       get(key) {return {domain:'cybersecurity',language:rtl?'ar':'en',org_name:'Synthetic entity',sector:'government'}[key] || '';}

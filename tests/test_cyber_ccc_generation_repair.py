@@ -45,10 +45,25 @@ BASE_CONTENT = {
         "data protection. Multi-factor authentication MFA."
     ),
 }
-CCC_CONTENT = {
-    "ar": "حوكمة السحابة وتوطين البيانات وإدارة IAM السحابي.",
-    "en": "Cloud governance, data residency and cloud IAM.",
-}
+def ccc_rows(lang, section="roadmap"):
+    concepts = (
+        ["حوكمة السحابة والمسؤولية المشتركة", "توطين البيانات السحابية", "إدارة IAM السحابي"]
+        if lang == "ar" else
+        ["Cloud governance and shared responsibility", "Cloud data residency", "Cloud IAM access review"]
+    )
+    if section == "kpis":
+        headers = ["Indicator", "Target", "Formula", "Owner", "Data Source"]
+        rows = [[concept, "100%", "compliant / total * 100", "Cloud security owner", "Audit evidence"]
+                for concept in concepts]
+    else:
+        headers = ["Initiative", "Owner", "Timeframe", "Deliverable"]
+        rows = [[concept, "Cloud security owner", "Q1", "Approved control evidence and test report"]
+                for concept in concepts]
+    return "\n".join(["| " + " | ".join(headers) + " |", "|---|---|---|---|" if section != "kpis" else "|---|---|---|---|---|"]
+                     + ["| " + " | ".join(row) + " |" for row in rows])
+
+
+CCC_CONTENT = {lang: ccc_rows(lang) for lang in ("ar", "en")}
 
 
 def sections_for(lang):
@@ -71,13 +86,13 @@ def repair(sections, frameworks, log, lang="ar", domain="Cyber Security"):
         {"frameworks": frameworks, "generation_mode": "consulting"}, log, 1)
 
 
-def test_incident_shape_is_ccc_cloud_governance_and_residency_on_five_targets():
+def test_incident_shape_requires_scoped_iam_and_executable_cloud_plan():
     missing = coverage(sections_for("ar"), ["NCA ECC", "NCA DCC", "NCA CCC"])
     assert set(missing) == {
         ("CCC", family, target)
-        for family in ("cloud_governance", "data_residency")
+        for family in ("cloud_governance", "data_residency", "cloud_iam")
         for target in CCC_TARGETS
-    }
+    } | {("CCC", "executable_roadmap", "roadmap"), ("CCC", "measurable_kpi", "kpis")}
 
 
 @pytest.mark.parametrize("lang", ["ar", "en"])
@@ -87,32 +102,29 @@ def test_ccc_coverage_reaches_provider_and_accepts_preserving_repair(
     sections = sections_for(lang)
     before = copy.deepcopy(sections)
     calls = []
-    heading = application._AI_REPAIR_SECTION_HEADINGS["pillars"][lang]
-    provider_result = f"## {heading}\n" + sections["pillars"] + "\n" + CCC_CONTENT[lang]
+    repaired = {}
 
     def provider(prompt, **kwargs):
+        key = ("pillars", "roadmap", "kpis")[len(calls)]
         calls.append((prompt, kwargs))
-        assert sections["pillars"] in prompt
-        assert "CCC:cloud_governance" in prompt
-        assert "CCC:data_residency" in prompt
-        assert "حوكمة السحابة" in prompt
-        assert "توطين البيانات" in prompt
-        assert "cloud governance" in prompt
-        assert "data residency" in prompt
-        return provider_result
+        assert before[key] in prompt
+        if key == "pillars":
+            for term in ("CCC:cloud_governance", "CCC:data_residency", "CCC:cloud_iam",
+                         "حوكمة السحابة", "توطين البيانات", "cloud governance", "data residency"):
+                assert term in prompt
+        assert "generic enterprise MFA" in prompt
+        heading = application._AI_REPAIR_SECTION_HEADINGS[key][lang]
+        repaired[key] = f"## {heading}\n" + before[key] + "\n" + ccc_rows(lang, key)
+        return repaired[key]
 
     monkeypatch.setattr(application, "generate_ai_content", provider)
     log = {}
-    assert repair(sections, frameworks, log, lang) == 2
+    assert repair(sections, frameworks, log, lang) == 5
     assert coverage(sections, frameworks, lang) == []
-    assert sections["pillars"] == provider_result
     assert log["synth_status"] == {}
-    # Coverage is global across required sections. Later stale targets must
-    # not rewrite already valid content or incur more provider calls.
-    assert len(calls) == 1
+    assert len(calls) == 3
     for key in before:
-        if key != "pillars":
-            assert sections[key] == before[key]
+        assert sections[key] == repaired.get(key, before[key])
     assert calls[0][1] == {
         "language": lang, "task_type": "generate", "content_type": "strategy"}
     if frameworks == ["NCA CCC"]:
@@ -127,12 +139,12 @@ def test_all_three_ccc_families_are_repaired_when_cloud_iam_is_also_absent(monke
 
     def ai_section(**kwargs):
         calls.append(kwargs["validation_error"])
-        return kwargs["sections"][kwargs["section_key"]] + "\n" + CCC_CONTENT[lang]
+        return kwargs["sections"][kwargs["section_key"]] + "\n" + ccc_rows(lang, kwargs["section_key"])
 
     monkeypatch.setattr(application, "ai_repair_strategy_section", ai_section)
-    assert repair(sections, ["CCC"], {}, lang) == 3
+    assert repair(sections, ["CCC"], {}, lang) == 5
     assert coverage(sections, ["CCC"], lang) == []
-    assert len(calls) == 1
+    assert len(calls) == 3
     assert "CCC:cloud_iam" in calls[0]
 
 
@@ -204,21 +216,21 @@ def test_later_section_can_restore_coverage_without_stale_failure(
             if failure_mode == "empty":
                 return ""
             return kwargs["sections"][key]
-        assert key == "environment"
-        return kwargs["sections"][key] + "\n" + CCC_CONTENT["ar"]
+        if key == "environment":
+            return kwargs["sections"][key]
+        return kwargs["sections"][key] + "\n" + ccc_rows("ar", key)
 
     monkeypatch.setattr(application, "ai_repair_strategy_section", ai_section)
     log = {"synth_status": dict(prior_status)}
-    assert repair(sections, ["ECC", "DCC", "CCC"], log) == 2
+    assert repair(sections, ["ECC", "DCC", "CCC"], log) == 5
     assert coverage(sections, ["ECC", "DCC", "CCC"]) == []
-    assert calls[-1] == "environment"
-    assert set(calls) == {"pillars", "environment"}
-    # The rejected section is unchanged. Only the successful fallback
-    # section contributes coverage; later stale targets are not rewritten.
-    assert sections["environment"] == before["environment"] + "\n" + CCC_CONTENT["ar"]
+    assert calls[-1] == "kpis"
+    assert set(calls) == set(CCC_TARGETS)
     for key in before:
-        if key != "environment":
-            assert sections[key] == before[key]
+        expected = before[key]
+        if key in ("gaps", "roadmap", "kpis"):
+            expected += "\n" + ccc_rows("ar", key)
+        assert sections[key] == expected
     # Never clear an unrelated failure, including one for the same section
     # that existed before this coverage pass.
     assert log["synth_status"] == prior_status
@@ -238,7 +250,8 @@ def test_no_provider_call_without_applicable_missing_ccc(monkeypatch, scenario):
     frameworks = ["ECC", "DCC", "CCC"]
     domain = "Cyber Security"
     if scenario == "already_covered":
-        sections["roadmap"] += "\n" + CCC_CONTENT["ar"]
+        sections["roadmap"] += "\n" + ccc_rows("ar", "roadmap")
+        sections["kpis"] += "\n" + ccc_rows("ar", "kpis")
     elif scenario == "not_selected":
         frameworks = ["ECC", "DCC"]
     else:
@@ -296,3 +309,142 @@ def test_adapter_keeps_empty_and_cross_domain_output_guards(monkeypatch, provide
     with pytest.raises(application.RepairError):
         application.ai_repair_strategy_section("pillars", sections, "en", context)
     assert sections == before
+
+
+def test_missing_governance_and_traceability_are_repaired_from_original_context(monkeypatch):
+    from tests.fixtures.pr146_provider_strategy import provider_sections, SELECTED_FRAMEWORKS
+    from release_engine_v3.rel32_compiler import validate_provider_strategy_sections
+    complete = provider_sections()
+    sections = copy.deepcopy(complete)
+    sections['governance'] = 'Accepted governance note: original decision remains binding.'
+    sections['traceability'] = ''
+    before = copy.deepcopy(sections)
+    calls = []
+    request = application._pr146_capture_framework_request({
+        'frameworks': SELECTED_FRAMEWORKS, 'org_name': 'Original organisation 146',
+        'sector': 'Government', 'maturity': 'initial',
+        'constraints': 'Keep original cloud tenant and data regions.',
+        'generation_mode': 'consulting',
+    })
+
+    def provider(prompt, **kwargs):
+        key = ('governance', 'traceability')[len(calls)]
+        calls.append((key, prompt))
+        assert before[key] in prompt
+        assert request['org_name'] in prompt
+        assert request['constraints'] in prompt
+        assert 'nca_ccc' in prompt
+        # Traceability/governance decisions must use all accepted source rows,
+        # including the final rows that a prompt truncation would discard.
+        assert complete['roadmap'] in prompt
+        assert complete['kpis'] in prompt
+        if key == 'traceability':
+            assert '| الإطار المرجعي | مجال القدرة | الفجوة | المبادرة | المؤشر | المخاطر |' in prompt
+        return ('## ' + application._AI_REPAIR_SECTION_HEADINGS[key]['ar']
+                + '\n' + complete[key].split('\n', 1)[1]).replace(
+                    'لجنة حوكمة البيانات', 'لجنة حماية البيانات')
+
+    monkeypatch.setattr(application, 'generate_ai_content', provider)
+    proof = application._pr146_repair_provider_source_sections(sections, 'ar', request)
+    assert proof['attempted_sections'] == ['governance', 'traceability']
+    assert proof['repaired_sections'] == ['governance', 'traceability']
+    assert proof['blocking_errors'] == []
+    assert not validate_provider_strategy_sections(sections, lang='ar')
+    assert len(calls) == 2
+    for key in complete:
+        if key not in ('governance', 'traceability'):
+            assert sections[key] == before[key]
+
+
+@pytest.mark.parametrize('failure', ['unavailable', 'source_rows_removed'])
+def test_source_schema_repair_retains_original_and_reports_precise_failure(monkeypatch, failure):
+    from tests.fixtures.pr146_provider_strategy import provider_sections, SELECTED_FRAMEWORKS, PROVIDER_MARKER
+    complete = provider_sections()
+    sections = copy.deepcopy(complete)
+    sections['governance'] += '\n| broken | source |\n'
+    before = copy.deepcopy(sections)
+
+    def provider(**kwargs):
+        if failure == 'unavailable':
+            raise application.RepairError('unavailable')
+        return complete['governance'].replace('مدير حوكمة الأمن السحابي', 'مدير بديل', 1)
+
+    monkeypatch.setattr(application, 'ai_repair_strategy_section', provider)
+    context = application._pr146_capture_framework_request({'frameworks': SELECTED_FRAMEWORKS})
+    proof = application._pr146_repair_provider_source_sections(sections, 'ar', context)
+    assert sections == before
+    assert proof['attempted_sections'] == ['governance']
+    assert proof['repaired_sections'] == []
+    assert any('provider_source_repair_failed:governance:' in code
+               for code in proof['blocking_errors'])
+    assert any('rel32_provider_schema:governance:' in code
+               for code in proof['blocking_errors'])
+
+
+def test_final_ccc_blocker_revokes_previously_allowed_rel31_save():
+    artifact = {
+        'final_markdown': 'Cloud governance, data residency, cloud IAM. NCA CCC. MFA.',
+        'sealed': True, 'blocking_errors': [], 'final_hash': 'previously-approved',
+        'final_contract_result': {'final_hash': 'previously-approved', 'blocking_errors': []},
+        'rel31_authoritative': True,
+        'rel31_generation_contract': {'generation_save_allowed': True,
+                                      'blocking_errors': [], 'canonical_hash': 'previously-approved'},
+        'rel3_artifact': {'release_ready_final_passed': True, 'blocking_errors': []},
+    }
+    checked = application._pr146_apply_final_framework_gate(
+        artifact, ['CCC'], {'requested_frameworks': ['CCC']}, 'en', 'cyber')
+    assert checked['blocking_errors']
+    assert not checked['sealed']
+    assert not checked['rel31_generation_contract']['generation_save_allowed']
+    assert checked['rel31_generation_contract']['blocking_errors'] == checked['blocking_errors']
+    assert checked['final_contract_result']['blocking_errors'] == checked['blocking_errors']
+    assert not checked['rel3_artifact']['release_ready_final_passed']
+    allowed, reason, _ = application._prcy37_contract_guard_result(checked)
+    assert not allowed
+    assert 'selected_framework_coverage_missing:CCC:' in reason
+
+
+def test_cloud_owner_does_not_turn_generic_enterprise_mfa_into_ccc():
+    sections = {'kpis': (
+        '| وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المالك |\n'
+        '|---|---|---|---|\n'
+        '| نسبة MFA للحسابات المؤسسية | 100% | عدد الحسابات المفعلة / إجمالي الحسابات × 100 | مدير الخدمة السحابية |')}
+    evidence = application._pr146_ccc_executable_evidence(sections)
+    assert evidence['cloud_iam'] == []
+    assert evidence['measurable_kpi'] == []
+    missing = coverage(sections, ['CCC'])
+    assert ('CCC', 'measurable_kpi', 'kpis') in missing
+    assert any(family == 'cloud_iam' for _, family, _ in missing)
+
+
+def test_cloud_iam_governance_does_not_replace_shared_responsibility_governance():
+    sections = {'roadmap': (
+        '| المبادرة | المالك | الإطار الزمني | المخرج |\n'
+        '|---|---|---|---|\n'
+        '| حوكمة الهوية والوصول Cloud IAM وMFA | مدير الأمن | 6 أشهر | مراجعة الأدوار السحابية |')}
+    evidence = application._pr146_ccc_executable_evidence(sections)
+    assert evidence['cloud_iam']
+    assert not evidence['cloud_governance']
+
+
+def test_coverage_repair_cannot_drop_valid_rows_even_when_families_survive_elsewhere(monkeypatch, capsys):
+    from tests.fixtures.pr146_provider_strategy import provider_sections, SELECTED_FRAMEWORKS
+    sections = provider_sections()
+    # Keep family concepts in the other operational sections; only the cloud
+    # roadmap requirement is missing. Restoring it cannot replace valid ECC rows.
+    original_roadmap = sections['roadmap']
+    sections['roadmap'] = '\n'.join(
+        line for line in original_roadmap.splitlines()
+        if not ('|' in line and ('CCC' in line or 'السحاب' in line)))
+    before = copy.deepcopy(sections)
+    dropped_ecc = next(line for line in original_roadmap.splitlines()
+                       if line.startswith('|') and 'تمرين CSIRT' in line)
+    candidate = '\n'.join(line for line in original_roadmap.splitlines()
+                          if line != dropped_ecc)
+    monkeypatch.setattr(application, 'ai_repair_strategy_section',
+                        lambda **kwargs: candidate)
+    proof = {}
+    assert repair(sections, SELECTED_FRAMEWORKS, proof) == 0
+    assert sections == before
+    assert proof['synth_status']['roadmap'] == 'failed'
+    assert 'source_rows_removed' in capsys.readouterr().out

@@ -198,7 +198,7 @@
                 </div>
                 <!-- Publishability score strip -->
                 <div id="publishability-strip" class="publishability-strip" style="display:none;"></div>
-                <div id="artifact-status-bar" class="artifact-status-bar" style="display:none;"><span id="artifact-status-icon"></span><span id="artifact-status-label"></span><button class="btn btn-ghost btn-xs" id="btn-mark-final" onclick="markArtifactFinal()" style="display:none;"><i class="fas fa-check-double"></i> Mark Final</button></div>
+                <div id="artifact-status-bar" class="artifact-status-bar" style="display:none;"><span id="artifact-status-icon"></span><span id="artifact-status-label"></span><button class="btn btn-ghost btn-xs" id="btn-mark-final" onclick="markArtifactFinal()" style="display:none;"><i class="fas fa-check-double"></i> {% if is_rtl %}تعيين كنهائي{% else %}Mark Final{% endif %}</button></div>
                 <div class="chat-section"><h4><i class="fas fa-comments"></i> {{ txt.chat_document }}</h4><div class="chat-messages" id="strategy-chat-messages"></div><div class="chat-input-row"><input type="text" id="strategy-chat-input" placeholder="{{ txt.ask_question }}" onkeypress="if(event.key==='Enter')sendChat('strategy')"><button class="btn btn-primary" onclick="sendChat('strategy')"><i class="fas fa-paper-plane"></i></button></div></div>
             </div>
         </div>
@@ -1667,6 +1667,7 @@ function _onStrategyResult(result){
     refreshUsageCounts();
     if(result.pipe){var pp=result.pipe;var parts=[];if(pp.initiatives)parts.push(pp.initiatives+(isRtl?' مبادرة':' initiative(s)'));if(pp.gaps)parts.push(pp.gaps+(isRtl?' فجوة':' gap(s)'));if(pp.roadmap)parts.push(pp.roadmap+(isRtl?' مشروع':' project(s)'));if(pp.kpis)parts.push(pp.kpis+(isRtl?' مؤشر':' KPI(s)'));if(parts.length)Toast.success('Mizan Pipe: '+(isRtl?'تم استخراج ':'Auto-extracted ')+parts.join(', ')+(isRtl?' → المهام':' → Tasks'));}
     if(result.strategy_id) window._lastStrategyId=result.strategy_id;
+    if(window._lastStrategyId) refreshArtifactStatus(window._lastStrategyId, result);
     if(result.content_json) window.currentStrategyJson=typeof result.content_json==='string'?JSON.parse(result.content_json):result.content_json;
     if(_advisoryMode==='assurance'){
       var _rb=document.getElementById('btn-review-strategy'); if(_rb)_rb.style.display='';
@@ -2501,6 +2502,81 @@ document.getElementById('risk-form').addEventListener('submit',async function(e)
   }
 })
 
+/* Review and export feedback: use server state, never infer it from prose. */
+function _reviewEscape(value){
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+
+function _exportGateMessage(gd){
+  var state = gd.artifact_status || gd.status || '';
+  var action = gd.next_action || ({draft:'review',reviewed:'revise_and_review',
+    requires_consultant:'consultant_review',requires_evidence:'add_evidence',rejected:'revise_and_review'}[state]);
+  var messages = {
+    review: isRtl ? 'لم تكتمل مراجعة الجودة. استخدم «مراجعة الجودة» قبل التصدير.' : 'Quality Review is required. Run Quality Review before exporting.',
+    revise_and_review: isRtl ? 'الوثيقة غير قابلة للنشر. عالج ملاحظات المراجعة ثم أعد مراجعة الجودة.' : 'The artifact is not publishable. Address the review findings, then run Quality Review again.',
+    consultant_review: isRtl ? 'تحتاج الوثيقة إلى مراجعة مستشار ومعالجة الملاحظات قبل التصدير.' : 'The artifact needs consultant review and resolution of the findings before export.',
+    add_evidence: isRtl ? 'أكمل الأدلة المطلوبة ثم أعد مراجعة الجودة قبل التصدير.' : 'Add the required evidence, then run Quality Review again before exporting.',
+    save: isRtl ? 'احفظ الوثيقة ثم أجرِ مراجعة الجودة قبل التصدير.' : 'Save the artifact, then run Quality Review before exporting.',
+    regenerate_with_traceability: isRtl ? 'سجلات التتبع المطلوبة غير موجودة. أعد توليد الوثيقة في وضع الاستشارة أو التأكيد ثم راجعها.' : 'Required traceability records are missing. Regenerate in Consulting or Assurance mode, then review the artifact.',
+    retry: isRtl ? 'تعذّر التحقق من صلاحية التصدير. أعد محاولة التصدير.' : 'Export eligibility could not be verified. Try the export again.'
+  };
+  return messages[action] || gd.reason || (isRtl ? 'التصدير غير متاح لهذه الوثيقة.' : 'Export is not available for this artifact.');
+}
+
+function _showArtifactFeedback(message, docType, action, issues){
+  docType = docType || 'strategy';
+  var id = docType + '-export-feedback';
+  var panel = document.getElementById(id);
+  if(!panel){
+    var anchor = document.getElementById(docType === 'strategy' ? 'publishability-strip' : docType + '-publishability-strip');
+    if(!anchor || !anchor.parentNode) return;
+    panel = document.createElement('div');
+    panel.id = id;
+    panel.className = 'artifact-status-bar';
+    panel.setAttribute('role', 'status');
+    panel.setAttribute('aria-live', 'polite');
+    anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+  }
+  panel.innerHTML = '';
+  panel.style.display = 'flex';
+  panel.style.flexWrap = 'wrap';
+  var text = document.createElement('span');
+  text.textContent = message;
+  panel.appendChild(text);
+  if(Array.isArray(issues) && issues.length){
+    var list = document.createElement('ul');
+    issues.forEach(function(issue){
+      var detail = typeof issue === 'string' ? issue : issue && issue.issue;
+      if(typeof detail !== 'string' || !detail) return;
+      var item = document.createElement('li');
+      item.textContent = detail;
+      list.appendChild(item);
+    });
+    panel.appendChild(list);
+  }
+  if(action === 'review' || action === 'revise_and_review'){
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-outline btn-sm';
+    button.textContent = isRtl ? 'مراجعة الجودة' : 'Quality Review';
+    button.onclick = function(){ return docType === 'strategy' ? runStrategyReview() : runDocReview(docType); };
+    panel.appendChild(button);
+    var review = document.getElementById('btn-review-' + docType);
+    if(review) review.style.display = '';
+  }
+}
+
+function showExportGateFeedback(gd, docType){
+  var message = _exportGateMessage(gd);
+  var state = gd.artifact_status || gd.status || '';
+  var action = gd.next_action || (state === 'draft' ? 'review' : state === 'reviewed' ? 'revise_and_review' : 'none');
+  _showArtifactFeedback(message, docType, action, gd.issues);
+  if(docType === 'strategy' && state) renderArtifactStatusBar(state, gd);
+  Toast.error(_reviewEscape((isRtl ? 'التصدير محظور: ' : 'Export blocked: ') + message));
+}
+
 /* Downloads */
 function downloadStrategy(fmt){
   window._currentArtifactId=window._lastStrategyId||null;
@@ -2531,13 +2607,7 @@ function downloadStrategy(fmt){
       })
     }).then(function(r){return r.json();}).then(function(gd){
       if(!gd.allowed){
-        var msg = gd.reason || '';
-        if(msg.indexOf('reviewed') !== -1){
-          msg = isRtl
-            ? '\u062a\u0645\u062a \u0627\u0644\u0645\u0631\u0627\u062c\u0639\u0629 \u2014 \u0627\u0644\u062a\u0635\u062f\u064a\u0631 \u0645\u062d\u0638\u0648\u0631 \u062d\u062a\u0649 \u062a\u0631\u0642\u064a\u0629 \u0627\u0644\u0648\u062b\u064a\u0642\u0629 \u0625\u0644\u0649 \u0645\u0633\u062a\u0648\u0649 "\u0642\u0627\u0628\u0644\u0629 \u0644\u0644\u0646\u0634\u0631". \u0627\u0633\u062a\u062e\u062f\u0645 \u0632\u0631 "\u062a\u0639\u064a\u064a\u0646 \u0643\u0646\u0647\u0627\u0626\u064a" \u0644\u0644\u062a\u0631\u0642\u064a\u0629.'
-            : 'Review complete \u2014 export blocked until artifact is promoted to Publishable. Use the \u201cMark Final\u201d button in the status bar.';
-        }
-        Toast.error(isRtl ? '\u0627\u0644\u062a\u0635\u062f\u064a\u0631 \u0645\u062d\u0638\u0648\u0631: '+msg : 'Export blocked: '+msg);
+        showExportGateFeedback(gd, 'strategy');
         return;
       }
       _assemble();
@@ -2568,9 +2638,7 @@ async function _gatedDownload(artifactType, artifactId, content, filename, fmt) 
       });
       var gd = await gr.json();
       if (!gd.allowed) {
-        Toast.error(isRtl
-          ? 'التصدير محظور: ' + (gd.reason || 'يرجى مراجعة الجودة أولاً')
-          : 'Export blocked: ' + (gd.reason || 'Run Quality Review first'));
+        showExportGateFeedback(gd, artifactType);
         return;
       }
     } catch(ge) {
@@ -3346,23 +3414,32 @@ async function runStrategyReview() {
       })
     });
     var d = await res.json();
-    if(!d.success) throw new Error(d.error || 'Review failed');
-    renderPublishabilityStrip(d);
-    // ── Enforce: update artifact state from review result ──────────────────
-    if(window._lastStrategyId){
-      _updateArtifactStateFromReview('strategy', window._lastStrategyId, d.overall_score || 0, d.recommendation || 'draft_only');
+    if(!d.success || d.review_valid === false){
+      _showArtifactFeedback(d.error || (isRtl ? 'تعذّر إكمال المراجعة. أعد المحاولة.' : 'Review could not be completed. Try again.'), 'strategy', 'review');
+      throw new Error(d.error || 'Review failed');
     }
+    renderPublishabilityStrip(d);
   } catch(e) {
-    Toast.error(isRtl?'فشلت المراجعة: '+e.message:'Review failed: '+e.message);
+    Toast.error(_reviewEscape(isRtl?'فشلت المراجعة: '+e.message:'Review failed: '+e.message));
   } finally {
     if(btn){ btn.disabled = false; btn.innerHTML = '<i class="fas fa-star-half-alt"></i> '+(isRtl?'مراجعة':'Review'); }
   }
 }
 
-function renderPublishabilityStrip(d) {
-  var strip = document.getElementById('publishability-strip');
+function renderPublishabilityStrip(d, docType) {
+  docType = docType || 'strategy';
+  var strip = document.getElementById(docType === 'strategy' ? 'publishability-strip' : docType + '-publishability-strip');
   if(!strip) return;
-  var score = d.overall_score || 0;
+  var score = d.overall_score;
+  var summary = typeof d.summary === 'string' ? d.summary.trim() : '';
+  if(d.review_valid === false || typeof score !== 'number' || !Number.isFinite(score)
+      || score < 0 || score > 100 || !summary || /^(?:```|[\[{])/.test(summary)){
+    // Older saved responses may contain a truncated JSON report in summary.
+    // Do not present its fabricated fallback score as a completed review.
+    strip.style.display = 'none';
+    _showArtifactFeedback(isRtl ? 'تقرير المراجعة غير مكتمل. أعد مراجعة الجودة للحصول على الدرجة والملاحظات.' : 'The review report is incomplete. Run Quality Review again for a valid score and findings.', docType, 'review');
+    return;
+  }
   var rec = d.recommendation || 'draft_only';
   var recLabels = {
     board_ready: isRtl ? '✅ جاهز للمجلس' : '✅ Board-Ready',
@@ -3372,14 +3449,31 @@ function renderPublishabilityStrip(d) {
   };
   var recColors = { board_ready:'#10b981', management_review:'#3b82f6', draft_only:'#f59e0b', needs_consultant:'#ef4444' };
   var color = recColors[rec] || '#6366f1';
-  var issueCount = (d.issues || []).length;
+  var issues = Array.isArray(d.issues) ? d.issues : [];
+  var issueCount = issues.length;
+  var issueHTML = issues.map(function(issue){
+    if(typeof issue === 'string') return '<li>' + _reviewEscape(issue) + '</li>';
+    if(!issue || typeof issue.issue !== 'string') return '';
+    return '<li>' + (issue.section ? '<strong>' + _reviewEscape(issue.section) + ': </strong>' : '')
+      + _reviewEscape(issue.issue)
+      + (typeof issue.suggestion === 'string' && issue.suggestion ? '<div>' + _reviewEscape(isRtl ? 'الإجراء المقترح: ' : 'Suggested action: ') + _reviewEscape(issue.suggestion) + '</div>' : '')
+      + '</li>';
+  }).join('');
   strip.style.display = 'flex';
   strip.innerHTML =
     '<div class="pub-score-ring" style="background:conic-gradient('+color+' '+score+'%, var(--bg-elevated) 0)"><span>'+score+'</span></div>'
-    +'<div class="pub-info"><div class="pub-rec" style="color:'+color+'">'+recLabels[rec]+'</div>'
-    +'<div class="pub-summary">'+d.summary+'</div>'
-    +(issueCount ? '<div class="pub-issues">'+issueCount+' '+(isRtl?'مشكلة تم الكشف عنها':'issues detected')+'</div>' : '')
+    +'<div class="pub-info"><div class="pub-rec" style="color:'+color+'">'+(recLabels[rec] || recLabels.draft_only)+'</div>'
+    +'<div class="pub-summary">'+_reviewEscape(summary)+'</div>'
+    +(issueCount ? '<details class="pub-issues" open><summary>'+issueCount+' '+(isRtl?'ملاحظة للمراجعة':'review findings')+'</summary><ul>'+issueHTML+'</ul></details>' : '')
     +'</div>';
+  // The review endpoint persists and returns the authoritative state. No
+  // score-derived PATCH requests or client-side promotion are necessary.
+  if(docType === 'strategy' && d.artifact_status) renderArtifactStatusBar(d.artifact_status, d);
+  var feedback = document.getElementById(docType + '-export-feedback');
+  if(feedback) feedback.style.display = 'none';
+  if(d.artifact_status && d.artifact_status !== 'publishable' && d.artifact_status !== 'final'){
+    _showArtifactFeedback(_exportGateMessage(d), docType, d.next_action);
+  }
 }
 
 /* ── Coaching Panel ──────────────────────────────────────────────────────── */
@@ -3571,56 +3665,17 @@ async function runDocReview(docType) {
       })
     });
     var d = await res.json();
-    if(!d.success) throw new Error(d.error || 'Review failed');
-    // Render strip into the doc-specific strip container
-    var strip = document.getElementById(stripId);
-    if(strip){
-      var score = d.overall_score || 0;
-      var rec = d.recommendation || 'draft_only';
-      var recLabels = {
-        board_ready:       isRtl ? '✅ جاهز للمجلس' : '✅ Board-Ready',
-        management_review: isRtl ? '📋 مراجعة الإدارة' : '📋 Management Review',
-        draft_only:        isRtl ? '📝 مسودة داخلية' : '📝 Draft Only',
-        needs_consultant:  isRtl ? '👤 يحتاج مستشاراً' : '👤 Needs Consultant'
-      };
-      var recColors = { board_ready:'#10b981', management_review:'#3b82f6', draft_only:'#f59e0b', needs_consultant:'#ef4444' };
-      var color = recColors[rec] || '#6366f1';
-      strip.style.display = 'flex';
-      strip.innerHTML =
-        '<div class="pub-score-ring" style="background:conic-gradient('+color+' '+score+'%, var(--bg-elevated) 0)"><span>'+score+'</span></div>'
-        +'<div class="pub-info"><div class="pub-rec" style="color:'+color+'">'+recLabels[rec]+'</div>'
-        +'<div class="pub-summary">'+d.summary+'</div>'
-        +((d.issues||[]).length ? '<div class="pub-issues">'+(d.issues||[]).length+' '+(isRtl?'مشاكل':'issues')+'</div>' : '')
-        +'</div>';
-      // Auto-update artifact state from review result
-      _updateArtifactStateFromReview(docType, idMap[docType] || null, score, rec);
+    if(!d.success || d.review_valid === false){
+      _showArtifactFeedback(d.error || (isRtl ? 'تعذّر إكمال المراجعة. أعد المحاولة.' : 'Review could not be completed. Try again.'), docType, 'review');
+      throw new Error(d.error || 'Review failed');
     }
+    renderPublishabilityStrip(d, docType);
   } catch(e) {
-    Toast.error(isRtl ? 'فشلت المراجعة: '+e.message : 'Review failed: '+e.message);
+    Toast.error(_reviewEscape(isRtl ? 'فشلت المراجعة: '+e.message : 'Review failed: '+e.message));
   } finally {
     var lbl = isRtl ? 'جودة' : 'Quality';
     if(btn){ btn.disabled = false; btn.innerHTML = '<i class="fas fa-star-half-alt"></i> '+lbl; }
   }
-}
-
-/* ── Update artifact state after any doc review ─────────────────────────── */
-function _updateArtifactStateFromReview(docType, docId, score, recommendation){
-  if(!docId) return;
-  var newStatus = score >= 70 ? 'publishable' : (recommendation === 'needs_consultant' ? 'requires_consultant' : 'reviewed');
-  fetch('/api/artifact-status-v2', {
-    method: 'PATCH',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      artifact_type: docType,
-      artifact_id:   docId,
-      status:        newStatus,
-      notes:         'Auto-updated by Quality Review (score ' + score + '%)'
-    })
-  }).then(function(r){ return r.json(); }).then(function(d){
-    if(d.success){
-      if(docType === 'strategy') renderArtifactStatusBar(newStatus);
-    }
-  }).catch(function(e){ console.warn('[state-update]', e); });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -3630,35 +3685,64 @@ function _updateArtifactStateFromReview(docType, docId, score, recommendation){
 
 /* ── Artifact Status Model ───────────────────────────────────────────────── */
 var _artifactStates = {
-  draft:               {label:'Draft',                        icon:'📝', color:'#94a3b8'},
-  reviewed:            {label:'Reviewed — Promote to Export', icon:'🔍', color:'#f59e0b'},
-  publishable:         {label:'Publishable',                  icon:'✅', color:'#10b981'},
-  final:               {label:'Final',                        icon:'🏆', color:'#059669'},
-  rejected:            {label:'Rejected',                     icon:'❌', color:'#ef4444'},
-  requires_consultant: {label:'Needs Consultant',             icon:'👤', color:'#f59e0b'},
-  requires_evidence:   {label:'Needs Evidence',               icon:'❓', color:'#8b5cf6'},
+  draft:               {label:'Draft', labelAr:'مسودة', icon:'📝', color:'#94a3b8'},
+  reviewed:            {label:'Reviewed — Changes Required', labelAr:'تمت المراجعة — يلزم استكمال الملاحظات', icon:'🔍', color:'#f59e0b'},
+  publishable:         {label:'Publishable', labelAr:'قابلة للنشر', icon:'✅', color:'#10b981'},
+  final:               {label:'Final', labelAr:'نهائية', icon:'🏆', color:'#059669'},
+  rejected:            {label:'Rejected', labelAr:'مرفوضة', icon:'❌', color:'#ef4444'},
+  requires_consultant: {label:'Needs Consultant', labelAr:'تحتاج مراجعة مستشار', icon:'👤', color:'#f59e0b'},
+  requires_evidence:   {label:'Needs Evidence', labelAr:'تحتاج أدلة إضافية', icon:'❓', color:'#8b5cf6'},
+  unknown:            {label:'Status unavailable', labelAr:'حالة الوثيقة غير متاحة', icon:'❓', color:'#94a3b8'},
 };
 
-function renderArtifactStatusBar(status){
+var _artifactStatusRequest = 0;
+function refreshArtifactStatus(artifactId, knownState){
+  var requestId = ++_artifactStatusRequest;
+  var finalButton = document.getElementById('btn-mark-final');
+  var bar = document.getElementById('artifact-status-bar');
+  if(finalButton) finalButton.style.display = 'none';
+  if(bar) bar.style.display = 'none';
+  if(knownState && knownState.artifact_status && typeof knownState.can_mark_final === 'boolean'){
+    renderArtifactStatusBar(knownState.artifact_status, knownState);
+    return Promise.resolve(knownState);
+  }
+  // Old saved payloads lack action flags. Read the persisted state instead of
+  // guessing eligibility from an old score or requiring another AI review.
+  return fetch('/api/artifact-status-v2?artifact_type=strategy&artifact_id=' + encodeURIComponent(artifactId))
+    .then(function(r){ return r.json(); }).then(function(d){
+      if(requestId !== _artifactStatusRequest || artifactId !== window._lastStrategyId) return;
+      if(!d.success) throw new Error(d.error || 'Artifact status unavailable');
+      renderArtifactStatusBar(d.artifact_status || d.status, d);
+      return d;
+    }).catch(function(){
+      if(requestId !== _artifactStatusRequest || artifactId !== window._lastStrategyId) return;
+      _showArtifactFeedback(isRtl ? 'تعذّر تحميل حالة الاعتماد. أعد تحميل الوثيقة للتحقق من حالتها.' : 'The approval status could not be loaded. Reload the artifact to verify its state.', 'strategy', 'none');
+    });
+}
+
+function renderArtifactStatusBar(status, state){
+  ++_artifactStatusRequest;
   var bar = document.getElementById('artifact-status-bar');
   var icon = document.getElementById('artifact-status-icon');
   var lbl  = document.getElementById('artifact-status-label');
   var fin  = document.getElementById('btn-mark-final');
   if(!bar) return;
-  var st = _artifactStates[status] || _artifactStates.draft;
+  var st = _artifactStates[status] || _artifactStates.unknown;
   bar.style.display = 'flex';
   bar.style.borderColor = st.color;
   if(icon) icon.textContent = st.icon + ' ';
   if(lbl){
-    lbl.textContent = isRtl ? status : st.label;
+    lbl.textContent = isRtl ? st.labelAr : st.label;
     lbl.style.color = st.color;
   }
-  if(fin) fin.style.display = (status === 'publishable') ? '' : 'none';
+  if(fin) fin.style.display = (status === 'publishable' && state && state.can_mark_final === true) ? '' : 'none';
 }
 
 async function markArtifactFinal(){
   var id = window._lastStrategyId;
   if(!id){ Toast.error(isRtl?'لا يوجد معرف للوثيقة':'No artifact ID'); return; }
+  var button = document.getElementById('btn-mark-final');
+  if(button) button.disabled = true;
   try {
     var res = await fetch('/api/artifact-status-v2', {
       method: 'PATCH',
@@ -3668,10 +3752,18 @@ async function markArtifactFinal(){
     });
     var d = await res.json();
     if(d.success){
-      renderArtifactStatusBar('final');
+      renderArtifactStatusBar(d.artifact_status || d.status, d);
       Toast.success(isRtl?'تم تحديد الوثيقة كنهائية':'Artifact marked as Final');
+    }else{
+      if(d.artifact_status) renderArtifactStatusBar(d.artifact_status, d);
+      throw new Error(d.error || (isRtl ? 'تعذّر اعتماد الوثيقة كنهائية.' : 'The artifact could not be marked final.'));
     }
-  } catch(e){ Toast.error('Failed: '+e.message); }
+  } catch(e){
+    _showArtifactFeedback(e.message, 'strategy', (d && d.next_action) || 'none');
+    Toast.error(_reviewEscape((isRtl ? 'تعذّر الاعتماد: ' : 'Finalization failed: ') + e.message));
+  } finally {
+    if(button) button.disabled = false;
+  }
 }
 
 /* ── Universal Document Validation ──────────────────────────────────────── */
@@ -3729,48 +3821,6 @@ async function showTraceabilityPanel(artifactType, artifactId){
     document.body.appendChild(overlay);
   } catch(e){ Toast.error('Traceability error: '+e.message); }
 }
-
-/* ── Auto-validate and update status after review ───────────────────────── */
-var _origRenderPublishabilityStrip = window.renderPublishabilityStrip;
-window.renderPublishabilityStrip = function(d){
-  if(_origRenderPublishabilityStrip) _origRenderPublishabilityStrip(d);
-  var score  = d.overall_score || 0;
-  var rec    = d.recommendation || 'draft_only';
-  var status = score >= 70 ? 'publishable' : (rec === 'needs_consultant' ? 'requires_consultant' : 'reviewed');
-  renderArtifactStatusBar(status);
-
-  // Resolve active artifact type + id generically across all artifact families
-  var _revType = window._currentArtifactType || 'strategy';
-  var _revId   = window._currentArtifactId || null;
-  if (!_revId) {
-    var _idLookup = {
-      strategy: window._lastStrategyId,
-      policy:   window._lastPolicyId,
-      audit:    window._lastAuditId,
-      risk:     window._lastRiskId
-    };
-    _revId = _idLookup[_revType] || null;
-  }
-
-  // Update DB state for any artifact type (not only strategy)
-  if (_revId) {
-    _updateArtifactStateFromReview(_revType, _revId, score, rec);
-  }
-
-  // Promote to publishable via enforced endpoint
-  if (status === 'publishable' && _revId) {
-    fetch('/api/artifact-status-v2', {
-      method: 'PATCH',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        artifact_type: _revType,
-        artifact_id:   _revId,
-        status:        'publishable',
-        notes:         'Auto-set by quality review (score ' + score + '%)'
-      })
-    }).catch(function(){});
-  }
-};
 
 /* ── Org Memory 2.0 panel ────────────────────────────────────────────────── */
 async function openOrgMemoryPanel(){
@@ -3850,8 +3900,8 @@ document.addEventListener('DOMContentLoaded', function(){
 
 // Show traceability button when strategy is generated
 var _origAdvReveal = window.renderPublishabilityStrip;
-window.renderPublishabilityStrip = function(d){
-  _origAdvReveal && _origAdvReveal(d);
+window.renderPublishabilityStrip = function(d, docType){
+  _origAdvReveal && _origAdvReveal(d, docType);
   var trBtn = document.getElementById('btn-traceability');
   if(trBtn) trBtn.style.display = '';
 };

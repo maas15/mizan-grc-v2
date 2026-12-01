@@ -20,6 +20,9 @@ jobs:
       SECRET_KEY: test-secret-key
       DATABASE_URL: sqlite:////tmp/mizan_rel_pr_checks.db
       OPENAI_API_KEY: ''
+      ANTHROPIC_API_KEY: ''
+      GOOGLE_API_KEY: ''
+      PYTHON_DOTENV_DISABLED: '1'
       REL2_SKIP_EXPORT_EVIDENCE: '1'
       MIZAN_ARABIC_PDF_FONT: ${{ github.workspace }}/static/fonts/Amiri-Regular.ttf
     steps:
@@ -118,6 +121,15 @@ jobs:
         run: |
           python -m py_compile app.py professional_strategy_render.py
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tests/ui/package-lock.json
+
+      - name: Install pinned Markdown parser for UI regressions
+        run: npm ci --prefix tests/ui --ignore-scripts
+
       - name: Prepare Arabic font for native governance exports
         run: python scripts/ensure_render_fonts.py
 
@@ -140,6 +152,21 @@ jobs:
 
       - name: rel32 cyber AR export smoke
         run: python scripts/rel32_cyber_ar_export_smoke.py
+
+      - name: PR146 final artifact and provider preservation acceptance
+        run: |
+          python -m pytest \
+            tests/test_pr146_provider_compiler_preservation.py \
+            tests/test_pr146_final_artifact_acceptance.py \
+            tests/test_preview_review_ui_pr146.py \
+            tests/test_review_export_contract_pr146.py \
+            tests/test_pdf_mixed_font_render_pr146.py \
+            tests/test_pdf_export_fail_closed_pr146.py \
+            tests/test_cyber_framework_propagation_prcy29.py \
+            tests/test_cyber_async_task_completed_guard_prcy43.py \
+            tests/test_selected_framework_coverage.py \
+            -q -ra \
+            --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-artifact-junit.xml"
 
       - name: Strategy generation coverage and progress regressions
         run: |

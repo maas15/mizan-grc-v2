@@ -92,8 +92,18 @@ def resolve_kpi_canonical_family(name: str) -> Optional[str]:
     if 'mttd' in low or (
             ('زمن' in n or 'متوسط' in n) and ('كشف' in n or 'اكتشاف' in n)):
         return 'soc_mttd'
+    # A data copy/replica is not necessarily a backup. Provider-origin CCC
+    # indicators can classify copies or measure their approved residency.
+    # Require an actual backup/recovery concept before claiming this family;
+    # otherwise the later classification family keeps its correct meaning.
+    backup_scope = bool(re.search(
+        r'\b(?:backups?|dr)\b|disaster[ -]+recovery|'
+        r'نسخ(?:ة)?\s+(?:ال)?احتياط|تعاف|استعاد',
+        re.sub(r'[\u064b-\u065f\u0670]', '', low)))
     for fam, toks in _KPI_CANONICAL_FAMILY_TOKENS.items():
         if fam in ('soc_mttd', 'incident_response_mttr'):
+            continue
+        if fam == 'backup_dr' and not backup_scope:
             continue
         if any(tok in low or tok in n for tok in toks):
             return fam
@@ -101,6 +111,8 @@ def resolve_kpi_canonical_family(name: str) -> Optional[str]:
         from cyber_board_ready_prcy88 import _detect_kpi_family
         prcy = _detect_kpi_family(n)
         if prcy:
+            if prcy in ('backup_restore', 'backup_dr', 'backup_dr_resilience') and not backup_scope:
+                return None
             return _PRCY88_FAMILY_ALIASES.get(prcy, prcy)
     except Exception:  # noqa: BLE001
         pass
@@ -530,7 +542,9 @@ def _sync_kpi_formula_appendix(text: str, *, lang: str = 'ar') -> str:
             source = cells[4] if len(cells) > 4 else '—'
             formula_lines.append(f'| {i} | {formula} | {source} |')
     out = main_blob.rstrip() + _formula_appendix_header(lang, rel32=rel32)
-    out += '\n' + '\n'.join(formula_lines)
+    # The appendix header already ends with a newline. A second newline here
+    # ends the Markdown table before its first data row in preview and export.
+    out += '\n'.join(formula_lines)
     if tail:
         out += '\n\n' + tail
     return out.rstrip() + '\n'

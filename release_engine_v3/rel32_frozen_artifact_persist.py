@@ -229,10 +229,14 @@ def rehydrate_artifact_dict_from_persisted(
     cm.setdefault('domain', domain)
     cm['rel3_canonical_hash'] = canon_hash
     cm['rel3_render_tree_hash'] = tree_hash
-    md = '\n\n'.join(
-        str(v).strip()
-        for k, v in legacy.items()
-        if isinstance(v, str) and v.strip() and not str(k).startswith('_'))
+    md = str(art.get('final_markdown_view') or '')
+    if not md:
+        # Older blobs predate the complete frozen Markdown view. Preserve
+        # their established section-based fallback without recompilation.
+        md = '\n\n'.join(
+            str(v).strip()
+            for k, v in legacy.items()
+            if isinstance(v, str) and v.strip() and not str(k).startswith('_'))
     return {
         'rel3_artifact': art,
         '_rel32_persisted_frozen': True,

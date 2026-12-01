@@ -150,13 +150,46 @@ def rel3_export_with_evidence(
         export_kwargs: Optional[Dict[str, Any]] = None,
 ) -> Tuple[ExportResult, EvidenceResult]:
     """Full REL3 pipeline: render tree → export → validate exact bytes."""
-    if not artifact.frozen and artifact.blocking_errors:
+    # A frozen flag or an older cached render proves identity, not that a
+    # subsequent selected-framework/source validation passed. These final
+    # content failures remain authoritative even after DB rehydration sets
+    # frozen=True. The bound request also covers a lock returning an older
+    # cached model before the final gate added its blockers.
+    final_codes = ('selected_framework_coverage_missing:',
+                   'rel32_provider_schema:', 'provider_source_repair_failed:',
+                   'sealed_artifact_hash_mismatch')
+    final_errors = [str(error) for error in artifact.blocking_errors
+                    if any(code in str(error) for code in final_codes)]
+    provider_source = None
+    if artifact.frozen and artifact.document_type == 'strategy':
+        from release_engine_v3.rel32_compiler import (
+            _provider_table_authority_enabled, validate_provider_strategy_sections,
+        )
+        if _provider_table_authority_enabled(
+                artifact.domain, {'selected_frameworks': artifact.selected_frameworks}):
+            provider_source = dict(artifact.legacy_sections or {})
+            source_errors = validate_provider_strategy_sections(
+                provider_source, lang=artifact.language)
+            final_errors.extend(error for errors in source_errors.values() for error in errors)
+    bound = backend.get('_rel32_export_artifact_dict') or {}
+    if isinstance(bound, dict):
+        model_ids = {str(value) for value in (artifact.artifact_id, artifact.strategy_id) if value}
+        bound_ids = {str(bound[key]) for key in ('artifact_id', 'strategy_id') if bound.get(key)}
+        if not bound_ids or model_ids.intersection(bound_ids):
+            for source in (bound, bound.get('rel3_artifact'), bound.get('contract_meta'),
+                           bound.get('final_contract_result'), bound.get('rel31_generation_contract')):
+                if isinstance(source, dict):
+                    final_errors.extend(str(error) for error in source.get('blocking_errors') or []
+                                        if any(code in str(error) for code in final_codes))
+    final_errors = list(dict.fromkeys(final_errors))
+    if final_errors or (not artifact.frozen and artifact.blocking_errors):
         hard_blockers = [
             b for b in artifact.blocking_errors
             if not str(b).startswith('rel3_export_evidence_failed')]
+        hard_blockers = list(dict.fromkeys(final_errors + hard_blockers))
         if route != 'preview' or hard_blockers:
-            blockers = hard_blockers if route == 'preview' else list(
-                artifact.blocking_errors)
+            blockers = hard_blockers if route == 'preview' else list(dict.fromkeys(
+                final_errors + list(artifact.blocking_errors)))
             ev = EvidenceResult(
                 route_name=route,
                 artifact_id=artifact.artifact_id,
@@ -219,7 +252,17 @@ def rel3_export_with_evidence(
             _export_kw.get('artifact_dict')
             or backend.get('_rel32_export_artifact_dict')
             or {})
-    export = rel3_export(route, tree, backend=backend, export_kwargs=_export_kw)
+    provider_token = None
+    if provider_source is not None:
+        from professional_strategy_render import (
+            pop_frozen_provider_rendering, push_frozen_provider_rendering,
+        )
+        provider_token = push_frozen_provider_rendering(provider_source)
+    try:
+        export = rel3_export(route, tree, backend=backend, export_kwargs=_export_kw)
+    finally:
+        if provider_token is not None:
+            pop_frozen_provider_rendering(provider_token)
     if export.blocking_errors:
         ev = EvidenceResult(
             route_name=route,

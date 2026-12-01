@@ -650,6 +650,13 @@ def _legacy_to_canonical_sections(
                 if compiled.legacy_sections:
                     sections_src = dict(compiled.legacy_sections)
                     synthetic_sections_created = True
+                if (compiled.document is not None
+                        and compiled.document.metadata.get('provider_table_authority')):
+                    # A malformed provider row may have been rejected while
+                    # the remaining rows still satisfy minimum row counts.
+                    # Keep that source rejection authoritative at freeze; the
+                    # accepted-row view is not evidence that the source passed.
+                    authority_blockers.extend(compiled.blocking_errors or [])
     except Exception:  # noqa: BLE001
         pass
     emit_rel33_document_type_compiler_authority({

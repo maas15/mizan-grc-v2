@@ -14912,8 +14912,9 @@ def _prepare_final_render_text(text, lang='ar'):
         from professional_strategy_render import (
             prepare_final_render_text,
             saved_docx_fidelity_rendering,
+            frozen_provider_fidelity_rendering,
         )
-        if saved_docx_fidelity_rendering():
+        if saved_docx_fidelity_rendering() or frozen_provider_fidelity_rendering():
             return str(text or '').strip()
         out = prepare_final_render_text(text or '', lang)
     except Exception:  # noqa: BLE001
@@ -15784,6 +15785,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         task_type: 'generate' for document generation, 'review' for document review
         content_type: Explicit type for simulation fallback routing
     """
+    # Quality-review endpoints expect a JSON object. Other review tasks (for
+    # example policy review) still produce Markdown and keep that pipeline.
+    _json_quality_review = content_type == 'review'
     # ── Pillar 3: Token quota enforcement ──
     user_id = None
     try:
@@ -16006,7 +16010,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    system_prompt += table_format_rule
+    if not _json_quality_review:
+        system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
     silence_rule = (
@@ -16024,7 +16029,22 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "- BIG-4 TONE: Write as a Deloitte/PwC Senior Partner. "
         "Every sentence must carry strategic weight. No filler text. No redundant summaries."
     )
-    system_prompt += silence_rule
+    if _json_quality_review:
+        system_prompt += (
+            "\n\nQUALITY REVIEW OUTPUT CONTRACT:\n"
+            "Return exactly one complete, valid JSON object. Do not use Markdown "
+            "headings, code fences, introductory text, or text outside that object. "
+            "Required keys: overall_score (a finite number from 0 to 100), "
+            "dimension_scores (an object of numeric scores), issues (an array), "
+            "recommendation, publishability, and summary (a non-empty string). "
+            "Each issue must include severity, section, issue, and suggestion as strings. "
+            "recommendation must be one of board_ready, management_review, draft_only, "
+            "or needs_consultant. Use normal JSON escaping for quotes, newlines, "
+            "and any source excerpts inside strings. Keep findings concise so the "
+            "entire object is complete; never omit its closing delimiters or required keys."
+        )
+    else:
+        system_prompt += silence_rule
     
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -16148,8 +16168,10 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                 print(f"[AI] Skipping fallback provider={fallback} — no API key configured", flush=True)
     
     if result:
-        # Clean AI response to remove any instruction artifacts
-        result = clean_ai_response(result)
+        # Markdown repair can insert literal newlines inside quoted table
+        # excerpts or strip JSON closing braces as "footer" prose. Preserve
+        # structured review output for the endpoint's schema validator.
+        result = result.strip() if _json_quality_review else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -18865,6 +18887,8 @@ def _run_strategy_generation_task(task_id, user_id, data):
     task to 'error' with a clear message.
     """
     import json as _json_st
+    data = _pr146_capture_framework_request(data)
+    _requested_frameworks = tuple(data['requested_frameworks'])
     print(f"[STRATEGY-ASYNC] task_started task={task_id[:8]} "
           f"user={user_id} domain={data.get('domain','?')!r}", flush=True)
     # PR-5B.8B Section E: coarse stage beacon — task_started.
@@ -19013,6 +19037,9 @@ def _run_strategy_generation_task(task_id, user_id, data):
             'strategy_id': strategy_id,
             'pipe': result.get('pipe') if result else None,
             'error': result.get('error') if result else None,
+            'requested_frameworks': list(_requested_frameworks),
+            'selected_frameworks': list(_requested_frameworks),
+            'frameworks': list(_requested_frameworks),
         }
         # ── PR-CY37 — Contract-first guard around ``task_completed
         # success=True``. Re-runs ``_cyber_final_export_contract`` in
@@ -19032,7 +19059,7 @@ def _run_strategy_generation_task(task_id, user_id, data):
                 try:
                     with closing(get_db_direct()) as _gc:
                         _row = _gc.execute(
-                            'SELECT content, domain, language'
+                            'SELECT content, content_json, domain, language'
                             ' FROM strategies WHERE id = ? AND user_id = ?',
                             (strategy_id, user_id)
                         ).fetchone()
@@ -19044,18 +19071,15 @@ def _run_strategy_generation_task(task_id, user_id, data):
                             _async_lang = (
                                 'ar' if (_row['language'] or '').strip()
                                 .lower() in ('ar', 'arabic') else 'en')
+                            _async_meta = _pr146_framework_metadata(
+                                _row['content_json'], _requested_frameworks)
+                            _async_meta['domain'] = _async_dcode
+                            _async_meta['saved_strategy_metadata'] = (
+                                _pr146_framework_metadata(_row['content_json']))
                             _async_contract = (
                                 _prcy80_invoke_final_strategy_artifact(
                                     _row['content'],
-                                    metadata={
-                                        'domain': _async_dcode,
-                                        'saved_strategy_metadata': {
-                                            'selected_frameworks': (
-                                                compact.get('frameworks')
-                                                or []),
-                                            'domain': _async_dcode,
-                                        },
-                                    },
+                                    metadata=_async_meta,
                                     selected_frameworks=(
                                         compact.get('frameworks') or []),
                                     lang=_async_lang,
@@ -19130,8 +19154,12 @@ def _run_strategy_generation_task(task_id, user_id, data):
                     or _async_proof.get('final_contract_hash') or '')
                 compact['contract_proof_source'] = (
                     _async_proof.get('fallback_source') or '')
-        except Exception:  # noqa: BLE001 — guard must never crash finisher
-            pass
+        except Exception as _guard_error:  # noqa: BLE001
+            # A guard error must never report completed without proof.
+            fail_background_task(
+                task_id, 'final_quality_gate_failed:task_completed_guard_error:'
+                + type(_guard_error).__name__)
+            return
         complete_background_task(task_id, _json_st.dumps(compact, ensure_ascii=False))
         print(f"[STRATEGY-ASYNC] task_completed task={task_id[:8]} "
               f"success={compact['success']} strategy_id={strategy_id}",
@@ -19185,7 +19213,8 @@ def api_generate_strategy_async():
         }), 429
 
     try:
-        data = request.get_json(force=True) or {}
+        data = _pr146_capture_framework_request(
+            request.get_json(force=True) or {})
     except Exception:
         return jsonify({'error': 'Invalid JSON'}), 400
 
@@ -19449,21 +19478,14 @@ def api_strategy_status(task_id):
                             in ('ar', 'arabic') else 'en')
                         _cy25_prev_md = _strat['content'] or ''
                         if _cy25_prev_md:
-                            _prev_meta = {
-                                'domain': _cy25_domain_prev,
-                                'saved_strategy_metadata': {
-                                    'selected_frameworks': (
-                                        compact.get('frameworks')
-                                        or compact.get(
-                                            'selected_frameworks')
-                                        or []),
-                                    'domain': _cy25_domain_prev,
-                                },
-                            }
-                            if isinstance(_cj, dict):
-                                _prev_cm = _cj.get('_contract_meta') or {}
-                                if _prev_cm:
-                                    _prev_meta.update(_prev_cm)
+                            _prev_requested = _pr146_requested_framework_snapshot(compact)
+                            _prev_meta = _pr146_framework_metadata(_cj, _prev_requested)
+                            _prev_meta['domain'] = _cy25_domain_prev
+                            _prev_meta['saved_strategy_metadata'] = _pr146_framework_metadata(_cj)
+                            _prev_frameworks = list(_prev_meta.get('requested_frameworks') or [])
+                            compact['requested_frameworks'] = list(_prev_frameworks)
+                            compact['selected_frameworks'] = list(_prev_frameworks)
+                            compact['frameworks'] = list(_prev_frameworks)
                             _cy25_contract_prev = (
                                 _prcy80_invoke_final_strategy_artifact(
                                     _cy25_prev_md,
@@ -19942,11 +19964,8 @@ def api_strategy_latest():
                     _row_document_type = _cj_cm.get('document_type')
         _row_document_type = str(
             _row_document_type or 'strategy').strip().lower()
-        _latest_frameworks = []
-        if isinstance(_cj, dict):
-            _latest_frameworks = (
-                _cj.get('selected_frameworks')
-                or _cj.get('frameworks') or [])
+        _latest_metadata = _pr146_framework_metadata(_cj)
+        _latest_frameworks = list(_latest_metadata.get('selected_frameworks') or [])
         # PR-5B.7B.4: canonical content + parity hash + export-domain guard.
         # Mirrors _canonical_content_from_db so preview ↔ DB ↔ export
         # produce the same canonical payload and same canonical_hash.
@@ -19968,21 +19987,12 @@ def api_strategy_latest():
                 _latest_lang = (
                     'ar' if (_row_language or '').strip().lower()
                     in ('ar', 'arabic') else 'en')
-                _latest_fws = []
-                if isinstance(_cj, dict):
-                    _latest_fws = (
-                        _cj.get('selected_frameworks')
-                        or _cj.get('frameworks') or [])
+                _latest_fws = list(_latest_frameworks)
                 if _canonical_content:
                     _latest_contract = _cyber_final_export_contract(
                         _canonical_content,
-                        metadata={
-                            'domain': _row_domain,
-                            'saved_strategy_metadata': {
-                                'selected_frameworks': _latest_fws,
-                                'domain': _row_domain,
-                            },
-                        },
+                        metadata={**_latest_metadata, 'domain': _row_domain,
+                                  'saved_strategy_metadata': _latest_metadata},
                         selected_frameworks=_latest_fws,
                         lang=_latest_lang,
                         domain=_row_domain,
@@ -27423,17 +27433,19 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
     "CCC": {
         "display": "NCA CCC (Cloud Cybersecurity Controls)",
         "aliases": ["nca ccc", "ccc", "cloud cybersecurity",
-                    "ضوابط الأمن السيبراني السحابية", "السحابة"],
+                    "ضوابط الأمن السيبراني السحابية",
+                    "ضوابط الأمن السيبراني للحوسبة السحابية"],
         "applicable_domains": ["Cyber Security"],
         "capabilities": [
-            ("cloud_governance", ["حوكمة السحابة", "السحابة",
-                                    "الحوسبة السحابية"],
-             ["cloud", "cloud governance", "cloud security"]),
+            ("cloud_governance", ["حوكمة السحابة", "المسؤولية المشتركة",
+                                    "المسؤوليات المشتركة"],
+             ["cloud governance", "shared responsibility"]),
             ("data_residency", ["إقامة البيانات", "توطين البيانات",
-                                  "تخزين البيانات"],
+                                  "سيادة البيانات"],
              ["data residency", "data localization", "sovereign cloud"]),
-            ("cloud_iam", ["IAM السحابي", "هوية السحابة", "MFA"],
-             ["cloud IAM", "cloud identity", "MFA"]),
+            ("cloud_iam", ["IAM السحابي", "هوية السحابة",
+                            "الهويات السحابية", "الصلاحيات السحابية"],
+             ["cloud IAM", "cloud identity", "cloud access"]),
         ],
         "required_sections": ["pillars", "environment", "gaps", "roadmap",
                                "kpis"],
@@ -28195,7 +28207,13 @@ def _resolve_selected_frameworks(selected, domain=None):
             return []
     if not items:
         return []
+    try:
+        if domain:
+            domain = _DOMAIN_DISPLAY_EN.get(normalize_domain(domain), domain)
+    except Exception:  # noqa: BLE001
+        pass
     blob = ' '.join(items).lower()
+    canonical = {_prcy29_normalize_framework_id(item) for item in items}
     resolved = []
     seen = set()
     for fw_key, spec in _FRAMEWORK_COVERAGE_REQUIREMENTS.items():
@@ -28209,7 +28227,13 @@ def _resolve_selected_frameworks(selected, domain=None):
         for alias in candidates:
             if not alias:
                 continue
-            if alias.lower() in blob:
+            # Acronyms need token boundaries: CCC must not match CSCC.
+            _alias_match = (
+                bool(re.search(r'(?<![a-z0-9])' + re.escape(alias.lower())
+                               + r'(?![a-z0-9])', blob))
+                if re.fullmatch(r'[a-zA-Z]{2,8}', alias)
+                else alias.lower() in blob)
+            if _alias_match or ('nca_' + fw_key.lower()) in canonical:
                 if (domain
                         and spec.get("applicable_domains")
                         and domain not in spec["applicable_domains"]):
@@ -28218,6 +28242,111 @@ def _resolve_selected_frameworks(selected, domain=None):
                 seen.add(fw_key)
                 break
     return resolved
+
+
+def _pr146_ccc_executable_evidence(text):
+    """Recognize CCC capabilities in substantive executable table rows.
+
+    A scope sentence, framework acronym, heading, or generic enterprise
+    MFA row is not implementation evidence. Cloud scope and the capability
+    must occur in the same row, which must contain real execution fields.
+    No strategy content is synthesized here.
+    """
+    sections = (text if isinstance(text, dict)
+                else {'*': str(text or '')})
+    found = {name: [] for name in
+             ('cloud_governance', 'data_residency', 'cloud_iam')}
+    found['executable_roadmap'] = []
+    found['measurable_kpi'] = []
+    executable_sections = {'pillars', 'gaps', 'roadmap', 'kpis', '*'}
+    placeholder = re.compile(
+        r'^(?:[-–—.\s]*|tbd|n/?a|todo|\[.*\])$', re.I)
+    cloud_re = re.compile(
+        r'\bcloud\b|\b(?:aws|azure|gcp|saas|paas|iaas|csp)\b|'
+        r'السحاب|سحابي|سحابية', re.I)
+    governance_re = re.compile(
+        r'cloud (?:security )?governance|shared[ -]responsibilit|'
+        r'responsibilit(?:y|ies) matrix|حوكمة (?:الأمن )?السحاب|'
+        r'المسؤولي(?:ة|ات) المشتركة|مصفوفة المسؤوليات', re.I)
+    residency_re = re.compile(
+        r'data (?:residency|locali[sz]ation|sovereignty)|hosting (?:region|location)|'
+        r'sovereign cloud|إقامة البيانات|توطين البيانات|سيادة البيانات|'
+        r'موقع استضافة|مواقع استضافة|مناطق الاستضافة', re.I)
+    iam_re = re.compile(
+        r'\b(?:iam|pam|rbac|mfa)\b|identit|privileged|least privilege|'
+        r'access (?:control|review|management)|هوي(?:ة|ات)|الهويات|'
+        r'الصلاحيات|صلاحيات|الامتيازات|المصادقة متعددة العوامل', re.I)
+    execution_re = re.compile(
+        r'owner|deliverable|output|timeframe|timeline|milestone|target|formula|'
+        r'data source|implementation|initiative|activity|action|'
+        r'مالك|مسؤول|مخرج|مخرجات|تسليم|زمني|موعد|مستهدف|احتساب|'
+        r'مصدر البيانات|تنفيذ|مبادرة|نشاط|إجراء', re.I)
+    for section_key, body in sections.items():
+        if section_key not in executable_sections or not isinstance(body, str):
+            continue
+        for table in _parse_markdown_tables(body):
+            headers = table[0]
+            execution_cols = [i for i, h in enumerate(headers)
+                              if execution_re.search(h)]
+            def _cols(pattern):
+                return [i for i, header in enumerate(headers)
+                        if re.search(pattern, header, re.I)]
+            owner_cols = _cols(r'owner|مالك|مسؤول')
+            time_cols = _cols(r'timeframe|timeline|milestone|period|زمني|موعد|فترة|الفترة|المدة')
+            output_cols = _cols(r'deliverable|output|مخرج|مخرجات|تسليم')
+            target_cols = _cols(r'target|مستهدف')
+            formula_cols = _cols(r'formula|calculation|احتساب|حساب')
+            if not execution_cols:
+                continue
+            for row_index, row in enumerate(table[1:], 1):
+                usable = [cell for cell in row
+                          if cell and not placeholder.fullmatch(cell.strip())]
+                if len(usable) < 3:
+                    continue
+                # Require at least two populated execution columns so a
+                # framework/description-only mapping cannot pass the gate.
+                populated = [row[i] for i in execution_cols if i < len(row)
+                             and not placeholder.fullmatch(row[i].strip())]
+                if len(populated) < 2:
+                    continue
+                # Cloud scope must belong to the implemented capability.
+                # A cloud role in the owner column does not turn enterprise
+                # MFA (or an unrelated measure) into a cloud IAM control.
+                semantic_cols = [i for i, header in enumerate(headers)
+                                 if re.search(
+                                     r'initiative|activity|action|description|indicator|'
+                                     r'formula|source|deliverable|output|gap|capability|'
+                                     r'مبادرة|نشاط|إجراء|وصف|المؤشر|احتساب|مصدر|'
+                                     r'المخرج|مخرجات|الفجوة', header, re.I)]
+                blob = ' '.join(row[i] for i in semantic_cols if i < len(row))
+                if not cloud_re.search(blob):
+                    continue
+                row_ref = f'{section_key}:row:{row_index}'
+                def _populated(cols):
+                    return any(i < len(row) and row[i].strip()
+                               and not placeholder.fullmatch(row[i].strip())
+                               for i in cols)
+                has_family = (governance_re.search(blob)
+                              or residency_re.search(blob) or iam_re.search(blob))
+                if (has_family and section_key in ('roadmap', '*')
+                        and all(_populated(cols) for cols in
+                                (owner_cols, time_cols, output_cols))):
+                    found['executable_roadmap'].append(row_ref)
+                if (has_family and section_key in ('kpis', '*')
+                        and _populated(owner_cols)
+                        and any(i < len(row) and re.search(r'\d', row[i])
+                                for i in target_cols)
+                        and any(i < len(row) and re.search(
+                            r'[/÷×*+]|\bsum\b|\bcount\b|عدد|مجموع', row[i], re.I)
+                                for i in formula_cols)):
+                    found['measurable_kpi'].append(row_ref)
+                if governance_re.search(blob):
+                    found['cloud_governance'].append(row_ref)
+                if residency_re.search(blob):
+                    found['data_residency'].append(row_ref)
+                if iam_re.search(blob):
+                    found['cloud_iam'].append(row_ref)
+    return found
 
 
 def _compute_missing_selected_framework_coverage(
@@ -28274,6 +28403,18 @@ def _compute_missing_selected_framework_coverage(
         spec = _FRAMEWORK_COVERAGE_REQUIREMENTS.get(fw_key, {})
         capabilities = spec.get("capabilities", [])
         required_sections = spec.get("required_sections", [])
+        if fw_key == 'CCC':
+            evidence = _pr146_ccc_executable_evidence(text)
+            for fam_id, _ar_kws, _en_kws in capabilities:
+                if not evidence.get(fam_id):
+                    targets = (spec.get('repair_targets') or required_sections
+                               if is_dict else ['*'])
+                    missing.extend((fw_key, fam_id, sk) for sk in targets)
+            for family, target in (('executable_roadmap', 'roadmap'),
+                                   ('measurable_kpi', 'kpis')):
+                if not evidence.get(family):
+                    missing.append((fw_key, family, target if is_dict else '*'))
+            continue
         if is_dict:
             # Per-section check: only report a family as missing for a
             # section if the section exists in ``required_sections`` AND
@@ -31000,7 +31141,9 @@ def _convergence_cyber_framework_coverage_repair(
     """
     if not isinstance(ctx, dict):
         return 0
-    selected_fws = ctx.get('frameworks') or []
+    _requested_fws = _pr146_requested_framework_snapshot(ctx)
+    selected_fws = (list(_requested_fws) if _requested_fws is not None
+                    else ctx.get('frameworks') or [])
     if not selected_fws:
         return 0
     try:
@@ -31121,6 +31264,18 @@ def _convergence_cyber_framework_coverage_repair(
                 f'- {fw}:{canon} — Arabic concepts: {ar_join}; '
                 f'English concepts: {en_join}')
         guide = _CONV_CYBERFW_SECTION_GUIDANCE.get(sk, '')
+        if any(fw == 'CCC' for fw, _ in miss_list):
+            guide += (
+                ' CCC coverage requires executable table rows in pillars, '
+                'gaps, roadmap or KPIs. Each row must name its cloud scope '
+                'and the relevant capability: cloud governance/shared '
+                'responsibility, cloud data residency, or cloud identity '
+                'and access management. Include actual owners, actions, '
+                'deliverables/timeframes (or measurable targets and data '
+                'sources for KPIs). Scope prose, framework acronyms, and '
+                'generic enterprise MFA do not satisfy this requirement. '
+                'Preserve the original organisation, selected frameworks '
+                'and all accepted rows; do not insert canned content.')
         ve_base = (
             'Selected-framework coverage is missing for the Cyber '
             f'Security {sk} section. The following capability '
@@ -31218,7 +31373,10 @@ def _convergence_cyber_framework_coverage_repair(
                 if fw in _cyber_fw_keys
             }
             new_defects = still_targets - cycle_before_targets
-            if (not unmet) and (not new_defects):
+            source_rows_preserved = (
+                'CCC' not in resolved_fw or _pr146_provider_rows_preserved(
+                    before_text, new_text, sk, lang))
+            if (not unmet) and (not new_defects) and source_rows_preserved:
                 accepted = True
                 accepted_count += len(target_families)
                 print(
@@ -31235,7 +31393,9 @@ def _convergence_cyber_framework_coverage_repair(
             # starts from the original section text. Logs reason for
             # rejection (unmet vs. defect increase).
             sections[sk] = before_text
-            reject_reason = ('increased' if new_defects else 'unmet')
+            reject_reason = ('increased' if new_defects else
+                             'source_rows_removed' if not source_rows_preserved
+                             else 'unmet')
             print(
                 '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
                 f'cycle={cycle_no} section={sk} '
@@ -31273,6 +31433,9 @@ def _convergence_cyber_framework_coverage_repair(
                     'remove tokens for any previously-covered '
                     'family:\n'
                     + '\n'.join(unmet_lines)
+                    + ('\nRestore every original valid table row and its substantive '
+                       'values. The previous candidate removed accepted source rows.'
+                       if not source_rows_preserved else '')
                 )
         if not accepted:
             sections[sk] = before_text
@@ -38274,6 +38437,9 @@ def _prcy37_contract_guard_result(contract):
                     'final_quality_gate_failed:'
                     'final_contract_missing_before_save',
                     None)
+        if contract.get('blocking_errors'):
+            return (False, str(contract['blocking_errors'][0]),
+                    contract.get('final_hash') or contract.get('content_hash'))
         if contract.get('rel31_authoritative') or contract.get(
                 'rel31_generation_contract'):
             from release_engine_v3.rel31_authority import (
@@ -38403,6 +38569,7 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
         info['reason'] = 'saved_artifact_missing'
         return info
     meta = {}
+    cj = {}
     cj_raw = row['content_json'] if 'content_json' in keys else None
     if cj_raw:
         try:
@@ -38421,10 +38588,30 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
     if not info['sealed']:
         info['reason'] = 'artifact_not_sealed'
         return info
+    if meta.get('blocking_errors'):
+        info['blocking_errors'] = list(meta['blocking_errors'])
+        info['reason'] = 'saved_contract_blocked'
+        return info
     if not info['contract_meta_hash']:
         info['reason'] = 'final_hash_missing'
         return info
-    if info['saved_content_hash'] != info['contract_meta_hash']:
+    expected_content_hash = meta.get('saved_content_hash') or ''
+    if not expected_content_hash:
+        # REL3 canonical hashes identify the frozen structure, not the
+        # Markdown byte stream. Older persisted blobs can still prove
+        # both identities when their exact frozen Markdown is present.
+        try:
+            from release_engine_v3.rel32_frozen_artifact_persist import extract_persisted_frozen_blob
+            persisted = extract_persisted_frozen_blob(cj) or {}
+            frozen = persisted.get('artifact') or {}
+            if (frozen and frozen.get('canonical_hash') == info['contract_meta_hash']
+                    and frozen.get('final_markdown_view')):
+                expected_content_hash = _prcy25_compute_content_hash(
+                    frozen['final_markdown_view'])
+        except Exception:  # noqa: BLE001
+            pass
+    expected_content_hash = expected_content_hash or info['contract_meta_hash']
+    if info['saved_content_hash'] != expected_content_hash:
         info['reason'] = 'saved_hash_mismatch'
         return info
     try:
@@ -38437,6 +38624,16 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
             'internal_marker_injection_blocked:task_completed_success']
         info['reason'] = 'internal_markers_present'
         return info
+    if info['domain'] == 'cyber':
+        checked = _pr146_apply_final_framework_gate(
+            {'final_markdown': content, 'blocking_errors': [],
+             'contract_meta': meta, 'sealed': True},
+            metadata=_pr146_framework_metadata(cj),
+            domain=info['domain'])
+        if checked.get('blocking_errors'):
+            info['blocking_errors'] = list(checked['blocking_errors'])
+            info['reason'] = 'saved_selected_framework_coverage_missing'
+            return info
     info['verified'] = True
     info['reason'] = 'ok'
     return info
@@ -38508,14 +38705,25 @@ def _prcy43_task_completed_guard(contract, task_id, strategy_id, user_id,
         proof['final_contract_present'] = (
             isinstance(contract, dict)
             and bool((contract or {}).get('final_contract_result')))
-        if proof['final_contract_present']:
-            proof['blocking_errors'] = list(
-                ((contract or {}).get('final_contract_result') or {}).get(
-                    'blocking_errors') or [])
+        if isinstance(contract, dict):
+            proof['blocking_errors'] = list(dict.fromkeys(
+                list(contract.get('blocking_errors') or [])
+                + list((contract.get('final_contract_result') or {}).get(
+                    'blocking_errors') or [])))
         if c_passed:
             proof['guard_passed'] = True
             proof['final_contract_hash'] = c_hash or ''
+            proof['saved_content_hash'] = str(
+                (contract.get('contract_meta') or {}).get('saved_content_hash')
+                or contract.get('saved_content_hash') or '')
             proof['fallback_source'] = 'final_contract_result'
+        elif proof['blocking_errors']:
+            # An explicit failed content check is authoritative. A valid
+            # seal only proves that the same deficient bytes were saved.
+            proof['fallback_source'] = 'primary_contract_blocked'
+            blocker = str(proof['blocking_errors'][0])
+            if not blocker.startswith('final_quality_gate_failed:'):
+                blocker = 'final_quality_gate_failed:' + blocker
         else:
             # Fallback proof — verify the saved sealed artifact in DB.
             v = _prcy43_verify_saved_sealed_artifact(strategy_id, user_id)
@@ -38871,6 +39079,8 @@ def _load_sealed_strategy_export_bundle(artifact_id, user_id):
                 _cm = dict(_cj.get('_contract_meta') or {})
         except Exception:  # noqa: BLE001
             _cm = {}
+    _hydrated = _pr146_framework_metadata(_cj_parsed)
+    _cm.update(_hydrated.get('_contract_meta') or {})
     _stored = (_cm.get('final_hash') or _fh or '').strip()
     _sealed = bool(
         _cm.get('sealed') or _cm.get('quality_gate_passed')
@@ -38914,6 +39124,17 @@ def _load_sealed_strategy_export_bundle(artifact_id, user_id):
         'content': _content or '',
         'stored_content': _content or '',
     })
+    _coverage = _pr146_apply_final_framework_gate(
+        {'final_markdown': _content or '', 'sealed': out['sealed'],
+         'contract_meta': _cm, 'blocking_errors': list(_cm.get('blocking_errors') or [])},
+        _hydrated.get('selected_frameworks'), _hydrated,
+        _row_language or 'ar', _row_domain)
+    out['requested_frameworks'] = list(_coverage.get('requested_frameworks') or [])
+    out['selected_frameworks'] = list(_coverage.get('selected_frameworks') or [])
+    out['contract_meta'] = _coverage.get('contract_meta') or _cm
+    out['blocking_errors'] = list(_coverage.get('blocking_errors') or [])
+    if out['blocking_errors']:
+        out['sealed'] = False
     return out
 
 
@@ -38938,6 +39159,8 @@ def _rel3_load_artifact_from_db_for_export(key, *, user_id=0):
             _seen.add(_cs)
     for _lookup in _candidates:
         _bundle = _load_sealed_strategy_export_bundle(_lookup, _uid)
+        if _bundle.get('blocking_errors'):
+            raise ValueError(str(_bundle['blocking_errors'][0]))
         _secs = dict(_bundle.get('sections') or {})
         _cm = dict(_bundle.get('contract_meta') or {})
         _domain = (
@@ -42323,14 +42546,21 @@ _PRCY29_FRAMEWORK_TEXT_TOKENS = (
     ('nca_cscc', (
         'NCA CSCC',
         'CSCC NCA',
+        'Critical Systems Cybersecurity Controls',
+        'ضوابط الأمن السيبراني للأنظمة الحساسة',
+    )),
+    ('nca_ccc', (
+        'NCA CCC',
+        'CCC NCA',
         'Cloud Cybersecurity Controls',
         'ضوابط الأمن السيبراني السحابي',
+        'ضوابط الأمن السيبراني للحوسبة السحابية',
     )),
     ('nca_tcc', (
         'NCA TCC',
         'TCC NCA',
-        'Telecom Cybersecurity Controls',
-        'ضوابط الأمن السيبراني للاتصالات',
+        'Telework Cybersecurity Controls',
+        'ضوابط الأمن السيبراني للعمل عن بعد',
     )),
 )
 
@@ -42347,12 +42577,24 @@ def _prcy29_normalize_framework_id(fw):
     if not s:
         return ''
     low = s.lower().replace('-', '_').replace(' ', '_')
+    # UI labels include the full name in parentheses. Match complete
+    # identifiers, never CCC as a substring of CSCC.
+    import re as _re_fw
+    for code in ('ecc', 'dcc', 'cscc', 'ccc', 'tcc'):
+        if _re_fw.search(r'(?<![a-z0-9])(?:nca[ _-]*)?' + code
+                         + r'(?![a-z0-9])', s.lower()):
+            return 'nca_' + code
+    for canonical, tokens in _PRCY29_FRAMEWORK_TEXT_TOKENS:
+        if any(s.casefold() == token.casefold() for token in tokens):
+            return canonical
     if low in ('ecc', 'nca_ecc', 'nca_ecc_1.0', 'ncaecc'):
         return 'nca_ecc'
     if low in ('dcc', 'nca_dcc', 'ncadcc'):
         return 'nca_dcc'
     if low in ('cscc', 'nca_cscc', 'cccc'):
         return 'nca_cscc'
+    if low in ('ccc', 'nca_ccc', 'ncaccc'):
+        return 'nca_ccc'
     if low in ('tcc', 'nca_tcc'):
         return 'nca_tcc'
     return low
@@ -42385,6 +42627,311 @@ def _prcy29_collect_known_framework_ids(value):
     if fid:
         out.append(fid)
     return out
+
+
+def _pr146_requested_framework_snapshot(*sources):
+    """Find the original request selection; an explicit empty list is real.
+
+    The tuple never aliases a mutable request/list. Derived or inferred
+    framework lists must not narrow this snapshot at a later boundary.
+    """
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        if ('requested_frameworks' in source
+                and source['requested_frameworks'] is not None):
+            return tuple(_prcy29_collect_known_framework_ids(
+                source.get('requested_frameworks')))
+        for key in ('_contract_meta', 'contract_meta',
+                    'saved_strategy_metadata', 'payload', 'strategy_context'):
+            nested = source.get(key)
+            if isinstance(nested, dict) and nested is not source:
+                found = _pr146_requested_framework_snapshot(nested)
+                if found is not None:
+                    return found
+    return None
+
+
+def _pr146_framework_metadata(value, requested_frameworks=None):
+    """Hydrate persisted content_json without losing its original selection."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            value = {}
+    value = dict(value) if isinstance(value, dict) else {}
+    contract = value.get('_contract_meta') or value.get('contract_meta') or {}
+    contract = dict(contract) if isinstance(contract, dict) else {}
+    hydrated = dict(contract)
+    hydrated.update(value)
+    snapshot = (tuple(_prcy29_collect_known_framework_ids(requested_frameworks))
+                if requested_frameworks is not None
+                else _pr146_requested_framework_snapshot(value))
+    if snapshot is None:
+        legacy = _prcy29_collect_known_framework_ids(
+            value.get('selected_frameworks') or value.get('frameworks')
+            or contract.get('selected_frameworks')
+            or contract.get('frameworks') or [])
+        if not legacy:
+            # The complete frozen artifact also carries the original
+            # compiler selection. Recover it before considering text-only
+            # inference on older or partially populated metadata envelopes.
+            try:
+                from release_engine_v3.rel32_frozen_artifact_persist import extract_persisted_frozen_blob
+                persisted = extract_persisted_frozen_blob(value) or {}
+                frozen = persisted.get('artifact') or {}
+                legacy = _prcy29_collect_known_framework_ids(
+                    frozen.get('requested_frameworks')
+                    or frozen.get('selected_frameworks'))
+            except (ImportError, TypeError, AttributeError):
+                pass
+        if not legacy:
+            # Old artifacts without any stored selection still use the
+            # documented inference fallback; do not invent an empty request.
+            hydrated['_contract_meta'] = contract
+            return hydrated
+        snapshot = tuple(legacy)
+    for dest in (hydrated, contract):
+        dest['requested_frameworks'] = list(snapshot)
+        dest['selected_frameworks'] = list(snapshot)
+        dest['frameworks'] = list(snapshot)
+    hydrated['_contract_meta'] = contract
+    return hydrated
+
+
+def _pr146_capture_framework_request(data):
+    """Copy the accepted request and capture its selection before generation."""
+    copied = dict(data) if isinstance(data, dict) else {}
+    snapshot = _pr146_requested_framework_snapshot(copied)
+    if snapshot is None:
+        snapshot = tuple(_prcy29_collect_known_framework_ids(
+            copied.get('frameworks') or copied.get('selected_frameworks')
+            or copied.get('selected_frameworks_canonical') or []))
+    copied['requested_frameworks'] = snapshot
+    return copied
+
+
+def _pr146_provider_rows_preserved(original, candidate, section_key, lang):
+    """Retain valid bound source rows, including the per-gap action guides."""
+    from collections import Counter
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_SCHEMAS, _canonicalize_provider_tables,
+    )
+    schema = PROVIDER_SECTION_SCHEMAS.get(section_key)
+    if not schema:
+        return True
+    schemas = (schema, 'gap_action') if section_key == 'gaps' else (schema,)
+    for table_schema in schemas:
+        def _counts(body):
+            _, rows, _ = _canonicalize_provider_tables(body, table_schema, lang=lang)
+            return Counter(tuple(sorted(
+                (key, re.sub(r'\s+', ' ', str(value)).strip())
+                for key, value in row.items() if key != 'row_num'))
+                for _, row in rows)
+        before, after = _counts(original), _counts(candidate)
+        if any(after[row] < count for row, count in before.items()):
+            return False
+    return True
+
+
+def _pr146_repair_provider_source_sections(sections, lang, context):
+    """One provider attempt per malformed source section, before freezing.
+
+    Use the compiler's own schema validator. Preserve accepted row values,
+    full original target content, and the request/cross-reference context.
+    Failed candidates never replace the original provider response.
+    """
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_SCHEMAS, validate_provider_strategy_sections,
+        _canonicalize_provider_tables,
+    )
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels
+    proof = {'attempted_sections': [], 'repaired_sections': [],
+             'blocking_errors': []}
+    requested = _pr146_requested_framework_snapshot(context)
+    if (lang != 'ar' or 'CCC' not in _resolve_selected_frameworks(
+            requested or context.get('frameworks'), 'cyber')):
+        return proof
+    initial = validate_provider_strategy_sections(sections, lang=lang)
+    if not initial:
+        return proof
+    domain_context = dict(get_strategy_domain_context('Cyber Security'))
+    domain_context['selected_frameworks'] = list(requested or [])
+    source_context = {
+        key: context[key] for key in
+        ('org_name', 'sector', 'maturity', 'scope', 'constraints',
+         'requirements', 'horizon_months', 'org_structure',
+         'org_structure_is_none', 'requested_frameworks')
+        if key in context}
+    minimum = {'vision': 8, 'pillars': 12, 'gaps': 10, 'roadmap': 12,
+               'kpis': 10, 'governance': 6, 'traceability': 8}
+    for key in initial:
+        proof['attempted_sections'].append(key)
+        before = str(sections.get(key) or '')
+        schema = PROVIDER_SECTION_SCHEMAS[key]
+        repair_headers = schema_header_labels(schema, lang)
+        if key == 'traceability':
+            # Preserve both links required by the canonical document: the
+            # capability-to-gap matrix and initiative/metric/risk mapping.
+            repair_headers = (
+                ['الإطار المرجعي', 'مجال القدرة', 'الفجوة', 'المبادرة', 'المؤشر', 'المخاطر']
+                if lang == 'ar' else
+                ['Framework', 'Capability Area', 'Gap', 'Initiative', 'Metric', 'Risk'])
+        references = ({k: v for k, v in sections.items()
+                       if k in ('vision', 'pillars', 'gaps', 'roadmap', 'kpis')
+                       and isinstance(v, str)}
+                      if key in ('governance', 'traceability') else {})
+        requirements = (
+            'Repair only this original provider section. Preserve every '
+            'existing valid row and its substantive values. Use this exact '
+            'canonical table header if the generic instructions differ: | '
+            + ' | '.join(repair_headers)
+            + ' |. At least ' + str(minimum[key]) + ' complete substantive rows. '
+            'Do not invent evidence, rename accepted initiatives, or replace '
+            'organisation-specific content with canned strategy text. '
+            'Traceability/governance must link to the accepted initiatives, '
+            'owners and metrics below. Output only the requested section '
+            'under heading ## ' + _AI_REPAIR_SECTION_HEADINGS[key][lang]
+            + '. Validation defects: ' + ', '.join(initial[key])
+            + '\nOriginal request context:\n'
+            + json.dumps(source_context, ensure_ascii=False, default=str)
+            + '\nAccepted cross-reference source:\n'
+            + '\n\n'.join(f'REFERENCE {ref_key}:\n{ref_text}'
+                            for ref_key, ref_text in references.items()))
+        if key == 'gaps':
+            requirements += (
+                '\nKeep a dedicated implementation guide for each gap under '
+                'a heading containing its exact gap name. Each step needs '
+                'action, owner, timeframe and output.')
+        try:
+            candidate = ai_repair_strategy_section(
+                section_key=key, sections=sections, lang=lang,
+                domain_context=domain_context,
+                org_name=context.get('org_name') or 'The Organization',
+                sector=context.get('sector') or 'Government',
+                maturity=context.get('maturity') or '',
+                generation_mode=context.get('generation_mode') or 'consulting',
+                validation_error=requirements, min_rows=minimum[key],
+                org_structure_is_none=bool(context.get('org_structure_is_none')))
+            trial = dict(sections)
+            trial[key] = candidate
+            unresolved = validate_provider_strategy_sections(trial, lang=lang).get(key)
+            rows_preserved = _pr146_provider_rows_preserved(before, candidate, key, lang)
+            before_coverage = {(fw, family) for fw, family, _ in
+                               _compute_missing_selected_framework_coverage(
+                                   sections, requested, 'cyber', lang)}
+            after_coverage = {(fw, family) for fw, family, _ in
+                              _compute_missing_selected_framework_coverage(
+                                  trial, requested, 'cyber', lang)}
+            if candidate and not unresolved and rows_preserved and not (
+                    after_coverage - before_coverage):
+                sections[key] = candidate
+                proof['repaired_sections'].append(key)
+            else:
+                proof['blocking_errors'].append(
+                    f'final_quality_gate_failed:provider_source_repair_failed:{key}:'
+                    + ('source_rows_removed' if not rows_preserved
+                       else 'schema_or_coverage_incomplete'))
+        except Exception as exc:  # noqa: BLE001 — retain original, fail closed
+            proof['blocking_errors'].append(
+                f'final_quality_gate_failed:provider_source_repair_failed:{key}:'
+                + type(exc).__name__)
+    for key, errors in validate_provider_strategy_sections(sections, lang=lang).items():
+        for error in errors:
+            proof['blocking_errors'].append('final_quality_gate_failed:' + error)
+    proof['blocking_errors'] = list(dict.fromkeys(proof['blocking_errors']))
+    return proof
+
+
+def _pr146_apply_final_framework_gate(artifact, selected_frameworks=None,
+                                    metadata=None, lang='ar', domain='cyber'):
+    """Verify the exact rendered artifact after every compiler/freeze pass.
+
+    Structural seals and hashes prove identity, not substantive coverage.
+    This check only reads the final markdown and never manufactures rows.
+    """
+    artifact = dict(artifact) if isinstance(artifact, dict) else {}
+    meta = dict(metadata) if isinstance(metadata, dict) else {}
+    snapshot = _pr146_requested_framework_snapshot(meta, artifact)
+    if snapshot is None:
+        snapshot = tuple(_prcy29_collect_known_framework_ids(
+            selected_frameworks))
+    canonical = list(snapshot)
+    cm = dict(artifact.get('contract_meta') or {})
+    cj = dict(artifact.get('content_json') or {})
+    for dest in (artifact, cm, cj):
+        dest['requested_frameworks'] = list(snapshot)
+        dest['selected_frameworks'] = list(snapshot)
+        dest['frameworks'] = list(snapshot)
+    blockers = list(artifact.get('blocking_errors') or [])
+    expected_content_hash = (meta.get('saved_content_hash')
+                             or (meta.get('_contract_meta') or {}).get('saved_content_hash'))
+    if (expected_content_hash and expected_content_hash != _prcy25_compute_content_hash(
+            artifact.get('final_markdown') or '')):
+        blockers.append('final_quality_gate_failed:sealed_artifact_hash_mismatch')
+    missing = []
+    if 'CCC' in _resolve_selected_frameworks(canonical, domain):
+        markdown = artifact.get('final_markdown') or ''
+        rendered_sections = _split_strategy_sections_by_h2(markdown) or {}
+        proof_text = (rendered_sections if any(
+            k in rendered_sections for k in ('pillars', 'roadmap', 'kpis', 'gaps'))
+                      else markdown)
+        missing = _compute_missing_selected_framework_coverage(
+            proof_text, canonical, domain=domain, lang=lang)
+        for fw, family in sorted({(fw, family) for fw, family, _ in missing}):
+            code = ('final_quality_gate_failed:selected_framework_coverage_missing:'
+                    f'{fw}:{family}:final_artifact')
+            if code not in blockers:
+                blockers.append(code)
+    diagnostics = dict(artifact.get('diagnostics') or {})
+    diagnostics['selected_framework_coverage'] = {
+        'requested_frameworks': canonical,
+        'checked_hash': _prcy25_compute_content_hash(
+            artifact.get('final_markdown') or ''),
+        'missing_families': sorted({f'{fw}:{family}'
+                                    for fw, family, _ in missing}),
+        'passed': not missing,
+        'required_action': ('Regenerate the missing cloud capability rows '
+                            'with owners, deliverables/timeframes and '
+                            'measurable cloud-scoped IAM, then compile again.'
+                            if missing else ''),
+    }
+    artifact['diagnostics'] = diagnostics
+    artifact['blocking_errors'] = blockers
+    if blockers:
+        artifact['sealed'] = False
+        cm['sealed'] = False
+        cm['quality_gate_passed'] = False
+    cm['blocking_errors'] = list(blockers)
+    cm['saved_content_hash'] = _prcy25_compute_content_hash(
+        artifact.get('final_markdown') or '')
+    artifact['saved_content_hash'] = cm['saved_content_hash']
+    cm['selected_framework_coverage_passed'] = not missing
+    artifact['contract_meta'] = cm
+    cj['_contract_meta'] = dict(cm)
+    artifact['content_json'] = cj
+    if isinstance(artifact.get('final_contract_result'), dict):
+        fcr = dict(artifact['final_contract_result'])
+        fcr['blocking_errors'] = list(dict.fromkeys(
+            list(fcr.get('blocking_errors') or []) + blockers))
+        artifact['final_contract_result'] = fcr
+    if isinstance(artifact.get('rel31_generation_contract'), dict):
+        rel31 = dict(artifact['rel31_generation_contract'])
+        rel31['blocking_errors'] = list(dict.fromkeys(
+            list(rel31.get('blocking_errors') or []) + blockers))
+        rel31['requested_frameworks'] = list(snapshot)
+        if rel31['blocking_errors']:
+            rel31['generation_save_allowed'] = False
+            rel31['preview_allowed'] = False
+            rel31['export_allowed'] = False
+        artifact['rel31_generation_contract'] = rel31
+    if blockers and isinstance(artifact.get('rel3_artifact'), dict):
+        frozen = dict(artifact['rel3_artifact'])
+        frozen['blocking_errors'] = list(dict.fromkeys(
+            list(frozen.get('blocking_errors') or []) + blockers))
+        frozen['release_ready_final_passed'] = False
+        artifact['rel3_artifact'] = frozen
+    return artifact
 
 
 def _prcy29_infer_frameworks_from_text(markdown):
@@ -42508,7 +43055,9 @@ def _prcy29_resolve_selected_frameworks(
 
     layer_inferred = _prcy29_infer_frameworks_from_text(md)
 
-    final = []
+    requested_snapshot = _pr146_requested_framework_snapshot(
+        metadata, saved_strategy_metadata, request_context, diagnostic_model)
+    final = list(requested_snapshot) if requested_snapshot is not None else []
     inference_source = 'none'
     for label, candidates in (
         ('input', layer_input),
@@ -42520,15 +43069,17 @@ def _prcy29_resolve_selected_frameworks(
         ('strategy_context', layer_strat),
         ('text_inference', layer_inferred),
     ):
-        if candidates and not final:
+        if requested_snapshot is None and candidates and not final:
             final = list(candidates)
             inference_source = label
     # When the explicit layers all came up empty but the document text
     # clearly references frameworks, the inference layer becomes the
     # authoritative source (PR-CY29 spec section A).
-    if not final and layer_inferred:
+    if requested_snapshot is None and not final and layer_inferred:
         final = list(layer_inferred)
         inference_source = 'text_inference'
+    if requested_snapshot is not None:
+        inference_source = 'requested_frameworks'
 
     # PR-CY33 — framework_context_valid: True when the final list is
     # non-empty OR the document does not mention any framework. False
@@ -42537,6 +43088,8 @@ def _prcy29_resolve_selected_frameworks(
     framework_context_valid = bool(final) or not layer_inferred
 
     ctx = {
+        'requested_frameworks': (list(requested_snapshot)
+                                 if requested_snapshot is not None else None),
         'input_frameworks': layer_input,
         'metadata_frameworks': layer_meta,
         'task_frameworks': layer_task,
@@ -50514,6 +51067,30 @@ def _prcy80_user_facing_error_message(blocker, lang='ar'):
     if code.startswith('final_quality_gate_failed:'):
         code = code.split(':', 1)[1]
     lang_n = 'ar' if str(lang or '').lower() == 'ar' else 'en'
+    if code.startswith('selected_framework_coverage_missing:CCC:'):
+        family = code.split(':')[2]
+        labels = {
+            'cloud_governance': ('حوكمة السحابة والمسؤولية المشتركة', 'cloud governance/shared responsibility'),
+            'data_residency': ('إقامة البيانات السحابية', 'cloud data residency'),
+            'cloud_iam': ('إدارة الهوية والصلاحيات السحابية', 'cloud identity and access management'),
+            'executable_roadmap': ('صف سحابي قابل للتنفيذ في خارطة الطريق', 'an executable cloud roadmap row'),
+            'measurable_kpi': ('مؤشر سحابي قابل للقياس', 'a measurable cloud KPI'),
+        }
+        ar, en = labels.get(family, (family, family))
+        return (f'لم تُحفظ الاستراتيجية لأن النسخة النهائية تفتقد {ar} ضمن NCA CCC. '
+                'أعِد التوليد مع تحديد المالك والمخرج والجدول الزمني، ومؤشر ذي مستهدف وصيغة احتساب.'
+                if lang_n == 'ar' else
+                f'The strategy was not saved: the final NCA CCC artifact lacks {en}. '
+                'Regenerate the missing rows with an owner, deliverable, timeframe '
+                'and a KPI target and calculation formula.')
+    if code.startswith(('provider_source_repair_failed:', 'rel32_provider_schema:')):
+        section = code.split(':')[1] if ':' in code else 'strategy'
+        return (f'تعذّر استكمال جدول القسم {section} مع الحفاظ على المحتوى الأصلي. '
+                'لم تُحفظ الاستراتيجية. أعِد التوليد أو أصلح الصفوف الناقصة ثم أعد المراجعة.'
+                if lang_n == 'ar' else
+                f'The {section} source table could not be completed while preserving '
+                'the original content. The strategy was not saved. Regenerate or '
+                'complete its missing rows and review it again.')
     _ar = {
         'strategic_objectives_incomplete_row': (
             'يوجد صف غير مكتمل في الأهداف الاستراتيجية بعد الإصلاح النهائي.'),
@@ -52470,9 +53047,45 @@ def _build_cyber_final_strategy_artifact(
             _sections = _split_strategy_sections_by_h2(_content) or {}
         except Exception:  # noqa: BLE001
             _sections = {}
+    _resolved_frameworks, _framework_context = _prcy29_resolve_selected_frameworks(
+        _content, metadata=_meta, request_context=_rc,
+        input_frameworks=selected_frameworks,
+        saved_strategy_metadata=_meta.get('saved_strategy_metadata'))
+    _requested_snapshot = _pr146_requested_framework_snapshot(_meta, _rc)
+    if _requested_snapshot is None:
+        _requested_snapshot = tuple(_resolved_frameworks)
+    selected_frameworks = list(_requested_snapshot)
+    _meta['requested_frameworks'] = list(_requested_snapshot)
+    _meta['selected_frameworks'] = list(_requested_snapshot)
+    _rc['requested_frameworks'] = list(_requested_snapshot)
+    _provider_strategy_sections = None
+    _source_schema_proof = {}
+    if (dcode == 'cyber' and not read_only
+            and 'CCC' in _resolve_selected_frameworks(selected_frameworks, dcode)):
+        # Repair with the original request/context before taking the immutable
+        # provider snapshot. Subsequent compiler passes must preserve these rows.
+        _repair_ctx = dict(_meta)
+        _repair_ctx.update(_rc.get('payload') or {})
+        _repair_ctx.update({
+            'requested_frameworks': list(_requested_snapshot),
+            'frameworks': list(_requested_snapshot),
+            'generation_mode': generation_mode,
+        })
+        _coverage_repair_log = {}
+        _repaired_families = _convergence_cyber_framework_coverage_repair(
+            _sections, lang_n, dcode, _repair_ctx, _coverage_repair_log, 1)
+        _source_schema_proof = _pr146_repair_provider_source_sections(
+            _sections, lang_n, _repair_ctx)
+        if _repaired_families or _source_schema_proof.get('repaired_sections'):
+            _content = _assemble_canonical_from_sections(_sections) or _content
+        _provider_strategy_sections = {
+            k: v for k, v in _sections.items()
+            if isinstance(v, str) and not k.startswith('_')}
+        _meta['provider_strategy_sections'] = dict(_provider_strategy_sections)
     blocking_errors = []
     repair_actions = []
-    diagnostics = {'artifact_builder': 'PR-CY85', 'phase': output_type}
+    diagnostics = {'artifact_builder': 'PR-CY85', 'phase': output_type,
+                   'framework_context': _framework_context}
 
     if (dcode == 'cyber' and not read_only
             and _PRCY28_VERSION_FLAGS.get('prcy89')):
@@ -52561,6 +53174,11 @@ def _build_cyber_final_strategy_artifact(
             _meta.get('sealed') or _cm_ro.get('sealed')
             or _meta.get('quality_gate_passed'))
         blocking_errors = []
+        _stored_content_hash = (_meta.get('saved_content_hash')
+                                or _cm_ro.get('saved_content_hash') or '')
+        if _stored_content_hash and _stored_content_hash != _fhash_ro:
+            blocking_errors.append(
+                'final_quality_gate_failed:sealed_artifact_hash_mismatch')
         if (_stored and _fhash_ro and _stored != _fhash_ro
                 and not _sealed_meta):
             blocking_errors.append(
@@ -52605,9 +53223,14 @@ def _build_cyber_final_strategy_artifact(
                 'sealed': True,
                 'repair_actions': [],
                 'contract_meta': _cm_ro,
+                'final_contract_result': ({
+                    'final_hash': _stored or _fhash_ro,
+                    'blocking_errors': [],
+                } if _stored_content_hash == _fhash_ro else None),
             }
             _rel2_pipeline_cache_end(_rel2_cache_key)
-            return _ro_sealed
+            return _pr146_apply_final_framework_gate(
+                _ro_sealed, selected_frameworks, _meta, lang_n, dcode)
         _contract_ro = _cyber_final_export_contract(
             _content,
             metadata=_meta,
@@ -52620,7 +53243,8 @@ def _build_cyber_final_strategy_artifact(
         )
         _final_md_ro = _contract_ro.get('final_markdown') or _content
         _sections_ro = _contract_ro.get('sections') or _sections
-        blocking_errors = list(_contract_ro.get('blocking_errors') or [])
+        blocking_errors = list(dict.fromkeys(
+            blocking_errors + list(_contract_ro.get('blocking_errors') or [])))
         _fhash_ro = (
             _contract_ro.get('content_hash')
             or _contract_ro.get('post_contract_hash')
@@ -52637,7 +53261,7 @@ def _build_cyber_final_strategy_artifact(
             'docx_hash': _fhash_ro,
             'pdf_hash': _fhash_ro,
         })
-        return {
+        _ro_artifact = {
             'final_markdown': _final_md_ro,
             'sections': _sections_ro,
             'content_json': {'_contract_meta': _cm_ro},
@@ -52657,6 +53281,9 @@ def _build_cyber_final_strategy_artifact(
                 'final_contract_result'),
             'contract_meta': _cm_ro,
         }
+        _rel2_pipeline_cache_end(_rel2_cache_key)
+        return _pr146_apply_final_framework_gate(
+            _ro_artifact, selected_frameworks, _meta, lang_n, dcode)
 
     # Pre-save canonical repairs (SO/legacy/confidence) before export contract.
     if _sections and doc_subtype != 'board':
@@ -52903,6 +53530,7 @@ def _build_cyber_final_strategy_artifact(
         'domain': dcode,
         'lang': lang_n,
         'document_type': str(_meta.get('document_type') or 'strategy'),
+        'requested_frameworks': list(_requested_snapshot),
         'selected_frameworks': list(selected_frameworks or []),
         'created_at': _dt80.utcnow().isoformat() + 'Z',
         'quality_gate_passed': _sealed,
@@ -53074,9 +53702,23 @@ def _build_cyber_final_strategy_artifact(
                 ).strip().lower() in (
                     'generation', 'save', 'finalize', 'async_generate',
                     'api_generate_strategy')
+                _rel31_backend = _rel31_backend_callables()
+                _rel31_backend.update({
+                    'requested_frameworks': list(_requested_snapshot),
+                    'selected_frameworks': list(_requested_snapshot),
+                })
+                if _provider_strategy_sections is not None:
+                    _source_backend = dict(_rel_art.get('_rel32_backend') or {})
+                    _source_backend.update({
+                        'provider_strategy_sections': dict(_provider_strategy_sections),
+                        'requested_frameworks': list(_requested_snapshot),
+                        'selected_frameworks': list(_requested_snapshot),
+                    })
+                    _rel_art['_rel32_backend'] = _source_backend
+                    _rel31_backend.update(_source_backend)
                 _rel_art = apply_rel31_authoritative_contract(
                     _rel_art,
-                    backend=_rel31_backend_callables(),
+                    backend=_rel31_backend,
                     task_id=task_id or '',
                     route_name=_rel31_route,
                     flags=_PRCY28_VERSION_FLAGS,
@@ -53102,8 +53744,31 @@ def _build_cyber_final_strategy_artifact(
             _diag_rel3 = dict(_rel_art.get('diagnostics') or {})
             _diag_rel3['rel3_error'] = repr(_rel3e)[:200]
             _rel_art['diagnostics'] = _diag_rel3
+    # REL31's sealed blob owns the bytes. Its legacy repair dictionary can
+    # still contain an earlier catalog projection; never persist that stale
+    # projection while advertising the final frozen artifact's hash.
+    if _provider_strategy_sections is not None:
+        _frozen_blob = _rel_art.get('rel3_artifact') or {}
+        if isinstance(_frozen_blob, dict):
+            _frozen_sections = _frozen_blob.get('legacy_sections')
+            _frozen_markdown = _frozen_blob.get('final_markdown_view')
+            if isinstance(_frozen_sections, dict) and _frozen_markdown:
+                _rel_art['sections'] = dict(_frozen_sections)
+                _rel_art['sections_json'] = dict(_frozen_sections)
+                _rel_art['final_markdown'] = _frozen_markdown
+                _frozen_cj = dict(_rel_art.get('content_json') or {})
+                _frozen_cj['sections'] = dict(_frozen_sections)
+                _rel_art['content_json'] = _frozen_cj
+    if _source_schema_proof:
+        _source_diag = dict(_rel_art.get('diagnostics') or {})
+        _source_diag['provider_source_repair'] = _source_schema_proof
+        _rel_art['diagnostics'] = _source_diag
+        _rel_art['blocking_errors'] = list(dict.fromkeys(
+            list(_rel_art.get('blocking_errors') or [])
+            + list(_source_schema_proof.get('blocking_errors') or [])))
     try:
-        return _rel_art
+        return _pr146_apply_final_framework_gate(
+            _rel_art, selected_frameworks, _meta, lang_n, dcode)
     finally:
         _rel2_pipeline_cache_end(_rel2_cache_key)
 
@@ -53439,6 +54104,11 @@ def _cyber_final_export_contract(markdown, metadata=None,
                 _split_strategy_sections_by_h2(final_markdown or '') or {})
         except Exception:  # noqa: BLE001
             sections_ro = {}
+        _framework_proof = _pr146_apply_final_framework_gate(
+            {'final_markdown': final_markdown,
+             'blocking_errors': blocking_errors},
+            selected_frameworks, _meta_for_resolver, lang_n, dcode)
+        blocking_errors = list(_framework_proof.get('blocking_errors') or [])
         ro_unresolved = _prcy25_scan_unresolved_markers(final_markdown)
         if ro_unresolved:
             blocking_errors.append(
@@ -58107,42 +58777,87 @@ class FontRegistrationError(Exception):
     pass
 
 
-def _ensure_arabic_pdf_font(required=False):
-    """Register an Arabic-capable font once and return (regular, bold)
-    names. If already registered in this process, short-circuits.
+def _pdf_font_codepoints(font_name):
+    """Characters the registered face can paint, not merely map to .notdef."""
+    from reportlab.pdfbase import pdfmetrics
+    font = pdfmetrics.getFont(font_name)
+    cached = getattr(font, '_mizan_codepoints', None)
+    if cached is not None:
+        return cached
+    glyphs = getattr(font.face, 'charToGlyph', None)
+    if glyphs is not None:
+        supported = {point for point, glyph in glyphs.items() if glyph}
+    else:
+        from reportlab.pdfbase._glyphlist import _glyphname2unicode
+        supported = {
+            _glyphname2unicode[name] for name in font.encoding.vector
+            if name and name in _glyphname2unicode
+        }
+    font._mizan_codepoints = frozenset(supported)
+    return font._mizan_codepoints
 
-    Arguments:
-      required: if True and registration fails, raises
-                FontRegistrationError. If False, returns
-                ('Helvetica', 'Helvetica-Bold') with a warning log.
 
-    Font search order:
-      1. Noto Sans Arabic / Noto Naskh Arabic (preferred)
-      2. Amiri (bundled fallback)
-      3. DejaVu Sans (generic with Arabic support)
-      4. Liberation Sans
-      5. Any font matching glob [Aa]rabic*.ttf / [Aa]miri*.ttf
-    """
-    global _ARABIC_PDF_FONT_REGISTERED, _ARABIC_PDF_FONT_NAME
-    global _ARABIC_PDF_FONT_BOLD, _ARABIC_PDF_FONT_PATH
+def _pdf_font_runs(text, font_name):
+    """Keep text intact while routing missing Latin/math glyphs to Base 14 fonts."""
+    regular = _pdf_font_codepoints(font_name)
+    latin_font = 'Helvetica-Bold' if 'bold' in font_name.lower() else 'Helvetica'
+    fallbacks = ((latin_font, _pdf_font_codepoints(latin_font)),
+                 ('Symbol', _pdf_font_codepoints('Symbol')))
+    runs = []
+    for char in str(text):
+        if char in '\r\n\t' or ord(char) in regular:
+            selected = font_name
+        else:
+            selected = next((name for name, points in fallbacks if ord(char) in points), None)
+            if selected is None:
+                raise FontRegistrationError(
+                    f'PDF font {font_name} cannot render U+{ord(char):04X}; '
+                    'no supported fallback is available.')
+        if runs and runs[-1][0] == selected:
+            runs[-1] = (selected, runs[-1][1] + char)
+        else:
+            runs.append((selected, char))
+    return runs
 
-    if _ARABIC_PDF_FONT_REGISTERED:
-        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
-    try:
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.ttfonts import TTFont
-        import os as _os_fr
-        import glob as _glob_fr
-    except ImportError as ie:
-        msg = f'reportlab not available: {ie}'
-        if required:
-            raise FontRegistrationError(msg)
-        print(f'[FONT-REG] {msg} — falling back to Helvetica', flush=True)
-        _ARABIC_PDF_FONT_REGISTERED = True
-        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+def _pdf_text_width(text, font_name, font_size):
+    """Measure the same faces that will draw mixed-script Paragraph runs."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    return sum(stringWidth(run, name, font_size)
+               for name, run in _pdf_font_runs(text, font_name))
 
-    font_paths = [
+
+def _pdf_font_fallback_markup(text, font_name):
+    """Add explicit fallback spans after bidi, retaining existing Paragraph tags."""
+    import html as _pdf_html
+    import re as _pdf_re
+    # Preserve ReportLab markup, while treating comparison signs as text.
+    tokens = _pdf_re.compile(
+        r'(<\s*/?\s*(?:b|i|u|font|br|super|sub|strike|a|link|unichar|seq|img|bullet)\b[^>]*>)'
+        r'|(&(?:[A-Za-z][A-Za-z0-9]*|#\d+|#x[0-9A-Fa-f]+);)')
+
+    def render(value):
+        out = []
+        for name, run in _pdf_font_runs(value, font_name):
+            escaped = _pdf_html.escape(run, quote=False)
+            out.append(escaped if name == font_name else
+                       f'<font name="{name}">{escaped}</font>')
+        return ''.join(out)
+
+    out, position = [], 0
+    for token in tokens.finditer(str(text)):
+        out.append(render(str(text)[position:token.start()]))
+        out.append(token.group(1) if token.group(1) else render(_pdf_html.unescape(token.group(2))))
+        position = token.end()
+    out.append(render(str(text)[position:]))
+    return ''.join(out)
+
+
+def _arabic_pdf_font_candidates():
+    """Deterministic local candidates; exporting never downloads a font."""
+    import glob as _font_glob
+    import os as _font_os
+    paths = [
         '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
         '/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf',
         '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
@@ -58154,78 +58869,108 @@ def _ensure_arabic_pdf_font(required=False):
         '/usr/share/fonts/TTF/DejaVuSans.ttf',
         '/usr/local/share/fonts/Amiri-Regular.ttf',
     ]
-    # Also search via glob as a fallback AFTER the explicit preference list
-    # above (do NOT prepend — glob iteration order is filesystem-dependent and
-    # was non-deterministically selecting different faces across machines).
-    # Two hardening steps keep exported Arabic text extractable/searchable:
-    #   * sorted(...) makes selection deterministic across environments;
-    #   * NotoKufiArabic is excluded because its ReportLab-embedded subset has
-    #     no usable ToUnicode map, so extracted PDF text is null-corrupted even
-    #     though the glyphs render (breaks copy/paste, search, and export
-    #     evidence checks). Noto Naskh/Sans Arabic and Amiri are all safe.
-    try:
-        _globbed = sorted(
-            _glob_fr.glob('/usr/share/fonts/**/[Nn]oto*[Aa]rabic*.ttf', recursive=True)
-            + _glob_fr.glob('/usr/share/fonts/**/[Aa]miri*.ttf', recursive=True)
-            + _glob_fr.glob('/usr/share/fonts/**/[Aa]rabic*.ttf', recursive=True)
-        )
-        _globbed = [
-            _p for _p in _globbed
-            if 'kufi' not in _os_fr.path.basename(_p).lower()
-        ]
-        font_paths = font_paths + _globbed
-    except Exception:
-        pass
-
-    configured = _os_fr.environ.get('MIZAN_ARABIC_PDF_FONT')
+    discovered = sorted(
+        _font_glob.glob('/usr/share/fonts/**/[Nn]oto*[Aa]rabic*.ttf', recursive=True)
+        + _font_glob.glob('/usr/share/fonts/**/[Aa]miri*.ttf', recursive=True)
+        + _font_glob.glob('/usr/share/fonts/**/[Aa]rabic*.ttf', recursive=True))
+    paths.extend(p for p in discovered if 'kufi' not in _font_os.path.basename(p).lower())
+    configured = _font_os.environ.get('MIZAN_ARABIC_PDF_FONT')
     if configured:
-        font_paths.insert(0, configured)
-    for font_path in font_paths:
-        if not _os_fr.path.exists(font_path):
+        paths.insert(0, configured)
+    return list(dict.fromkeys(paths))
+
+
+def _ensure_arabic_pdf_font(required=False):
+    """Select a local face covering Arabic and Latin; prefer complete math coverage.
+
+    Arabic-only Noto subsets are not suitable for mixed GRC documents. A face
+    with complete coverage wins over an earlier partial candidate. Bundled
+    Amiri remains usable without a download: missing comparison operators are
+    rendered explicitly with the built-in Symbol face by the Paragraph path.
+    """
+    global _ARABIC_PDF_FONT_REGISTERED, _ARABIC_PDF_FONT_NAME
+    global _ARABIC_PDF_FONT_BOLD, _ARABIC_PDF_FONT_PATH
+    import os as _font_os
+    ascii_required = set(range(32, 127))
+    arabic_required = set(map(ord, 'ابتثجحخدذرزسشصضطظعغفقكلمنهويىةأإآءؤئﺍﺑﻣﻦﻻ'))
+    base_required = ascii_required | arabic_required
+    full_required = base_required | set(map(ord, '≥≤÷×–—'))
+    if _ARABIC_PDF_FONT_REGISTERED:
+        try:
+            if (base_required <= _pdf_font_codepoints(_ARABIC_PDF_FONT_NAME)
+                    and base_required <= _pdf_font_codepoints(_ARABIC_PDF_FONT_BOLD)):
+                return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+        except Exception:
+            pass
+        _ARABIC_PDF_FONT_REGISTERED = False
+
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+    except ImportError as error:
+        if required:
+            raise FontRegistrationError(f'reportlab not available: {error}') from error
+        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+
+    chosen = fallback = None
+    for font_path in _arabic_pdf_font_candidates():
+        if not _font_os.path.exists(font_path):
             continue
         try:
-            pdfmetrics.registerFont(TTFont('ArabicFont', font_path))
-            _ARABIC_PDF_FONT_NAME = 'ArabicFont'
-            # Try to register a bold variant if available
-            bold_candidates = [
-                font_path.replace('Regular', 'Bold'),
-                font_path.replace('-Regular', '-Bold'),
-                font_path.replace('Sans', 'SansBold'),
-            ]
-            bold_registered = False
-            for bold_path in bold_candidates:
-                if bold_path != font_path and _os_fr.path.exists(bold_path):
-                    try:
-                        pdfmetrics.registerFont(
-                            TTFont('ArabicFontBold', bold_path))
-                        _ARABIC_PDF_FONT_BOLD = 'ArabicFontBold'
-                        bold_registered = True
-                        break
-                    except Exception:
-                        pass
-            if not bold_registered:
-                # Reuse regular as bold — Arabic glyphs still render.
-                _ARABIC_PDF_FONT_BOLD = 'ArabicFont'
-            _ARABIC_PDF_FONT_PATH = font_path
-            _ARABIC_PDF_FONT_REGISTERED = True
-            print(f'[FONT-REG] Arabic PDF font registered: {font_path} '
-                  f'(regular={_ARABIC_PDF_FONT_NAME}, '
-                  f'bold={_ARABIC_PDF_FONT_BOLD})', flush=True)
-            return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
-        except Exception as fe:
-            print(f'[FONT-REG] Failed to register {font_path}: {fe}',
-                  flush=True)
-            continue
+            face = TTFont('ArabicFont', font_path)
+            coverage = {point for point, glyph in face.face.charToGlyph.items() if glyph}
+            if not base_required <= coverage:
+                print(f'[FONT-REG] Skipping incomplete Arabic/Latin face: {font_path}', flush=True)
+                continue
+            candidate = (font_path, face, coverage)
+            if full_required <= coverage:
+                chosen = candidate
+                break
+            if fallback is None:
+                fallback = candidate
+        except Exception as error:
+            print(f'[FONT-REG] Failed to inspect {font_path}: {error}', flush=True)
+    chosen = chosen or fallback
+    if chosen:
+        font_path, face, coverage = chosen
+        pdfmetrics.registerFont(face)
+        _ARABIC_PDF_FONT_NAME = 'ArabicFont'
+        _ARABIC_PDF_FONT_BOLD = 'ArabicFont'
+        bold_candidates = list(dict.fromkeys([
+            font_path.replace('Regular', 'Bold'),
+            font_path.replace('-Regular', '-Bold'),
+            font_path[:-4] + '-Bold.ttf',
+            font_path.replace('Sans', 'SansBold'),
+        ]))
+        for bold_path in bold_candidates:
+            if bold_path == font_path or not _font_os.path.exists(bold_path):
+                continue
+            try:
+                bold = TTFont('ArabicFontBold', bold_path)
+                bold_coverage = {point for point, glyph in bold.face.charToGlyph.items() if glyph}
+                required_bold = full_required if full_required <= coverage else base_required
+                if not required_bold <= bold_coverage:
+                    continue
+                pdfmetrics.registerFont(bold)
+                _ARABIC_PDF_FONT_BOLD = 'ArabicFontBold'
+                break
+            except Exception:
+                continue
+        pdfmetrics.registerFontFamily(
+            'ArabicFont', normal='ArabicFont', bold=_ARABIC_PDF_FONT_BOLD,
+            italic='ArabicFont', boldItalic=_ARABIC_PDF_FONT_BOLD)
+        _ARABIC_PDF_FONT_PATH = font_path
+        _ARABIC_PDF_FONT_REGISTERED = True
+        print(f'[FONT-REG] Arabic PDF font registered: {font_path} '
+              f'(regular={_ARABIC_PDF_FONT_NAME}, bold={_ARABIC_PDF_FONT_BOLD}, '
+              f'math_fallback={not full_required <= coverage})', flush=True)
+        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
-    # None of the paths worked.
-    msg = ('No Arabic-capable TTF font found on this system. Install '
-           'fonts-noto-core / fonts-noto-unhinted, or place '
-           'static/fonts/Amiri-Regular.ttf in the repo.')
+    message = ('No local font covers both Arabic and Latin. '
+               'Provide static/fonts/Amiri-Regular.ttf or a complete DejaVu Sans face.')
     if required:
-        raise FontRegistrationError(msg)
-    print(f'[FONT-REG] {msg} — falling back to Helvetica '
-          '(Arabic glyphs will render as boxes)', flush=True)
-    _ARABIC_PDF_FONT_REGISTERED = True
+        raise FontRegistrationError(message)
+    print(f'[FONT-REG] {message}', flush=True)
     return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
 
@@ -59061,6 +59806,10 @@ _AI_REPAIR_SECTION_HEADINGS = {
                     "en": "6. Key Performance Indicators"},
     "confidence":  {"ar": "7. تقييم الثقة والمخاطر",
                     "en": "7. Confidence"},
+    "governance":  {"ar": "8. الحوكمة والمتابعة",
+                    "en": "8. Governance and Monitoring"},
+    "traceability": {"ar": "9. مصفوفة التتبع",
+                     "en": "9. Framework Traceability"},
 }
 
 
@@ -62202,7 +62951,7 @@ def api_generate_strategy():
     print("=" * 60, flush=True)
     
     try:
-        data = request.json
+        data = _pr146_capture_framework_request(request.json)
         # PR-5B.8B Section E: coarse stage beacon — generation_pipeline.
         # Earliest safe point inside api_generate_strategy where ``data``
         # is bound; no generation logic depends on this call.
@@ -76397,7 +77146,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                         _cy80_art = _build_cyber_final_strategy_artifact(
                             content,
                             sections=sections,
-                            metadata={'domain': data.get('domain')},
+                            metadata={'domain': data.get('domain'),
+                                      'requested_frameworks': list(
+                                          data.get('requested_frameworks') or [])},
                             selected_frameworks=(
                                 data.get('frameworks')
                                 or data.get('selected_frameworks')
@@ -76460,8 +77211,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _rel31_contract = (
                                 _cy80_art.get('rel31_generation_contract')
                                 or {})
-                            _cy28_blockers = list(
-                                _rel31_contract.get('blocking_errors') or [])
+                            _cy28_blockers = list(dict.fromkeys(
+                                _cy28_blockers + list(
+                                    _rel31_contract.get('blocking_errors') or [])))
                         # PR-CY82 — save gate uses artifact blockers only.
                         _cy28_contract['blocking_errors'] = _cy28_blockers
                         if (_PRCY28_VERSION_FLAGS.get('rel31')
@@ -76469,7 +77221,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     _cy28_dcode, lang)
                                 and (_cy80_art.get(
                                     'rel31_generation_contract') or {})
-                                .get('generation_save_allowed')):
+                                .get('generation_save_allowed')
+                                and not _cy28_blockers):
                             _rel3_canon = (
                                 _cy80_art.get('rel3_canonical_hash')
                                 or '')
@@ -76552,7 +77305,13 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 _cy28_blockers = []
                         if _cy28_blockers:
                             _cy28_first = _cy28_blockers[0]
-                            if (_PRCY28_VERSION_FLAGS.get('rel31')
+                            if any(tag in _cy28_first for tag in (
+                                    'selected_framework_coverage_missing:CCC:',
+                                    'provider_source_repair_failed:',
+                                    'rel32_provider_schema:')):
+                                _cy28_user_msg = _prcy80_user_facing_error_message(
+                                    _cy28_first, lang=lang)
+                            elif (_PRCY28_VERSION_FLAGS.get('rel31')
                                     and _rel31_is_authoritative(
                                         _cy28_dcode, lang)):
                                 from release_engine_v3.rel31_authority import (
@@ -76708,6 +77467,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                     if not isinstance(_sec_cm, dict):
                         _sec_cm = {}
                     _sec_cm['domain'] = domain
+                    if _cy28_dcode == 'cyber' and _persist_dtype == 'strategy':
+                        _sec_cm['requested_frameworks'] = list(data.get('requested_frameworks') or [])
+                        _sec_cm['selected_frameworks'] = list(data.get('requested_frameworks') or [])
+                        _sec_cm['frameworks'] = list(data.get('requested_frameworks') or [])
                     sections['_contract_meta'] = _sec_cm
                 _sections_json_str = _json_save.dumps(sections, ensure_ascii=False)
                 _content_json_obj  = _sections_to_json(
@@ -76716,14 +77479,18 @@ The confidence score is based on a comprehensive assessment of the organization'
                     lang=lang,
                     title=_doc_title
                 )
+                _preserve_requested_selection = (
+                    _cy28_dcode == 'cyber' and _persist_dtype == 'strategy')
                 _fws_save = list(
-                    data.get('frameworks')
-                    or data.get('selected_frameworks')
-                    or data.get('selected_frameworks_canonical')
-                    or [])
-                if isinstance(_content_json_obj, dict) and _fws_save:
-                    _content_json_obj['selected_frameworks'] = _fws_save
-                    _content_json_obj['frameworks'] = _fws_save
+                    (data.get('requested_frameworks') or [])
+                    if _preserve_requested_selection else
+                    (data.get('frameworks') or data.get('selected_frameworks')
+                     or data.get('selected_frameworks_canonical') or []))
+                if isinstance(_content_json_obj, dict):
+                    if _preserve_requested_selection:
+                        _content_json_obj['requested_frameworks'] = list(_fws_save)
+                    _content_json_obj['selected_frameworks'] = list(_fws_save)
+                    _content_json_obj['frameworks'] = list(_fws_save)
                 # PR-CY40 — sealed-artifact flag for downstream canonical
                 # loaders (preview / latest / PDF / DOCX) so they prefer
                 # ``strategies.content`` without reassembly or formatting.
@@ -76736,6 +77503,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _cy28_contract.get('contract_meta') or {})
                         if isinstance(_content_json_obj, dict):
                             _content_json_obj['_contract_meta'] = {
+                                **_cy80_meta,
+                                'requested_frameworks': list(_fws_save),
+                                'selected_frameworks': list(_fws_save),
+                                'frameworks': list(_fws_save),
                                 'prcy39': True,
                                 'prcy80': True,
                                 'prcy81': True,
@@ -86304,12 +87075,12 @@ def api_generate_pdf():
                         'success': False,
                         'error': (
                             'Arabic PDF font unavailable on this server. '
-                            'Please install fonts-noto-core or place '
+                            'Please install fonts-dejavu-core or place '
                             'static/fonts/Amiri-Regular.ttf in the repo. '
                             f'Details: {fre}'
                             if lang == 'en' else
                             'خط اللغة العربية غير متاح في هذا الخادم. '
-                            'يُرجى تثبيت fonts-noto-core أو إضافة '
+                            'يُرجى تثبيت fonts-dejavu-core أو إضافة '
                             'static/fonts/Amiri-Regular.ttf إلى المستودع.'
                         ),
                     }), 500
@@ -86320,7 +87091,7 @@ def api_generate_pdf():
             except ImportError as ie:
                 print(f"⚠️ Arabic libraries not available: {ie}", flush=True)
                 # Fallback if arabic libraries not available
-                def get_display(text):
+                def get_display(text, base_dir=None):
                     return text
                 class _FallbackReshaper:
                     def reshape(self, text):
@@ -86336,8 +87107,45 @@ def api_generate_pdf():
         # If ReportLab re-wraps, it splits reversed text at wrong points
         # (e.g. "تهدف" appearing alone on a line).
         arabic_wrap_width = text_width - 12  # 12pt safety margin
+
+        def _arabic_bidi_line(text):
+            # An Arabic line beginning with CISO / SIEM is still RTL. Letting
+            # bidi infer its base from that acronym moves later Arabic words
+            # ahead of it. Pure acronym, number and math lines remain LTR.
+            has_arabic = any(
+                '\u0600' <= char <= '\u06ff' or '\u0750' <= char <= '\u077f'
+                or '\u08a0' <= char <= '\u08ff' or '\ufb50' <= char <= '\ufdff'
+                or '\ufe70' <= char <= '\ufeff'
+                for char in str(text))
+            if has_arabic:
+                import re as _math_re
+                # Numeric arithmetic and thresholds keep their conventional
+                # LTR operand/operator order inside an Arabic line. Insert
+                # embedding controls only after wrapping/width measurement;
+                # get_display consumes them before any glyph is painted.
+                number = r'[+\-\u2212]?\d+(?:[.,\u066b]\d+)*(?:[ \t]*[%\u066a])?'
+                numeric_runs = _math_re.compile(
+                    r'(?<!\w)' + number
+                    + r'(?:[ \t]*(?:<=|>=|[+\-\u2212\u2013*/×÷=<>≤≥])[ \t]*'
+                    + number + r')+'
+                    + r'|(?:<=|>=|[<>≤≥])[ \t]*' + number
+                    + r'|(?<!\w)[+\-\u2212]?\d+(?:[.,\u066b]\d+)*[ \t]*[%\u066a]')
+
+                def protect_numeric(match):
+                    value = match.group(0)
+                    # Leave ordinary compact integer ranges/identifiers alone.
+                    # A numeric minus becomes arithmetic when spaced or part
+                    # of a longer run containing another math operator.
+                    if not (_math_re.search(r'[+*/×÷=<>≤≥%\u066a]', value)
+                            or _math_re.search(
+                                r'\d[ \t]+[-\u2212][ \t]*[+\-\u2212]?\d', value)):
+                        return value
+                    return '\u202a' + value + '\u202c'
+
+                text = numeric_runs.sub(protect_numeric, str(text))
+            return get_display(text, base_dir='R' if has_arabic else 'L')
         
-        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
+        def _process_arabic_layout(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
             """Process Arabic text for correct display in PDF.
             
             Strategy: reshape → manual word-wrap → get_display per line → join with <br/>
@@ -86355,7 +87163,7 @@ def api_generate_pdf():
                     if not text:
                         return text
                     
-                    from reportlab.pdfbase.pdfmetrics import stringWidth
+                    stringWidth = _pdf_text_width
                     wrap_font = font_name_for_wrap or arabic_font_name
                     # Use tighter width to prevent ReportLab re-wrapping
                     wrap_width = arabic_wrap_width - extra_indent
@@ -86370,7 +87178,7 @@ def api_generate_pdf():
                                 processed_parts.append(part)
                             elif part.strip():
                                 reshaped = arabic_reshaper.reshape(part)
-                                processed_parts.append(get_display(reshaped))
+                                processed_parts.append(_arabic_bidi_line(reshaped))
                             else:
                                 processed_parts.append(part)
                         return ''.join(processed_parts)
@@ -86382,7 +87190,7 @@ def api_generate_pdf():
                     total_width = stringWidth(reshaped, wrap_font, font_size_for_wrap)
                     if total_width <= wrap_width:
                         # Single line — just get_display the whole thing
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
                     # Step 3: Manual word-wrap for multi-line text
                     words = reshaped.split(' ')
@@ -86398,7 +87206,7 @@ def api_generate_pdf():
                         if test_width > wrap_width and current_line_words:
                             # Line is full — wrap to next line
                             line_text = ' '.join(current_line_words)
-                            lines.append(get_display(line_text))
+                            lines.append(_arabic_bidi_line(line_text))
                             current_line_words = [word]
                             current_width = word_width
                         else:
@@ -86408,7 +87216,7 @@ def api_generate_pdf():
                     # Last line
                     if current_line_words:
                         line_text = ' '.join(current_line_words)
-                        lines.append(get_display(line_text))
+                        lines.append(_arabic_bidi_line(line_text))
                     
                     # Step 4: Join with <br/> for ReportLab Paragraph
                     if len(lines) > 1:
@@ -86416,12 +87224,22 @@ def api_generate_pdf():
                     elif lines:
                         return lines[0]
                     else:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
+                except FontRegistrationError:
+                    raise
                 except Exception as e:
                     print(f"Arabic processing warning: {e}", flush=True)
                     return text
             return text
+
+        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
+            rendered = _process_arabic_layout(
+                text, font_name_for_wrap, font_size_for_wrap, extra_indent)
+            if is_arabic and rendered:
+                return _pdf_font_fallback_markup(
+                    rendered, font_name_for_wrap or arabic_font_name)
+            return rendered
         
         # PR-5B.8O: PDF-only display map for common English role/title labels.
         # When an Arabic strategy table cell contains one of these short English
@@ -86474,8 +87292,8 @@ def api_generate_pdf():
             except Exception:
                 return s
 
-        def process_arabic_table(text, col_width, font_size=9,
-                                 font_name=None):
+        def _process_arabic_table_layout(text, col_width, font_size=9,
+                                         font_name=None, horizontal_padding=16):
             """Process Arabic text for table cells with specific column width.
 
             PR-5B.9AB — ``font_name`` lets callers pass the actual
@@ -86496,20 +87314,20 @@ def api_generate_pdf():
                     # English role labels so they wrap as whole words.
                     text = _maybe_arabic_role_label(text)
 
-                    from reportlab.pdfbase.pdfmetrics import stringWidth
+                    stringWidth = _pdf_text_width
                     reshaped = arabic_reshaper.reshape(text)
                     _wrap_font = font_name or arabic_font_name
 
                     # Guard against None col_width (can happen when table column
                     # count mismatches the col_widths list in edge cases).
                     if col_width is None or col_width <= 0:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
 
                     # Check if fits in one line
                     total_w = stringWidth(reshaped, _wrap_font, font_size) or 0
-                    cell_width = col_width - 16  # subtract padding + safety margin
+                    cell_width = max(1, col_width - horizontal_padding)
                     if total_w <= cell_width:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
                     # Wrap strictly within cell width - no overflow tolerance
                     words = reshaped.split(' ')
@@ -86524,7 +87342,7 @@ def api_generate_pdf():
                         
                         if test_width > cell_width and current_line_words:
                             line_text = ' '.join(current_line_words)
-                            lines.append(get_display(line_text))
+                            lines.append(_arabic_bidi_line(line_text))
                             current_line_words = [word]
                             current_width = word_width
                         else:
@@ -86533,13 +87351,23 @@ def api_generate_pdf():
                     
                     if current_line_words:
                         line_text = ' '.join(current_line_words)
-                        lines.append(get_display(line_text))
+                        lines.append(_arabic_bidi_line(line_text))
                     
-                    return '<br/>'.join(lines) if len(lines) > 1 else (lines[0] if lines else get_display(reshaped))
+                    return '<br/>'.join(lines) if len(lines) > 1 else (lines[0] if lines else _arabic_bidi_line(reshaped))
                     
+                except FontRegistrationError:
+                    raise
                 except Exception as e:
                     return text
             return text
+
+        def process_arabic_table(text, col_width, font_size=9, font_name=None,
+                                 horizontal_padding=16):
+            rendered = _process_arabic_table_layout(
+                text, col_width, font_size, font_name, horizontal_padding)
+            if is_arabic and rendered:
+                return _pdf_font_fallback_markup(rendered, font_name or arabic_font_name)
+            return rendered
         
         # Create PDF buffer
         buffer = BytesIO()
@@ -87043,6 +87871,9 @@ def api_generate_pdf():
                             cleanup_result=_prcy77_cleanup,
                             action_taken='pdf_render_prepared')
                     except Exception as _prcy77_e:  # noqa: BLE001
+                        from professional_strategy_render import frozen_provider_fidelity_rendering
+                        if frozen_provider_fidelity_rendering():
+                            raise
                         print(
                             f'[PDF-FINAL-TABLE-FALLBACK-CLEANUP] '
                             f'non-fatal: {_prcy77_e}',
@@ -87057,6 +87888,10 @@ def api_generate_pdf():
                     flush=True,
                 )
             except Exception as _mdl_e:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # A failed model cannot authorize the raw Markdown path.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] non-fatal: {_mdl_e}', flush=True)
                 _strategy_doc_model = None
 
@@ -87358,7 +88193,8 @@ def api_generate_pdf():
             alignment=TA_RIGHT if is_arabic else TA_LEFT,
         )
 
-        def _pro_text(t, sty='value'):
+        def _pro_text(t, sty='value', col_width=None, font_size=None,
+                      horizontal_padding=16):
             """Render Arabic text through reshape/bidi when needed; pass
             English through unchanged. ``sty`` controls font size used for
             wrap-width estimation."""
@@ -87375,10 +88211,17 @@ def api_generate_pdf():
                 # the canonical characters.
                 if str(t).isascii():
                     return str(t)
-                size = 15 if sty == 'title' else (9 if sty == 'label' else 10)
+                size = font_size if font_size is not None else (
+                    15 if sty == 'title' else (9 if sty == 'label' else 10))
                 font = arabic_font_bold if sty in ('title', 'label') else arabic_font_name
                 try:
+                    if col_width is not None:
+                        return process_arabic_table(
+                            str(t), col_width, font_size=size, font_name=font,
+                            horizontal_padding=horizontal_padding)
                     return process_arabic(str(t), font, size)
+                except FontRegistrationError:
+                    raise
                 except Exception:
                     return str(t)
             return str(t)
@@ -87583,6 +88426,12 @@ def api_generate_pdf():
                         'body'),
                     _pro_body_sty,
                 ))
+                return flow
+            if block.get('preserved_frozen_provider'):
+                # Keep the accepted five-column roles and responsibilities
+                # intact, using the shared width-aware table renderer.
+                flow.extend(_pro_render_table_adaptive(
+                    block, _strategy_doc_model or {}, tracker=tracker))
                 return flow
             if tracker is not None:
                 tracker.layout_profiles_applied.append('governance')
@@ -88047,18 +88896,24 @@ def api_generate_pdf():
             hfs = prof.get('header_font_size', 9)
             pad = prof.get('padding', 5)
             _val_sty = ParagraphStyle(
-                'ProTblVal', parent=_pro_value_sty, fontSize=fs, leading=fs + 3)
+                'ProTblVal', parent=_pro_value_sty, fontSize=fs, leading=fs + 3,
+                wordWrap=None if is_arabic else 'CJK',
+                splitLongWords=0 if is_arabic else 1)
             _ascii_val_sty = ParagraphStyle(
-                'ProTblValAscii', parent=_val_sty, fontName='Helvetica')
+                'ProTblValAscii', parent=_val_sty, fontName='Helvetica',
+                wordWrap=None, splitLongWords=1)
             _hdr_sty = ParagraphStyle(
                 'ProTblHdr', parent=_pro_label_sty, fontSize=hfs,
-                leading=hfs + 3)
+                leading=hfs + 3, textColor=colors.white,
+                wordWrap=None if is_arabic else 'CJK',
+                splitLongWords=0 if is_arabic else 1)
             _nowrap = bool(prof.get('nowrap_headers'))
             _ascii_hdr_sty = ParagraphStyle(
                 'ProTblHdrAscii', parent=_hdr_sty,
-                fontName='Helvetica-Bold', alignment=1)
+                fontName='Helvetica-Bold', alignment=1,
+                wordWrap=None, splitLongWords=1)
             _hdr_cells = []
-            for h in hdr:
+            for ci, h in enumerate(hdr):
                 label = str(h or '')
                 if _nowrap:
                     label = label.replace(' ', '\u00a0')
@@ -88066,20 +88921,26 @@ def api_generate_pdf():
                     _hdr_cells.append(
                         Paragraph(f"<b>{label}</b>", _ascii_hdr_sty))
                 else:
+                    label = _pro_text(
+                        label, 'label', col_width=col_widths[ci], font_size=hfs,
+                        horizontal_padding=2 * pad + 4)
                     _hdr_cells.append(
                         Paragraph(
-                            f"<b>{_pro_text(label, 'label')}</b>", _hdr_sty))
+                            f"<b>{label}</b>", _hdr_sty))
             tbl_rows = [_hdr_cells]
             for r in rows:
                 cells = list(r) + [''] * (ncols - len(r))
                 row_cells = []
-                for c in cells[:ncols]:
-                    # Sanitize before truncate so family:* markers never
-                    # survive as ASCII leftovers (English cells previously
-                    # skipped _pro_text and leaked family:gov / family:soc_siem).
-                    txt = _pro_text(str(c), 'value')
-                    if prof:
-                        txt = _truncate_cell_for_profile(txt, prof)
+                for ci, c in enumerate(cells[:ncols]):
+                    # Keep the accepted cell complete. Slicing the formatted
+                    # Paragraph text can cut a <br/> tag or entity and abort
+                    # the professional PDF body; it also loses source facts.
+                    # The adaptive table/card layout owns wrapping and sizing.
+                    # Wrap logical Arabic to the actual column before bidi;
+                    # wrapping already reversed text would reverse line order.
+                    txt = _pro_text(
+                        str(c), 'value', col_width=col_widths[ci], font_size=fs,
+                        horizontal_padding=2 * pad + 4)
                     if str(txt).isascii():
                         row_cells.append(Paragraph(str(txt), _ascii_val_sty))
                     else:
@@ -88505,6 +89366,11 @@ def api_generate_pdf():
 
         def _pro_render_table_adaptive(table_spec, model, tracker=None):
             """PR-CY54 — schema table or fallback layout based on stack profile."""
+            if (table_spec or {}).get('preserved_frozen_provider'):
+                # Legacy card/compact layouts assume different columns and
+                # may omit accepted cells. Render the validated complete
+                # schema with measured wrapping; layout errors still block.
+                return _pro_render_schema_table(table_spec, tracker=tracker)
             schema = (table_spec or {}).get('schema', '')
             fallbacks = (model or {}).get('_pdf_stack_fallbacks') or {}
             fb = fallbacks.get(schema)
@@ -88871,6 +89737,11 @@ def api_generate_pdf():
                         story.append(_fl)
                     story.append(PageBreak())
             except Exception as _pre_err:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # The summary, framework scope and methodology must not
+                    # disappear when an earlier pre-body renderer fails.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] pre-body non-fatal: '
                       f'{_pre_err}', flush=True)
 
@@ -88882,6 +89753,11 @@ def api_generate_pdf():
                 _prcy41_render_professional_body_sections(
                     _strategy_doc_model, _p41_pdf_tracker)
             except Exception as _p41_body_e:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # The partial structured story cannot be replaced with
+                    # a legacy reconstruction of an accepted frozen source.
+                    raise
                 print(
                     f'[PR-CY41] professional body render failed, '
                     f'falling back to markdown: {_p41_body_e}',
@@ -90190,6 +91066,11 @@ def api_generate_pdf():
                         for _fl in _renderer(_blk):
                             story.append(_fl)
             except Exception as _post_err:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # Governance, traceability and gap guides are required
+                    # source sections; none may disappear after a render error.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] post-body non-fatal: '
                       f'{_post_err}', flush=True)
 
@@ -90289,11 +91170,18 @@ def api_generate_pdf():
                 _final_doc_type in ('strategy document', 'strategy', 'استراتيجية')
             )
         except Exception:
+            from professional_strategy_render import frozen_provider_fidelity_rendering
+            if frozen_provider_fidelity_rendering():
+                raise
             _is_strategy_pdf = False
         if _is_strategy_pdf and content:
             try:
                 _is_frag_b2, _found_b2, _why_b2 = _is_strategy_export_fragment(content)
             except Exception:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # Unavailable fragment proof is not proof of completeness.
+                    raise
                 _is_frag_b2, _found_b2, _why_b2 = False, set(), ''
             print(
                 f'[EXPORT-DIAG] route=pdf-build doc_type="{doc_type_pdf}" '
@@ -90410,6 +91298,12 @@ def api_generate_pdf():
         try:
             doc.build(story, onFirstPage=_on_page_combined, onLaterPages=_on_page_combined)
         except Exception as _te:
+            from professional_strategy_render import frozen_provider_fidelity_rendering
+            if frozen_provider_fidelity_rendering():
+                # Legacy retries can substitute placeholders or drop cells
+                # in the bullet fallback. Withhold any partially built bytes
+                # instead of entering either tier for the frozen source.
+                raise
             # PR-5B.9M: catch ANY exception from doc.build() (was only
             # TypeError/ValueError/AttributeError). ReportLab raises
             # ``LayoutError`` ("Flowable … too large on page") when a
@@ -90761,6 +91655,11 @@ def api_generate_pdf():
                     model=_strategy_doc_model,
                 )
             except Exception as _p41_qg_e:  # noqa: BLE001
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # A complete build still needs its quality proof before
+                    # an accepted source can be returned to the caller.
+                    raise
                 # Gate infrastructure error must not silently ship a bad PDF
                 # nor block on its own failure — log and treat as pass.
                 print(
@@ -92997,22 +93896,18 @@ def api_review_document():
         )
 
         raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rev
-        raw = _re_rev.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rev.MULTILINE).strip()
-
         try:
-            result = json.loads(raw)
-        except Exception:
-            result = {
-                'overall_score': 60,
-                'dimension_scores': {},
-                'issues': [],
-                'recommendation': 'management_review',
-                'publishability': 'conditional',
-                'summary': raw[:400] if raw else 'Review could not be parsed.',
-            }
+            result = _parse_quality_review_response(raw)
+        except (ValueError, TypeError):
+            message = ('تعذّر قراءة تقرير المراجعة كاملاً. لم تتغير درجة الوثيقة أو حالتها. '
+                       'أعد محاولة المراجعة.' if lang == 'ar' else
+                       'The review report was incomplete or invalid. The artifact score '
+                       'and status have not changed. Run Quality Review again.')
+            return jsonify({'success': False, 'error': message,
+                            'error_code': 'invalid_review_response', 'review_valid': False,
+                            'can_mark_final': False, 'next_action': 'review'}), 502
 
-        score = result.get('overall_score', 60)
+        score = result['overall_score']
         passed = 1 if score >= 70 else 0
 
         conn = get_db()
@@ -94092,8 +94987,8 @@ def _db_row_frameworks_and_document_type(row, row_keys, sections=None):
             if isinstance(cj, str):
                 cj = _json_meta.loads(cj)
             if isinstance(cj, dict):
-                frameworks = list(
-                    cj.get('selected_frameworks') or cj.get('frameworks') or [])
+                frameworks = list(_pr146_framework_metadata(cj).get(
+                    'selected_frameworks') or [])
                 if cj.get('document_type'):
                     document_type = str(cj['document_type']).strip().lower()
         except Exception:  # noqa: BLE001
@@ -94552,6 +95447,24 @@ def _compare_content_parity(db_content: str, client_content: str) -> dict:
     return {'parity': True, 'reason': 'ok'}
 
 
+def _artifact_ui_state(status, score) -> dict:
+    """Describe available UI actions without granting an export or transition."""
+    status = status or 'unknown'
+    can_mark_final = bool(_check_state_transition('final', score, status)[0])
+    next_action = {
+        'draft': 'review',
+        'reviewed': 'revise_and_review',
+        'rejected': 'revise_and_review',
+        'requires_consultant': 'consultant_review',
+        'requires_evidence': 'add_evidence',
+    }.get(status, 'mark_final' if can_mark_final else 'none')
+    return {
+        'artifact_status': status,
+        'can_mark_final': can_mark_final,
+        'next_action': next_action,
+    }
+
+
 def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                          generation_mode: str, user_id: int) -> dict:
     """Centralised fail-CLOSED export gate used by EVERY export path.
@@ -94577,6 +95490,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 'reason': (f'Export blocked — {len(struct_issues)} structural issues detected: '
                            + '; '.join(struct_issues[:3])
                            + '. Run Quality Review before exporting.'),
+                'reason_code': 'structural_issues', 'issues': struct_issues,
                 'score': None, 'status': 'draft'
             }
 
@@ -94593,6 +95507,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 'reason': ('Export blocked — document has not been saved and reviewed. '
                            'Complete the Quality Review process, promote to Publishable, '
                            'then export. Draft saves are still available from the form.'),
+                'reason_code': 'artifact_unsaved',
                 'score': None, 'status': 'draft'
             }
         # Drafting mode + no artifact_id → structural check already passed (Layer 1).
@@ -94626,6 +95541,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
     if not row:
         return {'allowed': False,
                 'reason': 'Export blocked — artifact not found or not owned by current user.',
+                'reason_code': 'artifact_not_found',
                 'score': None, 'status': 'unknown'}
 
     status = row['artifact_status'] or 'draft'
@@ -94636,16 +95552,13 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
         if status == 'reviewed':
             reason = (
                 f'Export blocked — artifact is in "reviewed" state (score: {score:.0f}%) '
-                f'but has not been promoted to "publishable". '
-                f'To export: from the artifact status bar click "Mark Final" after the '
-                f'Quality Review score reaches ≥70%, or use the Quality Review panel to '
-                f'promote the artifact to Publishable state first.'
+                f'and is not publishable. Address the review findings and run '
+                f'Quality Review again before exporting.'
             )
         elif status == 'draft':
             reason = (
                 'Export blocked — document has not been reviewed. '
-                'Run Quality Review (score ≥60% required), then promote to '
-                'Publishable state before exporting.'
+                'Run Quality Review and resolve the reported issues before exporting.'
             )
         elif status in ('rejected', 'requires_consultant', 'requires_evidence'):
             reason = (
@@ -94657,7 +95570,8 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 f'Export blocked — artifact status "{status}" is not eligible for final export. '
                 'Only "publishable" or "final" artifacts may be exported.'
             )
-        return {'allowed': False, 'status': status, 'score': score, 'reason': reason}
+        return {'allowed': False, 'status': status, 'score': score, 'reason': reason,
+                'reason_code': 'review_required' if status == 'draft' else 'artifact_not_publishable'}
 
     # ── Layer 4: Traceability check (publishable/final only) ──────────────────
     if artifact_type in ('strategy', 'policy', 'procedure', 'audit', 'risk'):
@@ -94672,6 +95586,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                     'allowed': False,
                     'reason': ('Export blocked — no traceability records for this artifact. '
                                'Generate in Consulting or Assurance mode to capture traceability.'),
+                    'reason_code': 'traceability_missing',
                     'score': score, 'status': status
                 }
         except Exception as _tr_e:
@@ -94680,6 +95595,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
             return {
                 'allowed': False,
                 'reason': f'Export gate error during traceability check — denied for safety: {_tr_e}',
+                'reason_code': 'gate_error',
                 'score': score, 'status': status
             }
 
@@ -94707,11 +95623,25 @@ def api_export_gate_check():
             generation_mode = data.get('generation_mode', 'drafting'),
             user_id         = session['user_id']
         )
+        result.update(_artifact_ui_state(result.get('status'), result.get('score')))
+        if not result.get('allowed'):
+            # Structural/traceability failures are not repaired by marking final.
+            result['can_mark_final'] = False
+            if result.get('reason_code') == 'structural_issues':
+                result['next_action'] = 'revise_and_review'
+            elif result.get('reason_code') == 'artifact_unsaved':
+                result['next_action'] = 'save'
+            elif result.get('reason_code') == 'traceability_missing':
+                result['next_action'] = 'regenerate_with_traceability'
+            elif result.get('reason_code') == 'gate_error':
+                result['next_action'] = 'retry'
         return jsonify(result)
     except Exception as e:
         # FAIL CLOSED — any gate exception denies export
         print(f"[GATE] Exception — denying export: {e}", flush=True)
-        return jsonify({'allowed': False, 'reason': f'Gate error — export denied for safety: {str(e)}'}), 403
+        return jsonify({'allowed': False, 'reason': f'Gate error — export denied for safety: {str(e)}',
+                        'reason_code': 'gate_error', 'can_mark_final': False,
+                        'next_action': 'retry'}), 403
 
 
 def _quick_structural_check(content: str) -> list:
@@ -95605,12 +96535,12 @@ def _check_state_transition(new_status: str, current_score, current_status: str)
 # (We monkey-patch by replacing the route handler after definition)
 _orig_api_artifact_status = app.view_functions.get('api_artifact_status')
 if _orig_api_artifact_status:
-    @app.route('/api/artifact-status-v2', methods=['PATCH'])
+    @app.route('/api/artifact-status-v2', methods=['GET', 'PATCH'])
     @login_required
     def api_artifact_status_enforced():
-        """State-transition-enforcing version of artifact status update."""
+        """Read actual artifact eligibility or apply an enforced state transition."""
         try:
-            data = request.get_json()
+            data = request.args if request.method == 'GET' else request.get_json()
             artifact_type = data.get('artifact_type', 'strategy')
             artifact_id   = data.get('artifact_id')
             new_status    = data.get('status', 'draft')
@@ -95634,10 +96564,16 @@ if _orig_api_artifact_status:
             current_status = row['artifact_status'] or 'draft'
             current_score  = row['publishability_score'] or 0
 
+            if request.method == 'GET':
+                return jsonify({'success': True, 'status': current_status,
+                                'score': current_score,
+                                **_artifact_ui_state(current_status, current_score)})
+
             # Enforce transition rules
             allowed, reason = _check_state_transition(new_status, current_score, current_status)
             if not allowed:
-                return jsonify({'success': False, 'error': reason, 'blocked': True}), 422
+                return jsonify({'success': False, 'error': reason, 'blocked': True,
+                                **_artifact_ui_state(current_status, current_score)}), 422
 
             conn.execute(
                 f'UPDATE {table} SET artifact_status=?, reviewer_notes=? WHERE id=? AND user_id=?',
@@ -95646,7 +96582,8 @@ if _orig_api_artifact_status:
             conn.commit()
             log_action(session['user_id'], 'update_artifact_status',
                        {'type': artifact_type, 'id': artifact_id, 'status': new_status})
-            return jsonify({'success': True, 'status': new_status, 'previous': current_status})
+            return jsonify({'success': True, 'status': new_status, 'previous': current_status,
+                            **_artifact_ui_state(new_status, current_score)})
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -95705,6 +96642,43 @@ def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en') -> str:
 _orig_review_fn = app.view_functions.get('api_review_document')
 
 
+def _parse_quality_review_response(raw: str) -> dict:
+    """Accept a complete review verdict; never manufacture a score on parse failure."""
+    import math as _review_math
+    import re as _review_re
+    if not isinstance(raw, str):
+        raise ValueError('Review response must be JSON text')
+    text = _review_re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(),
+                          flags=_review_re.MULTILINE).strip()
+    result = json.loads(text)
+    if not isinstance(result, dict):
+        raise ValueError('Review response must be an object')
+    score = result.get('overall_score')
+    if (isinstance(score, bool) or not isinstance(score, (int, float))
+            or not _review_math.isfinite(score) or not 0 <= score <= 100):
+        raise ValueError('Review response has no valid score')
+    if result.get('recommendation') not in {
+            'board_ready', 'management_review', 'draft_only', 'needs_consultant'}:
+        raise ValueError('Review response has no valid recommendation')
+    if not isinstance(result.get('summary'), str) or not result['summary'].strip():
+        raise ValueError('Review response has no summary')
+    issues = result.get('issues')
+    if not isinstance(issues, list):
+        raise ValueError('Review response has no issue list')
+    for issue in issues:
+        if isinstance(issue, str) and issue.strip():
+            continue
+        if (isinstance(issue, dict) and isinstance(issue.get('issue'), str)
+                and issue['issue'].strip()):
+            continue
+        raise ValueError('Review response contains an invalid issue')
+    # Keep the response contract limited to review data, never model-supplied
+    # success, artifact status, permissions or action flags.
+    return {key: result[key] for key in (
+        'overall_score', 'dimension_scores', 'issues', 'recommendation',
+        'publishability', 'summary') if key in result}
+
+
 @app.route('/api/review-document-v2', methods=['POST'])
 @login_required
 def api_review_document_v2():
@@ -95721,6 +96695,19 @@ def api_review_document_v2():
 
         if not content or len(content.strip()) < 200:
             return jsonify({'success': False, 'error': 'Insufficient content for review'}), 400
+
+        # Status/action fields describe a real saved artifact owned by the
+        # requester. Do not claim an update when no corresponding row exists.
+        if doc_id:
+            table = _DOC_TABLE_MAP.get(doc_type)
+            if not table:
+                return jsonify({'success': False, 'error': 'Unknown artifact type'}), 400
+            saved = get_db().execute(
+                f'SELECT id FROM {table} WHERE id=? AND user_id=?',
+                (doc_id, session['user_id']),
+            ).fetchone()
+            if not saved:
+                return jsonify({'success': False, 'error': 'Artifact not found'}), 404
 
         # Pull org memory for review context
         mem_ctx = _get_org_memory_context(session['user_id'], domain, lang)
@@ -95758,16 +96745,18 @@ def api_review_document_v2():
         )
 
         raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rv
-        raw = _re_rv.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rv.MULTILINE).strip()
         try:
-            result = json.loads(raw)
-        except Exception:
-            result = {'overall_score': 60, 'dimension_scores': {}, 'issues': [],
-                      'recommendation': 'management_review', 'publishability': 'conditional',
-                      'summary': raw[:400] if raw else 'Review could not be parsed.'}
+            result = _parse_quality_review_response(raw)
+        except (ValueError, TypeError):
+            message = ('تعذّر قراءة تقرير المراجعة كاملاً. لم تتغير درجة الوثيقة أو حالتها. '
+                       'أعد محاولة المراجعة.' if lang == 'ar' else
+                       'The review report was incomplete or invalid. The artifact score '
+                       'and status have not changed. Run Quality Review again.')
+            return jsonify({'success': False, 'error': message,
+                            'error_code': 'invalid_review_response', 'review_valid': False,
+                            'can_mark_final': False, 'next_action': 'review'}), 502
 
-        score  = result.get('overall_score', 60)
+        score  = result['overall_score']
         passed = 1 if score >= 70 else 0
 
         # Persist review verdict + update artifact status
@@ -95781,6 +96770,7 @@ def api_review_document_v2():
              json.dumps(result.get('issues', []), ensure_ascii=False),
              result.get('recommendation', 'management_review'), passed)
         )
+        new_status = None
         if doc_id:
             table = _DOC_TABLE_MAP.get(doc_type, 'strategies')
             new_status = 'publishable' if score >= 70 else ('reviewed' if score >= 50 else 'draft')
@@ -95789,7 +96779,9 @@ def api_review_document_v2():
                 (score, new_status, doc_id, session['user_id'])
             )
         conn.commit()
-        return jsonify({'success': True, **result})
+        state = (_artifact_ui_state(new_status, score) if new_status else
+                 {'artifact_status': None, 'can_mark_final': False, 'next_action': 'save'})
+        return jsonify({'success': True, **result, 'review_valid': True, **state})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
