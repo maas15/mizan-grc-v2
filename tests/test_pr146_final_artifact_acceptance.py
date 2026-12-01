@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 from collections import Counter
 from io import BytesIO
+import inspect
 import json
 import os
 from pathlib import Path
@@ -126,9 +127,17 @@ def _actual_pdf_provider_tables(pdf_bytes, schemas):
         for schema in schemas
     }
     extracted = {schema: [] for schema in schemas}
+    # These are bordered tables: inspect their actual vector grid. PyMuPDF 2.x
+    # otherwise gates line candidates through layout analysis, which can drop
+    # a valid header-plus-one-row continuation at the top of a page.
+    # Page.find_tables is a **kwargs wrapper in 2.x; inspect its implementation
+    # to retain compatibility with 1.x, where use_layout is not available.
+    finder_options = {'strategy': 'lines'}
+    if 'use_layout' in inspect.signature(fitz.table.find_tables).parameters:
+        finder_options['use_layout'] = False
     with fitz.open(stream=pdf_bytes, filetype='pdf') as pdf:
         for page in pdf:
-            for table in page.find_tables().tables:
+            for table in page.find_tables(**finder_options).tables:
                 rows = table.extract()
                 if not rows:
                     continue

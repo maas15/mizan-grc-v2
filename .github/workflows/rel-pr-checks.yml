@@ -166,6 +166,7 @@ jobs:
             tests/test_cyber_async_task_completed_guard_prcy43.py \
             tests/test_selected_framework_coverage.py \
             -q -ra \
+            --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-artifacts" \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-artifact-junit.xml"
 
       - name: Strategy generation coverage and progress regressions
@@ -209,6 +210,10 @@ jobs:
             ${{ runner.temp }}/mizan-pr-checks/checkout-identity.json
             ${{ runner.temp }}/mizan-pr-checks/rawindex.stage-z
             ${{ runner.temp }}/mizan-pr-checks/rel32-junit.xml
+            ${{ runner.temp }}/mizan-pr-checks/pr146-artifact-junit.xml
+            ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy.pdf
+            ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy.docx
+            ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy-pdf-text.txt
             ${{ runner.temp }}/mizan-pr-checks/generation-junit.xml
             ${{ runner.temp }}/mizan-native-governance/**
             ${{ runner.temp }}/mizan-contract-*/**/junit.xml
