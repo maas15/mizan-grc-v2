@@ -332,18 +332,25 @@ const Progress = {
     },
 
     _interval: null,
+    _hideTimeout: null,
 
     /**
      * Show the AI progress overlay for a specific document type.
      * @param {string} docType  'strategy'|'audit'|'policy'|'procedure'|'risk'|null
      * @param {boolean} isRtl   true when UI is Arabic
      */
-    show(docType, isRtl) {
+    show(docType, isRtl, options) {
+        options = options || {};
+        if (this._interval) { clearInterval(this._interval); this._interval = null; }
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
         const el = document.getElementById('loading');
         if (!el) return;
 
         const cfg = this._config[docType] || this._config.default;
-        const steps = isRtl ? cfg.steps_ar : cfg.steps;
+        const steps = options.manual && docType === 'strategy'
+            ? (isRtl ? ['إعداد الطلب', 'إنشاء المحتوى', 'مراجعة الجودة', 'حفظ الوثيقة']
+                : ['Preparing request', 'Generating content', 'Reviewing quality', 'Saving document'])
+            : (isRtl ? cfg.steps_ar : cfg.steps);
         const timings = cfg.timings;
 
         // Render stage list
@@ -357,15 +364,21 @@ const Progress = {
         // Reset bar
         const fill = document.getElementById('progress-bar-fill');
         const pct  = document.getElementById('progress-percent');
-        if (fill) { fill.style.animation = 'none'; fill.offsetHeight; fill.style.animation = ''; }
+        if (fill) {
+            fill.style.animation = 'none';
+            fill.style.width = '0%';
+            fill.offsetHeight;
+            if (!options.manual) fill.style.animation = '';
+        }
         if (pct)  pct.textContent = '0%';
 
         el.classList.add('active');
+        // Server-driven operations own their progress and stage updates.
+        if (options.manual) return;
 
         // Simulate progress
         let prog = 0;
         let stageIdx = 0;
-        if (this._interval) clearInterval(this._interval);
         this._interval = setInterval(() => {
             if (prog < 92) {
                 prog += (prog < 30 ? 2 : prog < 60 ? 1.2 : 0.5);
@@ -383,10 +396,17 @@ const Progress = {
         }, 350);
     },
 
-    hide() {
+    hide(options) {
+        options = options || {};
         if (this._interval) { clearInterval(this._interval); this._interval = null; }
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
         const el = document.getElementById('loading');
         if (!el) return;
+        // Failure or a handoff to background polling is not completion.
+        if (options.complete === false) {
+            el.classList.remove('active');
+            return;
+        }
         const fill = document.getElementById('progress-bar-fill');
         const pct  = document.getElementById('progress-percent');
         if (fill) fill.style.width = '100%';
@@ -396,7 +416,10 @@ const Progress = {
         if (stageList) stageList.querySelectorAll('li').forEach(s => {
             s.classList.remove('active'); s.classList.add('done');
         });
-        setTimeout(() => { el.classList.remove('active'); }, 400);
+        this._hideTimeout = setTimeout(() => {
+            el.classList.remove('active');
+            this._hideTimeout = null;
+        }, 400);
     }
 };
 

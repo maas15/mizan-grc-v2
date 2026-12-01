@@ -141,6 +141,18 @@ jobs:
       - name: rel32 cyber AR export smoke
         run: python scripts/rel32_cyber_ar_export_smoke.py
 
+      - name: Strategy generation coverage and progress regressions
+        run: |
+          python -m pytest \
+            tests/test_cyber_ccc_generation_repair.py \
+            tests/test_cyber_dcc_convergence_coverage_prcy3.py \
+            tests/test_strategy_progress_ui_behavior.py \
+            tests/test_strategy_progress_eta_prcy48.py \
+            tests/test_strategy_task_progress_pr5b8b.py \
+            tests/test_strategy_polling_and_cyber_vision_persistence_prcy12.py \
+            -q -ra \
+            --junitxml="$RUNNER_TEMP/mizan-pr-checks/generation-junit.xml"
+
       - name: smoke all domains preview docx pdf
         run: python scripts/smoke_all_domains_preview_docx_pdf.py
 
@@ -170,6 +182,7 @@ jobs:
             ${{ runner.temp }}/mizan-pr-checks/checkout-identity.json
             ${{ runner.temp }}/mizan-pr-checks/rawindex.stage-z
             ${{ runner.temp }}/mizan-pr-checks/rel32-junit.xml
+            ${{ runner.temp }}/mizan-pr-checks/generation-junit.xml
             ${{ runner.temp }}/mizan-native-governance/**
             ${{ runner.temp }}/mizan-contract-*/**/junit.xml
             ${{ runner.temp }}/mizan-contract-*/**/observations.json

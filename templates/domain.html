@@ -1318,138 +1318,149 @@ function wrapOutputTables(el){
         else tbl.classList.remove('narrow-first-col');
     });
 }
-// ── Enhanced Progress Bar ──
-var _progressInterval = null;
-var _stageTimings = [0, 15, 40, 70, 88]; // % at which each stage activates
-
-/* ── Type-aware progress wrappers — delegate to main.js Progress object ── */
-function showProgress(docType) {
-    if (typeof Progress !== 'undefined') {
-        Progress.show(docType, typeof isRtl !== 'undefined' ? isRtl : false);
-    }
-}
-
-/* ── Strategy async progress animation ──────────────────────────────────────
-   Called from the polling loop to advance stage dots over time.
-   Stages map roughly to elapsed seconds:
-     0–10s  : Analysing requirements   (diagnosing org gaps)
-     10–25s : Building structure       (constructing prompt, Step 1 generating)
-     25–50s : Writing content          (Step 1 completing)
-     50–75s : Quality review           (Step 2 Big-4 synthesis)
-     75s+   : Finalising               (post-processing, section assembly)
-*/
+// Strategy progress is owned by server telemetry and one elapsed-time clock.
 var _strategyProgressTimer = null;
 var _strategyProgressBackendDriven = false;
+var _strategyUiGeneration = 0;
+var _activeProgressType = null;
+var _strategyProgressState = null;
+var _loadingHideTimer = null;
 
+function strategyProgressNow(){
+  return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+    ? performance.now() : Date.now();
+}
+function showProgress(docType) {
+    _strategyUiGeneration++;
+    stopStrategyProgressAnimation();
+    if(_loadingHideTimer){clearTimeout(_loadingHideTimer);_loadingHideTimer=null;}
+    var oldBanner = document.getElementById('strategy-pending-banner');
+    if(oldBanner && oldBanner.parentNode){oldBanner.parentNode.removeChild(oldBanner);}
+    _activeProgressType = docType;
+    if (typeof Progress !== 'undefined') {
+        Progress.show(docType, typeof isRtl !== 'undefined' ? isRtl : false,
+          {manual: docType === 'strategy'});
+    }
+    if(docType === 'strategy'){startStrategyProgressAnimation();}
+}
+
+// Retained for callers outside the strategy progress UI. Uncalibrated backend
+// eta_seconds values are deliberately not presented as a countdown here.
 function formatStrategyEta(seconds){
-  if(typeof seconds !== 'number' || seconds < 0){
+  if(typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0){
     return isRtl ? 'جارٍ التقدير…' : 'Estimating…';
   }
+  seconds = Math.ceil(seconds);
   if(seconds < 60){
     return isRtl ? ('~'+seconds+' ثانية متبقية') : ('~'+seconds+'s remaining');
   }
   var mins = Math.ceil(seconds / 60);
   return isRtl ? ('~'+mins+' دقيقة متبقية') : ('~'+mins+' min remaining');
 }
-
+function formatStrategyElapsed(seconds){
+  var total = Math.max(0, Math.floor(seconds));
+  var clock = Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+  return (isRtl ? 'الوقت المنقضي: ' : 'Elapsed: ') + clock;
+}
+function strategyElapsedSeconds(){
+  var state = _strategyProgressState;
+  if(!state){return 0;}
+  var elapsed = state.elapsedBase + Math.max(0, strategyProgressNow() - state.elapsedAt) / 1000;
+  state.elapsedShown = Math.max(state.elapsedShown, Math.floor(elapsed));
+  return state.elapsedShown;
+}
+function renderStrategyProgress(){
+  var state = _strategyProgressState;
+  if(!state){return;}
+  var sub = document.getElementById('progress-subtitle');
+  if(sub){sub.textContent = state.label + ' · ' + formatStrategyElapsed(strategyElapsedSeconds());}
+  var fill = document.getElementById('progress-bar-fill');
+  var pctEl = document.getElementById('progress-percent');
+  if(fill){fill.style.width = state.percent + '%';}
+  if(pctEl){pctEl.textContent = state.percent + '%';}
+  // These groups describe actual backend phases, never elapsed-time guesses.
+  var phase = /^(?:save_gate|artifact_contract|release_validation|persist|completed|done)$/.test(state.stage) ? 3
+    : /^(?:convergence|final_audit|final_synthesis)$/.test(state.stage) ? 2
+    : /^(?:generation_pipeline|prompt_build|ai_generation_started|ai_provider_call|ai_provider_call_done)$/.test(state.stage) ? 1 : state.phase;
+  state.phase = Math.max(state.phase, phase);
+  document.querySelectorAll('#progress-stages li').forEach(function(dot, i){
+    dot.classList.remove('active', 'done');
+    if(i < state.phase){dot.classList.add('done');}
+    else if(i === state.phase){dot.classList.add('active');}
+  });
+  if(typeof state.onTick === 'function'){state.onTick();}
+}
 function updateStrategyProgressFromPoll(s){
-  if(!s){return;}
-  var pct = (typeof s.progress_percent === 'number') ? s.progress_percent : null;
-  var eta = (typeof s.eta_seconds === 'number') ? s.eta_seconds : null;
-  var label = isRtl
-    ? (s.stage_label_ar || s.stage_label_en || s.stage || '')
-    : (s.stage_label_en || s.stage_label_ar || s.stage || '');
-  if(pct !== null){
+  var state = _strategyProgressState;
+  if(!s || !state || state.stopped){return;}
+  var elapsed = typeof s.elapsed_seconds === 'number' ? s.elapsed_seconds : s.elapsed_s;
+  var shown = strategyElapsedSeconds();
+  if(typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed > shown){
+    state.elapsedBase = elapsed;
+    state.elapsedAt = strategyProgressNow();
+  }
+  var pct = s.progress_percent;
+  if(typeof pct === 'number' && Number.isFinite(pct)){
     _strategyProgressBackendDriven = true;
-    if(_strategyProgressTimer){
-      clearTimeout(_strategyProgressTimer);
-      _strategyProgressTimer = null;
-    }
-    var fill = document.getElementById('progress-bar-fill');
-    var pctEl = document.getElementById('progress-percent');
-    if(fill){fill.style.width = pct + '%';}
-    if(pctEl){pctEl.textContent = pct + '%';}
+    state.percent = Math.max(state.percent, Math.min(99, Math.max(0, Math.round(pct))));
   }
-  if(label){
-    var sub = document.getElementById('progress-subtitle');
-    var etaTxt = (eta !== null) ? (' · ' + formatStrategyEta(eta)) : '';
-    if(sub){sub.textContent = label + etaTxt;}
-  }
+  state.stage = s.stage || state.stage;
+  var label = isRtl
+    ? (s.stage_label_ar || s.stage_label_en)
+    : (s.stage_label_en || s.stage_label_ar);
+  if(label){state.label = label;}
+  renderStrategyProgress();
 }
-
 function startStrategyProgressAnimation() {
-    if(_strategyProgressBackendDriven){return;}
-    var stages = [
-        {pct: 8,  sub: isRtl ? 'تشخيص الفجوات التنظيمية…'          : 'Diagnosing organisational gaps…'},
-        {pct: 28, sub: isRtl ? 'بناء الاستراتيجية التقنية…'          : 'Building technical strategy…'},
-        {pct: 52, sub: isRtl ? 'صياغة الأقسام والجداول…'             : 'Drafting sections & tables…'},
-        {pct: 74, sub: isRtl ? 'تطبيق معايير Big-4 التحريرية…'       : 'Applying Big-4 narrative standards…'},
-        {pct: 90, sub: isRtl ? 'مراجعة الجودة النهائية…'             : 'Final quality review…'},
-    ];
-    var idx = 0;
-    var delays = [0, 10000, 25000, 50000, 75000]; // ms after start
-    var start = Date.now();
-
-    function _advance() {
-        if(_strategyProgressBackendDriven){return;}
-        if (idx >= stages.length) return;
-        var elapsed = Date.now() - start;
-        // Find the highest stage whose delay has passed
-        var target = 0;
-        for (var i = 0; i < delays.length; i++) {
-            if (elapsed >= delays[i]) target = i;
-        }
-        if (target > idx || idx === 0) {
-            idx = target;
-            var s = stages[idx];
-            // Update subtitle
-            var sub = document.getElementById('progress-subtitle');
-            if (sub) sub.textContent = s.sub;
-            // Update bar
-            var fill = document.getElementById('progress-bar-fill');
-            var pct  = document.getElementById('progress-percent');
-            if (fill) fill.style.width = s.pct + '%';
-            if (pct)  pct.textContent  = s.pct + '%';
-            // Advance stage dots
-            var dots = document.querySelectorAll('#progress-stages li');
-            dots.forEach(function(d, i) {
-                d.classList.remove('active', 'done');
-                if (i < idx)      d.classList.add('done');
-                else if (i === idx) d.classList.add('active');
-            });
-        }
-        _strategyProgressTimer = setTimeout(_advance, 3000);
-    }
-    _advance();
+    if (_strategyProgressTimer) {clearTimeout(_strategyProgressTimer);}
+    _strategyProgressBackendDriven = false;
+    _strategyProgressState = {
+      elapsedBase: 0, elapsedAt: strategyProgressNow(), elapsedShown: 0,
+      percent: 0, phase: 0, stage: 'task_started', stopped: false, complete: false,
+      label: isRtl ? 'جارٍ بدء الإنشاء…' : 'Starting generation…'
+    };
+    tickStrategyProgress();
 }
-function stopStrategyProgressAnimation() {
-    if (_strategyProgressTimer) { clearTimeout(_strategyProgressTimer); _strategyProgressTimer = null; }
-    // Complete the bar
+function tickStrategyProgress(){
+  _strategyProgressTimer = null;
+  if(!_strategyProgressState || _strategyProgressState.stopped){return;}
+  renderStrategyProgress();
+  _strategyProgressTimer = setTimeout(tickStrategyProgress, 1000);
+}
+function stopStrategyProgressAnimation(complete) {
+    if (_strategyProgressTimer) {clearTimeout(_strategyProgressTimer);_strategyProgressTimer=null;}
+    if(_strategyProgressState){
+      _strategyProgressState.stopped = true;
+      _strategyProgressState.complete = complete === true;
+    }
+    if(complete !== true){return;}
     var fill = document.getElementById('progress-bar-fill');
-    var pct  = document.getElementById('progress-percent');
-    if (fill) fill.style.width = '100%';
-    if (pct)  pct.textContent  = '100%';
-    var dots = document.querySelectorAll('#progress-stages li');
-    dots.forEach(function(d) { d.classList.remove('active'); d.classList.add('done'); });
+    var pct = document.getElementById('progress-percent');
+    if(fill){fill.style.width = '100%';}
+    if(pct){pct.textContent = '100%';}
+    document.querySelectorAll('#progress-stages li').forEach(function(dot){
+      dot.classList.remove('active');dot.classList.add('done');
+    });
 }
 function showLoading(title, subtitle) {
-    /* Legacy alias used by policy review, risk appetite, etc. */
     showProgress('default');
 }
 function hideLoading() {
-    if (typeof Progress !== 'undefined') { Progress.hide(); return; }
+    var complete = _activeProgressType !== 'strategy' ||
+      !!(_strategyProgressState && _strategyProgressState.complete);
+    if(_activeProgressType === 'strategy'){stopStrategyProgressAnimation(complete);}
+    if(typeof Progress !== 'undefined'){Progress.hide({complete:complete});return;}
     var el = document.getElementById('loading');
+    if(!complete){if(el){el.classList.remove('active');}return;}
     var fill = document.getElementById('progress-bar-fill');
     var pct = document.getElementById('progress-percent');
-    var stages = document.querySelectorAll('#progress-stages li');
-    if (pct) pct.textContent = '100%';
-    stages.forEach(function(s) { s.classList.remove('active'); s.classList.add('done'); });
-    setTimeout(function() {
-        if (el) el.classList.remove('active');
-        // Reset for next use
-        stages.forEach(function(s,i) { s.classList.remove('done'); if(i===0) s.classList.add('active'); });
-        if (pct) pct.textContent = '0%';
-    }, 400);
+    if(fill){fill.style.width='100%';}
+    if(pct){pct.textContent='100%';}
+    var generation = _strategyUiGeneration;
+    _loadingHideTimer = setTimeout(function(){
+      if(generation === _strategyUiGeneration && el){el.classList.remove('active');}
+      _loadingHideTimer=null;
+    },400);
 }
 
 var fileArea=document.getElementById('file-upload-area');var fileInput=document.getElementById('evidence-file');
@@ -1459,6 +1470,9 @@ if(fileArea&&fileInput){fileArea.addEventListener('click',function(e){if(e.targe
 document.getElementById('strategy-form').addEventListener('submit',async function(e){
 e.preventDefault();
 showProgress('strategy');
+var _strategySubmission = _strategyUiGeneration;
+var _strategyPollFinished = false;
+function _isCurrentStrategy(){return _strategySubmission === _strategyUiGeneration;}
 var fd=new FormData(e.target);
 var data={domain:fd.get('domain'),language:fd.get('language'),org_name:fd.get('org_name'),sector:fd.get('sector'),size:fd.get('size'),budget:fd.get('budget'),frameworks:fd.getAll('frameworks'),org_structure:fd.get('org_structure'),technologies:fd.getAll('technologies'),additional_tech:fd.get('additional_tech'),maturity_level:fd.get('maturity_level'),challenges:fd.get('challenges'),doc_subtype:fd.get('doc_subtype')||'technical',
   generation_mode: _advisoryMode,
@@ -1489,6 +1503,8 @@ function _coercePreviewSection(val){
   return _sanitizePreviewVisible(String(val));
 }
 function _onStrategyResult(result){
+  if(!_isCurrentStrategy()){return;}
+  _strategyPollFinished = true;
   /* ── Normalise result to a safe object ──────────────────────────────────── */
   result = result || {};
   if(result.id && !result.strategy_id) result.strategy_id = result.id;
@@ -1507,7 +1523,9 @@ function _onStrategyResult(result){
   /* _hasSec: backend returned a sections dict (at least one key with content) */
   var _hasSec = !!((result.success !== false) && result.sections &&
                    typeof result.sections === 'object' &&
-                   Object.keys(result.sections).length > 0);
+                   Object.keys(result.sections).some(function(key){
+                     return String(result.sections[key] || '').trim().length > 0;
+                   }));
 
   /* _hasCJ: backend returned a structured content_json with a sections array.
      This is the shape produced by _sections_to_json / api_strategy_status DB
@@ -1593,6 +1611,7 @@ function _onStrategyResult(result){
           try{ _md=normalizeSectionMD(_md,key); }catch(_e){}
           try{ _html=grcMarkdownToHTML(_md); }catch(_e){ _html=_md; }
         }
+        if(!_html || !_html.trim()){return false;}
         _el.innerHTML='<div class="document-page">'+_html+'</div>';
         try{ mergeFragmentedPreviewTables(_el); }catch(_e){}
         try{ wrapOutputTables(_el); }catch(_e){}
@@ -1630,13 +1649,21 @@ function _onStrategyResult(result){
           var _rawFb=Object.values(strategyData).filter(Boolean).join('\n\n')||currentStrategyContent||'';
           var _htmlFb='';
           try{ _htmlFb=grcMarkdownToHTML(_rawFb); }catch(_e){ _htmlFb=_rawFb.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\n/g,'<br>'); }
-          _elFb.innerHTML='<div class="document-page">'+_htmlFb+'</div>';
+          if(_htmlFb && _htmlFb.trim()){
+            _elFb.innerHTML='<div class="document-page">'+_htmlFb+'</div>';
+            _rendered = true;
+          }
           try{ mergeFragmentedPreviewTables(_elFb); }catch(_e){}
           try{ wrapOutputTables(_elFb); }catch(_e){}
         }
       }catch(_eFb){ console.error('[_onStrategyResult] all render tiers failed',_eFb); }
     }
-    Toast.success(isRtl?'تم إنشاء الاستراتيجية':'Strategy generated');
+    if(!_rendered){
+      stopStrategyProgressAnimation();
+      hideLoading();
+      Toast.error(isRtl?'تم إنشاء الاستراتيجية لكن تعذّر عرض المعاينة':'Strategy generated but preview could not be displayed');
+      return;
+    }
     refreshUsageCounts();
     if(result.pipe){var pp=result.pipe;var parts=[];if(pp.initiatives)parts.push(pp.initiatives+(isRtl?' مبادرة':' initiative(s)'));if(pp.gaps)parts.push(pp.gaps+(isRtl?' فجوة':' gap(s)'));if(pp.roadmap)parts.push(pp.roadmap+(isRtl?' مشروع':' project(s)'));if(pp.kpis)parts.push(pp.kpis+(isRtl?' مؤشر':' KPI(s)'));if(parts.length)Toast.success('Mizan Pipe: '+(isRtl?'تم استخراج ':'Auto-extracted ')+parts.join(', ')+(isRtl?' → المهام':' → Tasks'));}
     if(result.strategy_id) window._lastStrategyId=result.strategy_id;
@@ -1651,6 +1678,8 @@ function _onStrategyResult(result){
       var _hb2=document.getElementById('btn-handoff-pack'); if(_hb2)_hb2.style.display='';
       var _tb2=document.getElementById('btn-traceability'); if(_tb2)_tb2.style.display='';
     }
+    stopStrategyProgressAnimation(true);
+    Toast.success(isRtl?'تم إنشاء الاستراتيجية':'Strategy generated');
   } else {
     var _diag = result.error || (
       'saved_preview_content_missing:strategy_id='+(result.strategy_id||result.id||'none')+
@@ -1674,21 +1703,10 @@ function _onStrategyResult(result){
    Idempotent: subsequent calls update the existing banner in-place. */
 function renderStrategyPendingBanner(taskId, telemetry){
   if(!taskId){return;}
+  if(!_isCurrentStrategy()){return;}
   telemetry = telemetry || {};
-  var stageTxt = telemetry.stage_label_en || telemetry.stage_label_ar
-    || telemetry.stage;
-  if(stageTxt===null||stageTxt===undefined||stageTxt===''){
-    stageTxt = isRtl ? 'غير معروفة' : 'unknown';
-  }
-  var elapsedRaw = (typeof telemetry.elapsed_seconds === 'number')
-    ? telemetry.elapsed_seconds
-    : ((typeof telemetry.elapsed_s === 'number') ? telemetry.elapsed_s : null);
-  var elapsedTxt = (elapsedRaw !== null && elapsedRaw >= 0)
-    ? String(elapsedRaw) : (isRtl?'غير معروفة':'unknown');
-  var pct = (typeof telemetry.progress_percent === 'number')
-    ? telemetry.progress_percent : null;
-  var etaTxt = formatStrategyEta(
-    (typeof telemetry.eta_seconds === 'number') ? telemetry.eta_seconds : null);
+  if(_strategyProgressState){_strategyProgressState.stopped = false;}
+  updateStrategyProgressFromPoll(telemetry);
   var banner = document.getElementById('strategy-pending-banner');
   if(!banner){
     banner = document.createElement('div');
@@ -1723,44 +1741,43 @@ function renderStrategyPendingBanner(taskId, telemetry){
     document.body.appendChild(banner);
   }
   banner.dataset.taskId = taskId;
-  var msg = isRtl
-    ? ('لا يزال التوليد جارياً. '+stageTxt+
-       (pct !== null ? ('. التقدم: '+pct+'%.') : '')+
-       ' الوقت المنقضي: '+elapsedTxt+' ثانية.'+
-       ' المتبقي تقريباً: '+etaTxt+'.')
-    : ('Generation in progress. '+stageTxt+
-       (pct !== null ? (' Progress: '+pct+'%.') : '')+
-       ' Elapsed: '+elapsedTxt+'s.'+
-       ' ETA: '+etaTxt+'.');
-  var msgEl = document.getElementById('strategy-pending-banner-msg');
-  if(msgEl){msgEl.textContent = msg;}
-  var progWrap = document.getElementById('strategy-pending-banner-progress-wrap');
-  var progBar = document.getElementById('strategy-pending-banner-progress');
-  var metaEl = document.getElementById('strategy-pending-banner-meta');
-  if(pct !== null && progWrap && progBar){
-    progWrap.style.display = 'block';
-    progBar.style.width = pct + '%';
-    if(metaEl){
-      metaEl.textContent = isRtl
-        ? (pct+'% · '+etaTxt+' · '+elapsedTxt+' ثانية منقضية')
-        : (pct+'% · '+etaTxt+' · '+elapsedTxt+'s elapsed');
+  function updatePendingText(){
+    if(!_isCurrentStrategy() || document.getElementById('strategy-pending-banner') !== banner){return;}
+    var state = _strategyProgressState;
+    var stageTxt = state ? state.label : (isRtl ? 'جارٍ الإنشاء' : 'Generating');
+    var elapsedTxt = formatStrategyElapsed(strategyElapsedSeconds());
+    var pct = state ? state.percent : 0;
+    var msgEl = document.getElementById('strategy-pending-banner-msg');
+    if(msgEl){msgEl.textContent = (isRtl ? 'لا يزال التوليد جارياً. ' : 'Generation in progress. ') +
+      stageTxt + '. ' + elapsedTxt + '.';}
+    var progWrap = document.getElementById('strategy-pending-banner-progress-wrap');
+    var progBar = document.getElementById('strategy-pending-banner-progress');
+    var metaEl = document.getElementById('strategy-pending-banner-meta');
+    if(progWrap && progBar){
+      progWrap.style.display='block';progBar.style.width=pct+'%';
+      if(metaEl){metaEl.textContent=(isRtl ? 'التقدم التقريبي: ' : 'Estimated progress: ') + pct + '%';}
     }
-  }else if(progWrap){
-    progWrap.style.display = 'none';
   }
-  updateStrategyProgressFromPoll(telemetry);
+  if(_strategyProgressState){_strategyProgressState.onTick=updatePendingText;}
+  updatePendingText();
+  if(!_strategyProgressTimer){tickStrategyProgress();}
   var btn = document.getElementById('strategy-pending-banner-refresh');
   if(btn && !btn._wired){
     btn._wired = true;
     btn.addEventListener('click', function(){
       var tid = banner.dataset.taskId;
-      if(!tid){return;}
+      if(!tid || !_isCurrentStrategy()){return;}
+      function isCurrentRefresh(){
+        return _isCurrentStrategy() && document.getElementById('strategy-pending-banner') === banner &&
+          banner.dataset.taskId === tid;
+      }
       var statusEl = document.getElementById('strategy-pending-banner-status');
       if(statusEl){statusEl.textContent = isRtl?'جارٍ التحديث...':'Refreshing...';}
       btn.disabled = true;
       fetch('/api/strategy-status/'+tid)
         .then(function(r){return r.json().catch(function(){return null;});})
         .then(function(s){
+          if(!isCurrentRefresh()){return;}
           btn.disabled = false;
           if(statusEl){statusEl.textContent = '';}
           if(!s){
@@ -1786,10 +1803,15 @@ function renderStrategyPendingBanner(taskId, telemetry){
             Toast.error((isRtl?'خطأ: ':'Error: ')+(s.error||'Unknown'));
             return;
           }
+          if(s.status === 'not_found'){
+            if(statusEl){statusEl.textContent=isRtl?'لم تعد حالة المهمة متاحة':'Task status is no longer available';}
+            return;
+          }
           /* Still pending/running — refresh banner with new telemetry. */
           renderStrategyPendingBanner(tid, s);
         })
         .catch(function(){
+          if(!isCurrentRefresh()){return;}
           btn.disabled = false;
           if(statusEl){statusEl.textContent = isRtl?'تعذّر التحديث':'Refresh failed';}
         });
@@ -1798,6 +1820,7 @@ function renderStrategyPendingBanner(taskId, telemetry){
 }
 
 function hideStrategyPendingBanner(){
+  stopStrategyProgressAnimation();
   var banner = document.getElementById('strategy-pending-banner');
   if(banner && banner.parentNode){banner.parentNode.removeChild(banner);}
 }
@@ -1805,20 +1828,29 @@ function hideStrategyPendingBanner(){
 try{
   /* Start async generation */
   var startRes=await fetch('/api/generate-strategy-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  if(!_isCurrentStrategy()){return;}
   if(!checkSession(startRes)){hideLoading();return;}
-  var startData=await startRes.json();
+  var asyncUnavailable = [404,405,501].indexOf(startRes.status) !== -1;
+  var startData=await startRes.json().catch(function(error){
+    if(asyncUnavailable){return {};}
+    throw error;
+  });
+  if(!_isCurrentStrategy()){return;}
   if(startData.limit_reached){Toast.error(startData.error||'Limit reached');hideLoading();return;}
+  if(!asyncUnavailable && (startRes.ok === false || startData.success === false || startData.error)){
+    Toast.error(startData.error || (isRtl?'تعذّر بدء إنشاء الاستراتيجية':'Could not start strategy generation'));
+    hideLoading();return;
+  }
   if(!startData.task_id){
     /* Async route unavailable — fall back to sync (dev/local) */
     var res=await fetch('/api/generate-strategy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(!_isCurrentStrategy()){return;}
     if(!checkSession(res)){hideLoading();return;}
     var result=await res.json();
+    if(!_isCurrentStrategy()){return;}
     _onStrategyResult(result);
     return;
   }
-  /* Start progress animation */
-  _strategyProgressBackendDriven = false;
-  startStrategyProgressAnimation();
   /* ── Poll strategy-status until done ──────────────────────────────────────
      PR-5B.8B Section D: stall-aware polling. Backend now publishes per-stage
      heartbeats (stage / updated_at) and computes wall-clock telemetry
@@ -1840,7 +1872,7 @@ try{
   /* Legacy maxTries kept ONLY as a defensive absolute ceiling far above
      WALL_CEILING_S/3s so a runaway poll loop can never spin forever even
      if the backend stops returning telemetry; not a generation timeout. */
-  var maxTries=400;
+  var maxTries=650;
 
   /* Recovery: load the most recently saved strategy for this domain.
      RACE-WINDOW FIX: before showing the generic timeout toast, re-check
@@ -1850,6 +1882,8 @@ try{
      polling boundary), surface the REAL backend blocker instead of the
      misleading "Generation timed out" toast. */
   function _recoverLatestStrategy(reason){
+    if(!_isCurrentStrategy()){return;}
+    _strategyPollFinished = true;
     stopStrategyProgressAnimation();
     console.warn('[STRATEGY-UI] recovery_started reason='+reason+
                  ' domain='+data.domain+' task='+(tid||'').slice(0,8));
@@ -1858,6 +1892,7 @@ try{
     fetch('/api/strategy-status/'+tid).then(function(rr){
       return rr.json().catch(function(){return null;});
     }).then(function(ts){
+      if(!_isCurrentStrategy()){return;}
       if(ts && ts.status==='error' && ts.error){
         console.error('[STRATEGY-UI] recovery_aborted_real_error_found '+
                       'task='+(tid||'').slice(0,8)+' err='+ts.error);
@@ -1865,12 +1900,25 @@ try{
         Toast.error((isRtl?'خطأ: ':'Error: ')+ts.error);
         return;
       }
-      if(ts && ts.status==='done' && ts.result &&
-         ts.result.success===false && ts.result.error){
-        console.error('[STRATEGY-UI] recovery_aborted_done_unsuccessful '+
-                      'task='+(tid||'').slice(0,8)+' err='+ts.result.error);
+      if(ts && ts.status==='done'){
+        // Prefer this task's own terminal result to an unrelated older document.
+        var recoveredResult = ts.result || {};
+        if(recoveredResult.success === false){
+          hideLoading();
+          Toast.error((isRtl?'خطأ: ':'Error: ')+(recoveredResult.error||'Unknown'));
+          return;
+        }
+        try{_onStrategyResult(recoveredResult);}catch(renderErr){
+          stopStrategyProgressAnimation();hideLoading();
+          Toast.error(isRtl?'فشل عرض المعاينة':'Preview rendering failed');
+        }
+        return;
+      }
+      if(ts && (ts.status==='pending' || ts.status==='running')){
+        // This task is still active. /latest may return an older saved document,
+        // which must not be presented as this generation's completed result.
         hideLoading();
-        Toast.error((isRtl?'خطأ: ':'Error: ')+ts.result.error);
+        renderStrategyPendingBanner(tid, ts);
         return;
       }
       /* Step 2: no real error available — proceed with original recovery. */
@@ -1882,9 +1930,11 @@ try{
   }
 
   function _doRecoveryFetch(reason){
+    if(!_isCurrentStrategy()){return;}
     fetch('/api/strategy/latest?domain='+encodeURIComponent(data.domain)+'&lang='+encodeURIComponent(data.language||lang||''))
     .then(function(r){return r.json().catch(function(){return null;});})
     .then(function(d){
+      if(!_isCurrentStrategy()){return;}
       /* PR-CY12 Part A — backend now distinguishes "no strategy at all"
          from "no strategy yet because the background task is still
          running" by returning a 200 ``{success:false, pending:true,
@@ -1932,6 +1982,7 @@ try{
       }
     })
     .catch(function(fetchErr){
+      if(!_isCurrentStrategy()){return;}
       /* Reaches here only for network failures or unparseable JSON responses —
          never for exceptions thrown inside _onStrategyResult. */
       console.error('[STRATEGY-UI] recovery_fetch_error_generic_timeout '+
@@ -1942,6 +1993,7 @@ try{
   }
 
   function pollStrategy(){
+    if(!_isCurrentStrategy() || _strategyPollFinished){return;}
     tries++;
     /* Defensive absolute ceiling — should never be hit; WALL_CEILING_S
        below is the real wall-clock guard. */
@@ -1959,6 +2011,7 @@ try{
         .catch(function(){return {body:null, http:_http};});
     })
     .then(function(wrap){
+      if(!_isCurrentStrategy() || _strategyPollFinished){return;}
       var s = wrap && wrap.body;
       var http = wrap && wrap.http;
       /* Frontend debug (prompt clause 8): log the raw status response so
@@ -1978,6 +2031,7 @@ try{
         return;
       }
       if(s.status==='done'){
+        _strategyPollFinished = true;
         /* Defense-in-depth (prompt clause 6): even though the backend now
            rejects success=False before storing as `done`, protect against
            a stale or buggy worker that might still leave one. If the
@@ -1995,8 +2049,12 @@ try{
         }
         console.log('[STRATEGY-UI] poll_done_success task='+tid.slice(0,8));
         stopStrategyProgressAnimation();
-        _onStrategyResult(_r);
+        try{_onStrategyResult(_r);}catch(renderErr){
+          stopStrategyProgressAnimation();hideLoading();
+          Toast.error(isRtl?'فشل عرض المعاينة':'Preview rendering failed');
+        }
       }else if(s.status==='error'){
+        _strategyPollFinished = true;
         /* REAL backend error (e.g. richness gate blocked the strategy,
            or PR-5B.8B Section C stall detector terminalized the task).
            Surface it verbatim. Do NOT degrade to timeout; do NOT attempt
@@ -2044,6 +2102,7 @@ try{
           fetch('/api/strategy-status/'+tid).then(function(rr){
             return rr.json().catch(function(){return null;});
           }).then(function(ts){
+            if(!_isCurrentStrategy() || _strategyPollFinished){return;}
             if(ts && ts.status==='error' && ts.error){
               console.error('[STRATEGY-UI] poll_idle_terminalized task='+
                             tid.slice(0,8)+' err='+ts.error);
@@ -2084,12 +2143,13 @@ try{
       }
     })
     .catch(function(netErr){
+      if(!_isCurrentStrategy() || _strategyPollFinished){return;}
       console.warn('[STRATEGY-UI] poll_network_error tries='+tries,netErr);
       setTimeout(pollStrategy,3000);
     });
   }
   setTimeout(pollStrategy,4000);/* first poll after 4 s */
-}catch(ex){Toast.error(isRtl?'خطأ':'Error: '+ex.message);hideLoading();}
+}catch(ex){if(_isCurrentStrategy()){Toast.error(isRtl?'خطأ':'Error: '+ex.message);hideLoading();}}
 });
 
 /* Policy Form */
