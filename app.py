@@ -26571,6 +26571,122 @@ def _extract_existing_gap_rows(gaps_text):
     return rows, guides
 
 
+def _pr146_gap_guide_selection(domain, selected_frameworks=None,
+                               request_context=None, fw_short=''):
+    """Keep bounded guide repair within the Cyber/CCC strategy contract."""
+    ctx = request_context if isinstance(request_context, dict) else {}
+    document_type = str(ctx.get('document_type') or ctx.get('doc_type')
+                        or 'strategy').strip().lower()
+    if document_type not in ('strategy', 'strategy document'):
+        return None
+    if normalize_domain(domain) != 'cyber':
+        return None
+    requested = _pr146_requested_framework_snapshot(ctx)
+    selected = (requested if requested is not None else selected_frameworks)
+    if selected is None:
+        selected = ctx.get('frameworks', [fw_short] if fw_short else [])
+    if isinstance(selected, str):
+        selected = [selected]
+    selected = tuple(selected or ())
+    return selected if 'CCC' in _resolve_selected_frameworks(selected, 'cyber') else None
+
+
+def _pr146_validate_gap_guide_domain(text, lang, domain_context):
+    """Apply the same section/domain isolation as full-section AI repair."""
+    for key, headings in _AI_REPAIR_SECTION_HEADINGS.items():
+        if key != 'gaps' and re.search(
+                r'^\s*##\s*' + re.escape(headings['ar' if lang == 'ar' else 'en']),
+                text, flags=re.MULTILINE):
+            raise RepairError('gap_guides: response leaked into another section')
+    if any(str(term).strip().lower() in text.lower()
+           for term in domain_context.get('forbidden_terms', ())
+           if str(term).strip()):
+        raise RepairError('gap_guides: forbidden cross-domain content')
+
+
+def _pr146_gap_guide_content_valid(text, lang, domain, selected_frameworks,
+                                  source=None, min_rows=None,
+                                  completed_guide_ids=(), accepted_guide_blocks=None):
+    """Prove current guide identity, schema, domain and source preservation."""
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    coverage = inspect_gap_guides(text, lang=lang, min_steps=1)
+    if (not coverage.complete
+            or coverage.row_count < (min_rows or _RICHNESS_MIN_GAP_ROWS)):
+        return False
+    _, rows, errors = _canonicalize_provider_tables(text, 'gap_main', lang=lang)
+    _, actions, action_errors = _canonicalize_provider_tables(text, 'gap_action', lang=lang)
+    if errors or action_errors or len(rows) != coverage.row_count:
+        return False
+    if any(not any(row['gap'] in heading for heading, _ in actions)
+           for _, row in rows):
+        return False
+    try:
+        _pr146_validate_gap_guide_domain(text, lang, get_strategy_domain_context(
+            domain, lang, selected_frameworks=selected_frameworks))
+    except (RepairError, DomainResolutionError):
+        return False
+    required_new_ids = set(completed_guide_ids or ())
+    if source is not None:
+        original = inspect_gap_guides(source, lang=lang, min_steps=1)
+        if (not original.main_rows_valid or original.gap_ids != coverage.gap_ids
+                or tuple(row.cells for row in original.rows) != tuple(
+                    row.cells for row in coverage.rows)
+                or any(coverage.valid_guide_blocks.get(gap_id) != block
+                       for gap_id, block in original.valid_guide_blocks.items())
+                or not _pr146_provider_rows_preserved(source, text, 'gaps', lang)):
+            return False
+        # A guide absent or invalid in the accepted source is new work, even
+        # when a later stage supplied it outside this completion callback.
+        required_new_ids.update(original.missing_guide_ids)
+    current_guides = {guide.gap_id: guide for guide in coverage.guides}
+    if any(gap_id not in current_guides or current_guides[gap_id].step_count < 4
+           for gap_id in required_new_ids):
+        return False
+    # Retain newly accepted action/owner/timeframe/output cells as strictly
+    # as the original valid guides; a same-size rewrite is still a mutation.
+    if any(coverage.valid_guide_blocks.get(gap_id) != block
+           for gap_id, block in (accepted_guide_blocks or {}).items()):
+        return False
+    return True
+
+
+def _pr146_reconcile_gap_synth_failure(synth_status, sections, lang, domain,
+                                      selected_frameworks=None, request_context=None):
+    """Resolve only a proven-repaired gaps failure, never other failures."""
+    if not isinstance(synth_status, dict):
+        return False
+    nested = synth_status.get('synth_status')
+    if (synth_status.get('gaps') != 'failed'
+            and not (isinstance(nested, dict) and nested.get('gaps') == 'failed')):
+        return False
+    selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context)
+    if selected is None:
+        return False
+    ctx = request_context if isinstance(request_context, dict) else {}
+    state = ctx.get('_pr146_gap_guide_state')
+    if not isinstance(state, dict):
+        return False
+    source = state.get('source_markdown')
+    if not isinstance(source, str) or not source.strip():
+        return False
+    text = str(sections.get('gaps') or '')
+    if not _pr146_gap_guide_content_valid(
+            text, lang, domain, selected,
+            source=source,
+            completed_guide_ids=state.get('completed_guide_ids', ()),
+            accepted_guide_blocks=state.get('accepted_guide_blocks')):
+        return False
+    if synth_status.get('gaps') == 'failed':
+        synth_status.pop('gaps')
+    if isinstance(nested, dict) and nested.get('gaps') == 'failed':
+        nested.pop('gaps')
+        if not nested:
+            synth_status.pop('synth_status', None)
+    return True
+
+
 def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                           fw_short='NCA ECC', sector='General',
                           org_name='The Organization',
@@ -26579,8 +26695,15 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                           technologies=None,
                           diagnostic_gaps=None,
                           maturity='initial',
-                          generation_mode='drafting'):
+                          generation_mode='drafting',
+                          selected_frameworks=None,
+                          request_context=None):
     """AI-first Gap Analysis synthesis (PR-5B.6E).
+
+    Cyber/CCC strategies with a valid main table use bounded missing-guide
+    completion. Accepted rows and guides remain intact; only newly generated
+    guides require the repair prompt's four-step minimum. The original request
+    context carries the shared call budget across all synthesis stages.
 
     Behaviour:
       * If ``sections['gaps']`` already contains
@@ -26648,6 +26771,98 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
     if _mode_lc_g in ('consulting', 'assurance') or org_structure_is_none:
         _effective_min_gaps = max(_effective_min_gaps, 5)
 
+    selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context, fw_short)
+    if selected is not None:
+        from release_engine_v3.pr146_gap_guides import (
+            GapGuideError, complete_missing_gap_guides, inspect_gap_guides,
+        )
+        coverage = inspect_gap_guides(gaps, lang=lang, min_steps=1)
+        # A valid accepted main table is immutable. Ask only for missing
+        # guides instead of repeatedly rewriting all rows and all guides.
+        if coverage.main_rows_valid and coverage.row_count >= _effective_min_gaps:
+            ctx = request_context if isinstance(request_context, dict) else {}
+            state = ctx.setdefault('_pr146_gap_guide_state', {'calls_used': 0})
+            state.setdefault('source_markdown', gaps)
+            if _pr146_gap_guide_content_valid(
+                    gaps, lang, domain, selected,
+                    source=state['source_markdown'], min_rows=_effective_min_gaps,
+                    completed_guide_ids=state.get('completed_guide_ids', ()),
+                    accepted_guide_blocks=state.get('accepted_guide_blocks')):
+                summary['rows_after'] = coverage.row_count
+                return summary
+            try:
+                domain_context = get_strategy_domain_context(
+                    domain, lang, selected_frameworks=selected)
+                repair_context = {
+                    key: value for key, value in ctx.items()
+                    if not str(key).startswith('_')}
+                repair_context.update({
+                    'domain_context': domain_context,
+                    'requested_frameworks': list(selected),
+                    'selected_frameworks': list(selected),
+                    'frameworks': list(selected),
+                })
+                for key, value in {
+                    'org_name': org_name, 'sector': sector, 'maturity': maturity,
+                    'generation_mode': generation_mode,
+                    'org_structure_is_none': org_structure_is_none,
+                }.items():
+                    repair_context.setdefault(key, value)
+
+                def _generate_guides(prompt):
+                    # Shared across all repair tiers and convergence cycles.
+                    # Increment before dispatch, including failed calls.
+                    if state.get('calls_used', 0) >= 4:
+                        raise RepairError('gap_guides: request call budget exhausted')
+                    state['calls_used'] = state.get('calls_used', 0) + 1
+                    raw = generate_ai_content(
+                        prompt, language=lang, task_type='generate', content_type='strategy')
+                    return _ai_repair_strip_html_and_trace(raw or '')
+
+                result = complete_missing_gap_guides(
+                    gaps, generate=_generate_guides, lang=lang,
+                    context=repair_context, existing_min_steps=1, response_min_steps=4,
+                    batch_size=4, max_calls=max(0, 4 - state.get('calls_used', 0)),
+                    candidate_validator=lambda candidate: _pr146_validate_gap_guide_domain(
+                        candidate, lang, domain_context))
+                completed_ids = tuple(dict.fromkeys(
+                    (*state.get('completed_guide_ids', ()), *result.completed_ids)))
+                accepted_blocks = dict(state.get('accepted_guide_blocks') or {})
+                for gap_id in result.completed_ids:
+                    accepted_blocks.setdefault(
+                        gap_id, result.coverage.valid_guide_blocks[gap_id])
+                if not _pr146_gap_guide_content_valid(
+                        result.markdown, lang, domain, selected,
+                        source=state['source_markdown'], min_rows=_effective_min_gaps,
+                        completed_guide_ids=completed_ids,
+                        accepted_guide_blocks=accepted_blocks):
+                    raise RepairError('gap_guides: completed source failed final validation')
+            except Exception as exc:
+                # No candidate is assigned on partial completion, schema,
+                # source-preservation, domain, provider or budget failure.
+                code = exc.code if isinstance(exc, GapGuideError) else type(exc).__name__
+                print('[PR146-GAP-GUIDES] '
+                      f'accepted=False code={code} rows={coverage.row_count} '
+                      f'pending_ids={list(getattr(exc, "pending_ids", coverage.missing_guide_ids))} '
+                      f'request_calls_used={state.get("calls_used", 0)} '
+                      f'errors={list(getattr(exc, "errors", (type(exc).__name__,)))}',
+                      flush=True)
+                err = RepairError('synthesize_gaps_depth: bounded guide repair failed: ' + str(code))
+                setattr(err, 'section', 'gaps')
+                raise err from None
+            sections['gaps'] = result.markdown
+            state['completed_guide_ids'] = completed_ids
+            state['accepted_guide_blocks'] = accepted_blocks
+            summary.update({'rebuilt': True, 'rows_after': result.coverage.row_count,
+                            'guide_completion_calls': result.calls_used,
+                            'completed_guide_ids': list(result.completed_ids)})
+            print('[PR146-GAP-GUIDES] '
+                  f'accepted=True rows={result.coverage.row_count} '
+                  f'completed_ids={list(result.completed_ids)} '
+                  f'request_calls_used={state.get("calls_used", 0)}', flush=True)
+            return summary
+
     # Sufficient → no-op (AI is not called, section is not mutated).
     if (n_rows_before >= _effective_min_gaps
             and n_guides_before >= n_rows_before
@@ -26663,7 +26878,8 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
     try:
         domain_context = get_strategy_domain_context(
             domain, lang,
-            selected_frameworks=[fw_short] if fw_short else None,
+            selected_frameworks=(list(selected) if selected is not None
+                                 else ([fw_short] if fw_short else None)),
         )
     except DomainResolutionError as _de:
         _err = RepairError(
@@ -27091,7 +27307,8 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             challenge_flags=ctx.get('challenge_flags', {}),
             technologies=ctx.get('technologies', []),
             diagnostic_gaps=ctx.get('diagnostic_gaps', []),
-            maturity=maturity, generation_mode=gen_mode)
+            maturity=maturity, generation_mode=gen_mode,
+            selected_frameworks=ctx.get('frameworks'), request_context=ctx)
         if _gaps_result and _gaps_result.get('rebuilt'):
             summary['gaps'] = _gaps_result
     except RepairError as _gre:
@@ -30286,7 +30503,7 @@ def _final_strategy_audit(sections, lang, doc_subtype=None,
                           synth_status=None,
                           selected_frameworks=None, domain=None,
                           org_structure_is_none=False,
-                          document_type=None):
+                          document_type=None, request_context=None):
     """Audit sections against the SAME thresholds the save gates use.
     Returns a list of (section_key, defect_tag, count_observed,
     threshold) tuples. Empty list = sections meet all thresholds.
@@ -30414,6 +30631,29 @@ def _final_strategy_audit(sections, lang, doc_subtype=None,
     if n_gap < _RICHNESS_MIN_GAP_ROWS:
         defects.append(('gaps', 'gap_rows_insufficient',
                         n_gap, _RICHNESS_MIN_GAP_ROWS))
+    # The CCC provider-source contract needs a real guide for every gap.
+    # Count-only synthesis success cannot prove identity/body/schema coverage.
+    _guide_selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context)
+    if _guide_selected is not None:
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        # The request snapshot remains authoritative when intermediate
+        # framework lists narrow. Other domains retain their existing audit.
+        selected_frameworks = _guide_selected
+        _guide_ctx = request_context if isinstance(request_context, dict) else {}
+        _guide_state = _guide_ctx.get('_pr146_gap_guide_state')
+        if not isinstance(_guide_state, dict):
+            _guide_state = {}
+        _guide_text = str(sections.get('gaps') or '')
+        _guide_coverage = inspect_gap_guides(_guide_text, lang=lang, min_steps=1)
+        if not _pr146_gap_guide_content_valid(
+                _guide_text, lang, domain, selected_frameworks,
+                source=_guide_state.get('source_markdown'),
+                completed_guide_ids=_guide_state.get('completed_guide_ids', ()),
+                accepted_guide_blocks=_guide_state.get('accepted_guide_blocks')):
+            defects.append(('gaps', 'gap_guide_coverage_incomplete',
+                            len(_guide_coverage.valid_guide_ids),
+                            max(_guide_coverage.row_count, 1)))
     # Roadmap
     n_road = _count_substantive_roadmap_rows(sections.get('roadmap', '') or '')
     if n_road < _RICHNESS_MIN_ROADMAP_ROWS:
@@ -34803,7 +35043,7 @@ def _convergence_cyber_specialized_objective_topup_repair(
 
 def converge_strategy_sections(sections, lang, domain, fw_short,
                                ctx=None, doc_subtype=None,
-                               max_iter=3):
+                               max_iter=3, synth_status=None):
     """Final convergence loop: audit-repair-reaudit until stable.
 
     Returns a dict:
@@ -34822,6 +35062,11 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
     The returned `final_defects` is the consolidated blocker set the
     caller can use to emit ONE 422 response (prompt clause F) instead
     of letting the user discover defects one at a time.
+
+    For Cyber/CCC, ``synth_status`` carries earlier request failures into this
+    audit. Only a gaps failure may be reconciled, and only after the scoped
+    current-source guide/schema/domain/preservation proof succeeds. Other
+    domains retain their existing convergence path and final failure gate.
     """
     ctx = ctx or {}
     log = {
@@ -34831,8 +35076,18 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
         'progress': False,
         'converged': False,
         'cycles': [],
-        'synth_status': {},
+        'synth_status': (dict(synth_status or {})
+                         if _pr146_gap_guide_selection(
+                             domain, request_context=ctx, fw_short=fw_short) is not None
+                         else {}),
     }
+    # Older early repair callers wrap the same request dictionary once more.
+    # Retain those failures as well as the later flat synthesis entries.
+    _prior_nested = log['synth_status'].get('synth_status')
+    if isinstance(_prior_nested, dict):
+        log['synth_status'].update({key: value for key, value in _prior_nested.items()
+                                   if value == 'failed'})
+        log['synth_status'].pop('synth_status', None)
     # PR-5B.9S fix — surface selected-framework / domain / org-structure
     # context so per-framework audit branches (e.g. Data Management
     # roadmap balance, structural-gap / governance-setup, selected-
@@ -34843,7 +35098,9 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
     # then trigger a hard 422 at the post-normalization audit with no
     # repair attempt. Reuses values already present in ``ctx`` (no new
     # call-site contract).
-    _audit_selected_fws = ctx.get('frameworks', []) or []
+    _audit_selected_fws = _pr146_requested_framework_snapshot(ctx)
+    if _audit_selected_fws is None:
+        _audit_selected_fws = ctx.get('frameworks', []) or []
     _audit_org_struct_none = bool(ctx.get('org_structure_is_none', False))
     _audit_document_type = str(
         ctx.get('document_type')
@@ -34870,6 +35127,11 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             )
 
     def _audit():
+        if _pr146_reconcile_gap_synth_failure(
+                log['synth_status'], sections, lang, domain,
+                _audit_selected_fws, ctx):
+            _pr146_reconcile_gap_synth_failure(
+                synth_status, sections, lang, domain, _audit_selected_fws, ctx)
         return _final_strategy_audit(
             sections, lang, doc_subtype,
             synth_status=log.get('synth_status'),
@@ -34877,6 +35139,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             domain=domain,
             org_structure_is_none=_audit_org_struct_none,
             document_type=_audit_document_type,
+            request_context=ctx,
         )
 
     # PR-CY18 — Capture an already-accepted Cyber specialized-objective
@@ -35589,6 +35852,8 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                     diagnostic_gaps=ctx.get('diagnostic_gaps', []),
                     maturity=ctx.get('maturity', 'initial'),
                     generation_mode=ctx.get('generation_mode', 'drafting'),
+                    selected_frameworks=_audit_selected_fws,
+                    request_context=ctx,
                 )
                 cycle['repairs'].append('gaps')
             except RepairError as _gre:
@@ -62132,7 +62397,8 @@ def _force_inject_mandatory_section(sections, flag, lang,
                                      org_name='The Organization',
                                      budget='allocated budget', maturity='initial',
                                      sector='General',
-                                     generation_mode='drafting'):
+                                     generation_mode='drafting',
+                                     request_context=None):
     """AI-first mandatory-section repair (PR-5B.6D.1).
 
     Routes each ``flag`` to the corresponding AI-first synthesizer:
@@ -62254,6 +62520,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
                 sector=sector, org_name=org_name,
                 maturity=maturity,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _gre:
             setattr(_gre, 'section', 'gaps')
@@ -62280,7 +62547,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
 # ────────────────────────────────────────────────────────────────────────────
 def _targeted_section_repair(sections, issues, doc_subtype, lang,
                               domain, fw_short, org_name, budget, maturity,
-                              generation_mode='drafting'):
+                              generation_mode='drafting', request_context=None):
     """Repair missing consultancy-grade sections identified by _audit_doc_quality.
 
     Returns updated sections dict with repaired content where possible.
@@ -62761,6 +63028,7 @@ Write all {len(kpi_names)} guides now. NO prose intro. Start directly with ---""
                 domain=domain, fw_short=fw_short,
                 org_name=org_name, maturity=maturity,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _gre:
             setattr(_gre, 'section', 'gaps')
@@ -63016,6 +63284,10 @@ def api_generate_strategy():
         # The post-normalization save gate consults this dict to refuse
         # saving a strategy whose mandatory sections failed AI repair.
         _synth_status = {}
+
+        # One bounded guide-completion budget shared by every repair tier.
+        # Initialize internally rather than accepting state from request JSON.
+        data['_pr146_gap_guide_state'] = {'calls_used': 0}
 
         # ── PASS-7 FIX: initialize fw_short exactly once, early, before any
         # language branching or prompt selection. Previously assigned only
@@ -67469,6 +67741,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     budget          = data.get('budget', 'allocated budget'),
                     maturity        = maturity,
                     generation_mode = _generation_mode,
+                    request_context = data,
                 )
             except RepairError as _tsr_re:
                 # PR-5B.6E: AI-first gap repair (or another AI-first
@@ -67527,6 +67800,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                             budget          = data.get('budget', 'allocated budget'),
                             maturity        = maturity,
                             generation_mode = _generation_mode,
+                            request_context = data,
                         )
                     except RepairError as _tsr2_re:
                         # PR-5B.6E: AI-first gap repair (or another
@@ -67562,6 +67836,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     maturity=maturity,
                                     sector=data.get('sector', 'General'),
                                     generation_mode=_generation_mode,
+                                    request_context=data,
                                 )
                                 print(f"[STRATEGY] FORCE-INJECTED mandatory section "
                                       f"for surviving flag: {_flag}", flush=True)
@@ -68815,6 +69090,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 maturity=maturity,
                                 sector=data.get('sector', 'General'),
                                 generation_mode=_generation_mode,
+                                request_context=data,
                             )
                             print(f'[STRATEGY-DIAG] postnorm_force_injected '
                                   f'flag={_f}', flush=True)
@@ -69387,6 +69663,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _diag_model['generation_mode'] = _generation_mode
                         log_diagnostic_model(_diag_model, tag='pre_synth')
                         _final_ctx = diagnostic_model_to_ctx(_diag_model)
+                        # Keep original constraints/framework selection and
+                        # the same request budget across the later stages.
+                        for _ctx_key, _ctx_value in data.items():
+                            _final_ctx.setdefault(_ctx_key, _ctx_value)
                         _final_ctx['document_type'] = _document_type
                         # PR-5B.5F1 status dict already initialized above.
                         # PR-5B.8B Section E: coarse stage beacon — final_synthesis.
@@ -69755,7 +70035,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _converge = converge_strategy_sections(
                                 sections, lang, domain, fw_short,
                                 ctx=_final_ctx, doc_subtype=doc_subtype,
-                                max_iter=3,
+                                max_iter=3, synth_status=_synth_status,
                             )
                             # PR-5B.5F1: merge convergence-time synth
                             # failures into the request-scoped
@@ -73589,6 +73869,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         f'{_gap_pre_e}',
                                         flush=True,
                                     )
+                            _pr146_reconcile_gap_synth_failure(
+                                _synth_status, sections, lang, domain,
+                                _frameworks_raw,
+                                locals().get('_final_ctx') or data)
                             _post_norm_defects = _final_strategy_audit(
                                 sections, lang, doc_subtype,
                                 synth_status=_synth_status,
@@ -73601,6 +73885,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     else False
                                 ),
                                 document_type=_document_type,
+                                request_context=locals().get('_final_ctx') or data,
                             )
                             print(
                                 '[STRATEGY-DIAG] post_normalization_audit '
@@ -73896,6 +74181,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                     org_structure_is_none=(
                                                         _dfc_final_osn),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                             _dfc_final_remaining2 = (
                                                 _compute_missing_selected_framework_coverage(
@@ -74255,6 +74542,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                     org_structure_is_none=(
                                                         _pr5b9y_osn),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                         except Exception as _pr5b9yae:
                                             print(
@@ -74441,6 +74730,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 domain=domain,
                                                 org_structure_is_none=_cy11_org_none,
                                                 document_type=_document_type,
+                                                request_context=(
+                                                    locals().get('_final_ctx') or data),
                                             ))
                                     except Exception as _cy11re:  # noqa: BLE001
                                         print(
@@ -74519,6 +74810,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         domain=domain,
                                                         org_structure_is_none=_cy11_org_none,
                                                         document_type=_document_type,
+                                                        request_context=(
+                                                            locals().get('_final_ctx') or data),
                                                     ))
                                             except Exception as _cy18re:  # noqa: BLE001
                                                 print(
@@ -74612,6 +74905,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         else False
                                                     ),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                             print(
                                                 '[STRATEGY-DIAG] '

@@ -1,0 +1,380 @@
+"""Offline proofs for bounded, source-preserving missing-guide completion."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from release_engine_v3.pr146_gap_guides import (
+    GapGuideError,
+    complete_missing_gap_guides,
+    inspect_gap_guides,
+)
+
+
+def _main(count=14, *, lang='ar'):
+    names = {str(i): (f'فجوة سحابية مستقلة {i}' if lang == 'ar'
+                      else f'Independent cloud gap {i}') for i in range(1, count + 1)}
+    header = ('# | الفجوة | الوصف | الأولوية | الحالة' if lang == 'ar'
+              else '# | Gap | Description | Priority | Status')
+    source = '## 4. تحليل الفجوات\n\n| ' + header + ' |\n|---|---|---|---|---|\n'
+    source += '\n'.join(f'| {i} | {name} | وصف مصدر مستقل NCA CCC {i} | عالية | مفتوحة |'
+                        for i, name in names.items())
+    return source, names
+
+
+def _guide(gap_id, name, *, steps=4, lang='ar', verb='تنفيذ'):
+    heading = (f'#### دليل {verb} الفجوة رقم {gap_id}: {name}' if lang == 'ar'
+               else f'#### Gap #{gap_id} Implementation Guide: {name}')
+    header = ('الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج' if lang == 'ar'
+              else 'Step | Action | Owner | Timeframe | Output')
+    rows = '\n'.join(
+        f'| {i} | اختبار ضابط NCA CCC {gap_id}.{i} | مالك سحابي {gap_id} | '
+        f'الأسبوع {i} | سجل تحقق مصدر {gap_id}.{i} |'
+        for i in range(1, steps + 1))
+    return heading + '\n\n| ' + header + ' |\n|---|---|---|---|---|\n' + rows
+
+
+def _requested(prompt):
+    return json.loads(prompt.split('REQUESTED_GAPS_JSON:\n', 1)[1])
+
+
+def _provider(calls, *, lang='ar'):
+    def generate(prompt):
+        rows = _requested(prompt)
+        calls.append(rows)
+        return '\n\n'.join(_guide(row['gap_id'], row['gap_name'], lang=lang) for row in rows)
+    return generate
+
+
+@pytest.mark.parametrize('existing_steps,verb', [(1, 'تنفيذ'), (3, 'تطبيق'), (3, 'معالجة')])
+def test_existing_complete_guides_keep_established_acceptance_and_exact_bytes(existing_steps, verb):
+    main, names = _main(1)
+    source = main + '\n\n' + _guide('1', names['1'], steps=existing_steps, verb=verb)
+    source = source.replace('\n', '\r\n') + '  \r\n'
+    result = complete_missing_gap_guides(
+        source, generate=lambda prompt: pytest.fail('complete source must not call provider'),
+        max_calls=0)
+    assert result.markdown == source
+    assert result.calls_used == 0
+    assert result.completed_ids == ()
+    assert result.coverage.complete
+
+
+@pytest.mark.parametrize('closing_hashes', ['', ' ###'])
+def test_literal_trailing_hash_in_gap_name_is_preserved(closing_hashes):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    main, names = _main(1, lang='en')
+    name = 'Controls for C#'
+    main = main.replace(names['1'], name)
+    guide = _guide('1', name, steps=1, lang='en')
+    guide = guide.replace('\n\n', closing_hashes + '\n\n', 1)
+    source = main + '\n\n' + guide
+    _, actions, errors = _canonicalize_provider_tables(source, 'gap_action', lang='en')
+    assert len(actions) == 1 and not errors
+    result = complete_missing_gap_guides(
+        source, lang='en', max_calls=0,
+        generate=lambda prompt: pytest.fail('accepted source must not call provider'))
+    assert result.markdown == source
+    assert result.calls_used == 0
+    assert result.coverage.complete
+
+
+@pytest.mark.parametrize('lang,main_header,action_header', [
+    ('en', '# | Gap name | Description details | Priority level | Status',
+     'Step number | Action details | Owner | Timeframe | Output'),
+    ('ar', '# | الفجوة | وصف الفجوة | أولوية المعالجة | حالة المعالجة',
+     'رقم الخطوة | تفاصيل الإجراء | الجهة المسؤولة | الإطار الزمني للتنفيذ | المخرج المتوقع'),
+])
+def test_canonical_existing_header_aliases_keep_exact_bytes_without_calls(lang, main_header, action_header):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    main, names = _main(1, lang=lang)
+    canonical_main = ('# | الفجوة | الوصف | الأولوية | الحالة' if lang == 'ar'
+                      else '# | Gap | Description | Priority | Status')
+    canonical_action = ('الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج' if lang == 'ar'
+                        else 'Step | Action | Owner | Timeframe | Output')
+    guide = _guide('1', names['1'], steps=1, lang=lang).replace(canonical_action, action_header)
+    source = (main.replace(canonical_main, main_header) + '\n\n' + guide).replace('\n', '\r\n') + '  \r\n'
+    for schema in ('gap_main', 'gap_action'):
+        _, rows, errors = _canonicalize_provider_tables(source, schema, lang=lang)
+        assert len(rows) == 1 and not errors
+    result = complete_missing_gap_guides(
+        source, lang=lang, max_calls=0,
+        generate=lambda prompt: pytest.fail('accepted aliases must not call provider'))
+    assert result.markdown == source
+    assert result.calls_used == 0
+    assert result.coverage.complete
+
+
+def test_existing_header_alias_compatibility_cannot_bind_framework_as_timeframe():
+    main, names = _main(1)
+    source = main + '\n\n' + _guide('1', names['1']).replace('الإطار الزمني', 'الإطار المرتبط')
+    coverage = inspect_gap_guides(source)
+    assert not coverage.complete
+    assert coverage.missing_guide_ids == ('1',)
+    assert 'guide_schema_invalid:1' in coverage.errors
+
+
+@pytest.mark.parametrize('first_level,second_level', [(3, 4), (4, 6)])
+def test_existing_guides_with_different_heading_levels_are_preserved_without_calls(first_level, second_level):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    main, names = _main(2, lang='en')
+    first = _guide('1', names['1'], lang='en').replace('####', '#' * first_level, 1)
+    second = _guide('2', names['2'], lang='en').replace('####', '#' * second_level, 1)
+    source = main + '\n\n' + first + '\n\n' + second
+    _, rows, errors = _canonicalize_provider_tables(source, 'gap_action', lang='en')
+    assert len(rows) == 8 and not errors
+    result = complete_missing_gap_guides(
+        source, lang='en', max_calls=0,
+        generate=lambda prompt: pytest.fail('accepted guides must not call provider'))
+    assert result.markdown == source
+    assert result.calls_used == 0
+    assert result.coverage.valid_guide_ids == ('1', '2')
+    assert result.coverage.complete
+
+
+@pytest.mark.parametrize('existing_count', [8, 9])
+def test_observed_fourteen_row_case_requests_only_missing_ids_and_preserves_every_source_cell(existing_count):
+    main, names = _main()
+    accepted = '\n\n'.join(_guide(str(i), names[str(i)], steps=3, verb='تطبيق')
+                             for i in range(1, existing_count + 1))
+    source = main + '\n\n' + accepted + '\n'
+    calls = []
+    result = complete_missing_gap_guides(
+        source, generate=_provider(calls),
+        context={'selected_frameworks': ['NCA ECC', 'NCA DCC', 'NCA CCC']})
+    expected = tuple(str(i) for i in range(existing_count + 1, 15))
+    assert result.calls_used == 2
+    assert result.completed_ids == expected
+    assert [row['gap_id'] for batch in calls for row in batch] == list(expected)
+    assert all(1 <= len(batch) <= 4 for batch in calls)
+    assert result.markdown.startswith(source)
+    assert inspect_gap_guides(result.markdown).complete
+    assert result.coverage.gap_ids == tuple(str(i) for i in range(1, 15))
+    assert [row.raw for row in result.coverage.rows] == [row.raw for row in inspect_gap_guides(source).rows]
+    assert all(block.raw in result.markdown for block in inspect_gap_guides(source).guides)
+
+
+def test_fourteen_missing_guides_fit_four_calls_and_canonical_schema():
+    source, _ = _main()
+    calls = []
+    result = complete_missing_gap_guides(source, generate=_provider(calls))
+    assert [len(batch) for batch in calls] == [4, 4, 4, 2]
+    assert result.calls_used == 4
+    assert result.markdown.startswith(source)
+    assert result.coverage.complete
+    assert all(guide.step_count == 4 for guide in result.coverage.guides)
+    from release_engine_v3.rel32_compiler import validate_provider_strategy_sections
+    assert 'gaps' not in validate_provider_strategy_sections({'gaps': result.markdown})
+
+
+@pytest.mark.parametrize('count,max_calls', [(17, 4), (5, 1), (1, 0)])
+def test_insufficient_budget_refuses_before_spending_any_call(count, max_calls):
+    source, _ = _main(count)
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(
+            source, max_calls=max_calls,
+            generate=lambda prompt: pytest.fail('budget must be checked before a call'))
+    assert caught.value.code == 'gap_guide_call_budget_exceeded'
+    assert caught.value.calls_used == 0
+    assert caught.value.pending_ids == tuple(str(i) for i in range(1, count + 1))
+
+
+def test_only_incomplete_known_block_is_replaced_and_adjacent_valid_block_is_untouched():
+    main, names = _main(2)
+    bad = f'#### دليل تنفيذ الفجوة رقم 1: {names["1"]}\n\n| الخطوة | الإجراء | المسؤول |\n|---|---|---|\n| 1 | اختبار | مالك |'
+    accepted = _guide('2', names['2'], steps=3, verb='معالجة')
+    source = main + '\n\n' + bad + '\n\n---\n\n' + accepted + '\n'
+    before = inspect_gap_guides(source)
+    assert before.main_rows_valid
+    assert before.missing_guide_ids == ('1',)
+    calls = []
+    result = complete_missing_gap_guides(source, generate=_provider(calls))
+    assert result.coverage.complete
+    assert result.markdown.startswith(main)
+    assert accepted in result.markdown
+    assert bad not in result.markdown
+    assert [row['gap_id'] for batch in calls for row in batch] == ['1']
+
+
+def test_invalid_existing_guide_with_complete_rows_refuses_before_any_call():
+    main, names = _main(1)
+    partial = _guide('1', names['1']).replace('سجل تحقق مصدر 1.4', '')
+    source = main + '\n\n' + partial
+    before = inspect_gap_guides(source)
+    assert before.guides[0].step_count == 3
+    assert not before.guides[0].valid
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(
+            source, generate=lambda prompt: pytest.fail('existing action rows must be preserved'))
+    assert caught.value.code == 'gap_guide_partial_source_requires_preservation'
+    assert 'preserve_existing_guide_rows:1:3' in caught.value.errors
+    assert caught.value.pending_ids == ('1',)
+    assert caught.value.calls_used == 0
+
+
+@pytest.mark.parametrize('mutation,expected', [
+    (lambda text, name: text.replace('رقم 1:', 'رقم 99:'), 'unknown_guide_id'),
+    (lambda text, name: text + '\n\n' + text, 'duplicate_guide_id'),
+    (lambda text, name: text.replace(name, name + ' معدلة'), 'guide_name_mismatch'),
+    (lambda text, name: text.replace('الإطار الزمني', 'الإطار المرتبط'), 'guide_schema_invalid'),
+    (lambda text, name: text.replace('الإجراء', 'تفاصيل الإجراء'), 'guide_schema_invalid'),
+    (lambda text, name: text.replace(' | المسؤول |', ' | حقل آخر |'), 'guide_schema_invalid'),
+    (lambda text, name: text.replace('مالك سحابي 1', '—'), 'guide_row_invalid'),
+    (lambda text, name: text.replace('الأسبوع 2', ''), 'guide_row_invalid'),
+    (lambda text, name: text.replace('سجل تحقق مصدر 1.2', 'TBD'), 'guide_row_invalid'),
+    (lambda text, name: '\n'.join(text.splitlines()[:-1]), 'guide_steps_insufficient'),
+    (lambda text, name: text.replace('| 4 |', '| 3 |'), 'guide_step_invalid'),
+    (lambda text, name: text.replace(' | سجل تحقق مصدر 1.4 |', ' |'), 'guide_row_invalid'),
+    (lambda text, name: text + '\nصف أخير مبتور | مسؤول غير مكتمل', 'unexpected_response_content'),
+    (lambda text, name: text.replace('#### دليل', '## دليل'), 'guide_heading_invalid'),
+])
+def test_bad_provider_responses_fail_closed_without_returning_a_partial_candidate(mutation, expected):
+    source, names = _main(1)
+    response = mutation(_guide('1', names['1']), names['1'])
+    before = source
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(source, generate=lambda prompt: response)
+    assert caught.value.code == 'invalid_gap_guide_response'
+    assert any(error.startswith(expected) for error in caught.value.errors), caught.value.errors
+    assert caught.value.calls_used == 1
+    assert caught.value.pending_ids == ('1',)
+    assert source == before
+
+
+def test_empty_heading_is_not_coverage_and_unknown_source_identity_prevents_a_call():
+    main, names = _main(1)
+    empty = main + f'\n\n#### دليل تنفيذ الفجوة رقم 1: {names["1"]}\n'
+    assert inspect_gap_guides(empty).missing_guide_ids == ('1',)
+    unknown = main + '\n\n' + _guide('2', names['1'])
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(unknown, generate=lambda prompt: pytest.fail('invalid identity'))
+    assert caught.value.code == 'invalid_gap_source'
+    assert 'unknown_guide_id:2' in caught.value.errors
+    assert caught.value.calls_used == 0
+
+
+@pytest.mark.parametrize('body', [
+    '| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |\n|---|---|---|---|---|\n|---|---|---|---|---|',
+    '| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |\n|---|---|---|---|---|\n| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |',
+])
+def test_table_separators_and_repeated_headers_do_not_count_as_existing_action_rows(body):
+    main, names = _main(1)
+    source = main + f'\n\n#### دليل تنفيذ الفجوة رقم 1: {names["1"]}\n\n' + body
+    coverage = inspect_gap_guides(source)
+    assert not coverage.complete
+    assert coverage.missing_guide_ids == ('1',)
+    assert coverage.guides[0].step_count == 0
+
+
+def test_action_table_under_an_unrelated_inner_heading_cannot_prove_the_outer_gap():
+    main, names = _main(1)
+    guide = _guide('1', names['1']).replace('\n\n| الخطوة', '\n\n##### موضوع مختلف\n\n| الخطوة')
+    coverage = inspect_gap_guides(main + '\n\n' + guide)
+    assert not coverage.complete
+    assert 'guide_table_heading_mismatch:1' in coverage.errors
+
+
+def test_missing_requested_id_and_rewrite_of_main_rows_are_refused():
+    main, names = _main(2)
+    for response, expected in [
+        (_guide('1', names['1']), 'missing_guide_id:2'),
+        (main + '\n\n' + _guide('1', names['1']) + '\n\n' + _guide('2', names['2']),
+         'unbound_response_table'),
+    ]:
+        with pytest.raises(GapGuideError) as caught:
+            complete_missing_gap_guides(main, generate=lambda prompt: response)
+        assert expected in caught.value.errors
+        assert caught.value.calls_used == 1
+
+
+def test_late_failed_batch_is_atomic_and_reports_all_uncommitted_ids_and_spent_calls():
+    source, _ = _main(5)
+    calls = []
+    good = _provider(calls)
+
+    def generate(prompt):
+        if len(calls) == 1:
+            calls.append(_requested(prompt))
+            return ''
+        return good(prompt)
+
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(source, generate=generate)
+    assert caught.value.code == 'gap_guide_empty_response'
+    assert caught.value.calls_used == 2
+    assert caught.value.pending_ids == ('1', '2', '3', '4', '5')
+    assert len(calls) == 2
+    assert inspect_gap_guides(source).valid_guide_ids == ()
+
+
+def test_generation_exception_counts_the_attempt_and_never_retries():
+    source, _ = _main(1)
+    calls = []
+
+    def unavailable(prompt):
+        calls.append(prompt)
+        raise RuntimeError('synthetic provider failure')
+
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(source, generate=unavailable)
+    assert caught.value.code == 'gap_guide_generation_failed'
+    assert caught.value.calls_used == 1
+    assert len(calls) == 1
+
+
+def test_candidate_validator_checks_each_batch_and_the_final_source_before_return():
+    source, _ = _main(5)
+    checked = []
+    calls = []
+    result = complete_missing_gap_guides(source, generate=_provider(calls),
+                                         candidate_validator=checked.append)
+    assert len(checked) == 3
+    assert checked[-1] == result.markdown
+    assert all(not text.startswith('## 4.') for text in checked[:-1])
+
+
+@pytest.mark.parametrize('validator', [lambda text: False,
+                                     lambda text: (_ for _ in ()).throw(ValueError('domain leak'))])
+def test_candidate_validator_refusal_cannot_be_interpreted_as_success(validator):
+    source, _ = _main(1)
+    calls = []
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(source, generate=_provider(calls),
+                                    candidate_validator=validator)
+    assert caught.value.code == 'gap_guide_candidate_rejected'
+    assert caught.value.calls_used == 1
+
+
+def test_domain_forbidden_terms_are_rejected_without_fallback_content():
+    source, names = _main(1)
+    response = _guide('1', names['1']).replace('اختبار ضابط', 'data governance')
+    with pytest.raises(GapGuideError) as caught:
+        complete_missing_gap_guides(
+            source, generate=lambda prompt: response,
+            context={'domain_context': {'forbidden_terms': ['data governance']}})
+    assert caught.value.code == 'gap_guide_domain_violation'
+    assert caught.value.calls_used == 1
+    assert caught.value.pending_ids == ('1',)
+
+
+def test_duplicate_main_ids_or_missing_main_cells_fail_without_spending_calls():
+    main, names = _main(2)
+    for source in (main.replace('| 2 |', '| 1 |'), main.replace('وصف مصدر مستقل NCA CCC 2', '')):
+        with pytest.raises(GapGuideError) as caught:
+            complete_missing_gap_guides(source, generate=lambda prompt: pytest.fail('invalid source'))
+        assert caught.value.code == 'invalid_gap_source'
+        assert caught.value.calls_used == 0
+
+
+def test_english_guides_use_the_actual_canonical_timeframe_label():
+    source, _ = _main(1, lang='en')
+    calls = []
+    result = complete_missing_gap_guides(source, lang='en', generate=_provider(calls, lang='en'))
+    assert '| Step | Action | Owner | Timeframe | Output |' in result.markdown
+    assert inspect_gap_guides(result.markdown, lang='en').complete
+
