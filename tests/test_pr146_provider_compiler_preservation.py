@@ -29,6 +29,139 @@ def _assert_provider_programs(sections):
             assert marker in sections[section], (section, marker)
 
 
+def _pre_gate_provider_source():
+    """Twelve accepted gaps distinguish source preservation from catalog floors."""
+    source = provider_sections()
+    extra = [
+        (11, 'غياب سجل استثناءات السحابة غيم-73',
+         'توثيق الاستثناءات السحابية ومدتها واعتماد مسؤول الضابط وفق NCA CCC'),
+        (12, 'قصور اختبار مناطق إقامة النسخ غيم-73',
+         'اختبار منع نقل النسخ السحابية خارج المنطقة المعتمدة وفق NCA DCC وNCA CCC'),
+    ]
+    main, guides = source['gaps'].split('#### دليل تطبيق الفجوة', 1)
+    main = main.rstrip() + '\n' + '\n'.join(
+        f'| {number} | {name} | {description} | عالية | مفتوحة |'
+        for number, name, description in extra)
+    source['gaps'] = main + '\n\n#### دليل تطبيق الفجوة' + guides
+    for number, name, description in extra:
+        source['gaps'] += (
+            f'\n\n#### دليل تطبيق الفجوة {number}: {name}\n\n'
+            '| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |\n'
+            '|---|---|---|---|---|\n'
+            + '\n'.join(
+                f'| {step} | اختبار {description} في العينة {step} '
+                f'| مدير الضبط السحابي {number} | الشهر {step} '
+                f'| محضر اختبار غيم-73 {number}.{step} |'
+                for step in range(1, 5)))
+    return source
+
+
+def _assert_all_provider_table_rows(source, compiled):
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_SCHEMAS, _canonicalize_provider_tables,
+    )
+    schemas = list(PROVIDER_SECTION_SCHEMAS.items()) + [
+        ('gaps', 'gap_action'), ('traceability', 'trace_fw_gap')]
+    for section, schema in schemas:
+        _, expected, source_errors = _canonicalize_provider_tables(
+            source[section], schema, lang='ar')
+        _, actual, actual_errors = _canonicalize_provider_tables(
+            compiled[section], schema, lang='ar')
+        assert not source_errors and not actual_errors, (schema, source_errors, actual_errors)
+        assert expected, schema
+        assert [row for _, row in actual] == [row for _, row in expected], schema
+        if schema == 'gap_action':
+            # A preserved action must remain attached to its original gap.
+            assert actual == expected
+
+
+@pytest.mark.parametrize('selection', [
+    'NCA ECC, NCA DCC, NCA CCC',
+    'NCA ECC، NCA DCC، NCA CCC',
+    list(SELECTED_FRAMEWORKS),
+    tuple(SELECTED_FRAMEWORKS),
+])
+def test_save_gate_boundary_preserves_full_provider_source(selection, capsys):
+    from release_engine_v3.rel32_compiler import apply_compiler_first_save_gate_sections
+    import json
+    source = _pre_gate_provider_source()
+    before = deepcopy(source)
+    original_selection = deepcopy(selection)
+    compiled, repairs = apply_compiler_first_save_gate_sections(
+        source, domain='cyber', lang='ar',
+        flags={'rel3': True, 'rel31': True}, selected_frameworks=selection)
+    assert source == before and selection == original_selection
+    assert 'rel32:provider_structured_content_preserved' in repairs
+    _assert_all_provider_table_rows(before, compiled)
+    events = [json.loads(line.split('] ', 1)[1])
+              for line in capsys.readouterr().out.splitlines()
+              if line.startswith('[REL32-COMPILER] ')]
+    assert events[-1]['schema']['gaps'] == 12
+    assert events[-1]['provider_schema_blockers'] == []
+    assert set(events[-1]['provider_preserved_sections']) == {
+        'vision', 'pillars', 'gaps', 'roadmap', 'kpis', 'governance', 'traceability'}
+
+
+@pytest.mark.parametrize('context', [
+    {'selected_frameworks': 'NCA ECC, NCA DCC, NCA CCC'},
+    {'backend': {'selected_frameworks': 'NCA ECC, NCA DCC, NCA CCC'}},
+    {'backend': {'requested_frameworks': 'NCA ECC, NCA DCC, NCA CCC',
+                 'selected_frameworks': ['NCA ECC']}},
+])
+def test_compiler_boundary_keeps_whole_framework_labels(context):
+    before = deepcopy(context)
+    result = compile_canonical_strategy_document(_pre_gate_provider_source(), {
+        'domain': 'cyber', 'lang': 'ar', **context})
+    assert context == before
+    assert result.passed, result.blocking_errors
+    assert result.document.metadata['selected_frameworks'] == [
+        'NCA ECC', 'NCA DCC', 'NCA CCC']
+    assert result.document.metadata['provider_table_authority'] is True
+
+
+@pytest.mark.parametrize('requested', [[], ()])
+def test_save_gate_boundary_respects_explicit_empty_requested_frameworks(requested):
+    from release_engine_v3.rel32_compiler import apply_compiler_first_save_gate_sections
+    _, repairs = apply_compiler_first_save_gate_sections(
+        provider_sections(), domain='cyber', lang='ar',
+        flags={'rel3': True, 'rel31': True},
+        selected_frameworks='NCA ECC, NCA DCC, NCA CCC',
+        backend={'requested_frameworks': requested})
+    assert 'rel32:provider_structured_content_preserved' not in repairs
+
+
+@pytest.mark.parametrize('domain,selection', [
+    ('cyber', 'NCA ECC, NCA DCC'), ('data', 'NDMO, PDPL')])
+def test_save_gate_boundary_retains_non_ccc_catalog_behavior(domain, selection):
+    from release_engine_v3.rel32_compiler import apply_compiler_first_save_gate_sections
+    kwargs = {'domain': domain, 'lang': 'ar', 'flags': {'rel3': True, 'rel31': True}}
+    scalar, scalar_repairs = apply_compiler_first_save_gate_sections(
+        provider_sections(), selected_frameworks=selection, **kwargs)
+    listed, listed_repairs = apply_compiler_first_save_gate_sections(
+        provider_sections(), selected_frameworks=selection.split(', '), **kwargs)
+    assert scalar == listed
+    assert scalar_repairs == listed_repairs
+    assert 'rel32:provider_structured_content_preserved' not in scalar_repairs
+
+
+def test_save_gate_boundary_keeps_missing_provider_guide_blocking(capsys):
+    import json
+    from release_engine_v3.rel32_compiler import apply_compiler_first_save_gate_sections
+    source = _pre_gate_provider_source()
+    source['gaps'] = source['gaps'].split('#### دليل تطبيق الفجوة 12:', 1)[0]
+    compiled, repairs = apply_compiler_first_save_gate_sections(
+        source, domain='cyber', lang='ar',
+        flags={'rel3': True, 'rel31': True},
+        selected_frameworks='NCA ECC, NCA DCC, NCA CCC')
+    assert 'rel32:provider_structured_content_preserved' in repairs
+    assert 'دليل تطبيق الفجوة 12:' not in compiled['gaps']
+    events = [json.loads(line.split('] ', 1)[1])
+              for line in capsys.readouterr().out.splitlines()
+              if line.startswith('[REL32-COMPILER] ')]
+    assert not events[-1]['passed']
+    assert 'rel32_provider_schema:gap_guide_missing:12' in events[-1]['provider_schema_blockers']
+
+
 def test_provider_tables_are_canonicalized_without_catalog_substitution():
     result = compile_canonical_strategy_document(provider_sections(), _context())
     assert result.passed, result.blocking_errors

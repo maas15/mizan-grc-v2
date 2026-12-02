@@ -163,6 +163,17 @@ def rel32_string_sections(sections: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
+def _framework_selection_list(value: Any) -> List[str]:
+    """Keep whole labels when a legacy caller supplies comma-joined selections.
+
+    Sequence entries are already individual framework labels; preserve them
+    exactly, including any punctuation inside a full framework name.
+    """
+    if isinstance(value, str):
+        return [item.strip() for item in re.split(r'[,،]', value) if item.strip()]
+    return list(value or [])
+
+
 def is_rel32_compiler_first(
         *,
         domain: str = 'cyber',
@@ -1267,9 +1278,13 @@ def compile_canonical_strategy_document(
     backend = dict(ctx.get('backend') or {})
     backend.setdefault('lang', lang)
     backend.setdefault('selected_frameworks', ctx.get('selected_frameworks') or [])
+    backend['selected_frameworks'] = _framework_selection_list(
+        backend.get('selected_frameworks'))
     if 'requested_frameworks' in ctx and 'requested_frameworks' not in backend:
         backend['requested_frameworks'] = ctx['requested_frameworks']
-    if isinstance(backend.get('requested_frameworks'), (list, tuple)):
+    if isinstance(backend.get('requested_frameworks'), (str, list, tuple)):
+        backend['requested_frameworks'] = _framework_selection_list(
+            backend['requested_frameworks'])
         backend['selected_frameworks'] = list(backend['requested_frameworks'])
 
     repairs: List[str] = ['rel32:compiler_first_authority']
@@ -1408,7 +1423,7 @@ def apply_compiler_first_save_gate_sections(
         lang: str,
         flags: Optional[Dict[str, Any]] = None,
         maturity_level: str = 'initial',
-        selected_frameworks: Optional[List[str]] = None,
+        selected_frameworks: Optional[Union[str, List[str], Tuple[str, ...]]] = None,
         roadmap_horizon_months: int = 18,
         backend: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, str], List[str]]:
@@ -1433,7 +1448,7 @@ def apply_compiler_first_save_gate_sections(
             'maturity_level': maturity_level,
             'maturity': maturity_level,
             'roadmap_horizon_months': roadmap_horizon_months,
-            'selected_frameworks': list(selected_frameworks or []),
+            'selected_frameworks': _framework_selection_list(selected_frameworks),
             'backend': _backend,
             'flags': dict(flags or {}),
             'generation_mode': _backend.get('generation_mode') or 'drafting',
