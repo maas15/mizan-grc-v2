@@ -817,10 +817,11 @@ def test_source_trace_reference_missing_or_stale_reference_blocks_before_export_
 
 
 @pytest.mark.parametrize('route', ['preview', 'docx', 'pdf'])
-def test_source_trace_reference_checks_actual_returned_route_boundary(route):
+def test_source_trace_reference_checks_actual_returned_route_boundary(route, monkeypatch):
     from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, bind_source_traceability_reference
     from release_engine_v3.contracts import ExportResult, FinalDocumentArtifact, ExportManifest
     from release_engine_v3.evidence.evidence_validator import validate_returned_export_bytes
+    import release_engine_v3.evidence.evidence_validator as evidence_validator
     sections, reference = _source_trace_case()
     bound = bind_source_traceability_reference(reference, sections)
     artifact = FinalDocumentArtifact(
@@ -829,8 +830,13 @@ def test_source_trace_reference_checks_actual_returned_route_boundary(route):
         canonical_sections={}, quality_repairs=[], quality_results={REFERENCE_KEY: bound}, frozen=True,
         canonical_hash='source-bound-test', render_tree_hash='', export_manifest=ExportManifest(),
         blocking_errors=[], release_ready_final_passed=True, legacy_sections=sections)
-    # The validator's documented text-byte fallback isolates extraction, while
-    # running its actual route gates and immutable-source plumbing unchanged.
+    # Exercise the documented UTF-8 fallback explicitly. Third-party readers
+    # may interpret these synthetic bytes differently across versions; the
+    # saved-artifact lifecycle above covers actual native file extraction.
+    if route in ('docx', 'pdf'):
+        monkeypatch.setattr(evidence_validator, f'extract_{route}_visible_text', lambda raw: '')
+
+    # Keep the actual route gates and immutable-source plumbing unchanged.
     def evidence(text):
         full = '\n\n'.join(text if key == 'traceability' else value for key, value in sections.items())
         export = ExportResult(route_name=route, artifact_id=artifact.artifact_id,
