@@ -339,7 +339,8 @@ def test_missing_governance_and_traceability_are_repaired_from_original_context(
         assert complete['roadmap'] in prompt
         assert complete['kpis'] in prompt
         if key == 'traceability':
-            assert '| الإطار المرجعي | مجال القدرة | الفجوة | المبادرة | المؤشر | المخاطر |' in prompt
+            assert '| الإطار | المبادرة | المؤشر | المخاطر |' in prompt
+            assert '| الإطار المرجعي | مجال القدرة | الفجوة |' in prompt
         return ('## ' + application._AI_REPAIR_SECTION_HEADINGS[key]['ar']
                 + '\n' + complete[key].split('\n', 1)[1]).replace(
                     'لجنة حوكمة البيانات', 'لجنة حماية البيانات')
