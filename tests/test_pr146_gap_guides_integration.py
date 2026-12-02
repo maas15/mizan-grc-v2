@@ -474,6 +474,170 @@ def test_accepted_new_guides_cannot_change_before_final_audit(monkeypatch, mutat
     assert len(calls) == 1
 
 
+def _accepted_twelve_gap_cleanup_case(*, line_ending="\n", blank_lines=1):
+    """A recorded 12-guide receipt followed by a misplaced duplicate main table."""
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+
+    all_specs = _gap_specs()
+    # Keep all CCC capabilities in 12 rows by assigning tenant IAM evidence
+    # to the shared-responsibility gap, alongside its governance evidence.
+    specs = [dict(row) for row in all_specs[:12]]
+    specs[10]["gap_name"] += "؛ " + all_specs[12]["gap_name"]
+    specs[10]["description"] += "؛ " + all_specs[12]["description"]
+    main_table = _table(
+        ["#", "الفجوة", "الوصف", "الأولوية", "الحالة"],
+        [[row[key] for key in ("gap_id", "gap_name", "description", "priority", "status")]
+         for row in specs])
+    source = "## 4. تحليل الفجوات\n\n" + main_table
+    guides = [_guide(row).replace("\n\n", "\n" * (blank_lines + 1), 1)
+              .replace("\n", line_ending) for row in specs]
+    accepted = source + "\n\n" + "\n\n".join(guides)
+    coverage = inspect_gap_guides(accepted, lang="ar", min_steps=4)
+    assert coverage.complete and coverage.row_count == 12
+    context = _context()
+    context["_pr146_gap_guide_state"] = {
+        "source_markdown": source,
+        "calls_used": 3,
+        "completed_guide_ids": coverage.gap_ids,
+        "accepted_guide_blocks": dict(coverage.valid_guide_blocks),
+    }
+    sections = {
+        "gaps": accepted,
+        "environment": (
+            "## 3. تحليل البيئة\n\n"
+            "هذا وصف البيئة المقبول ويجب أن يبقى في قسم البيئة.\n\n"
+            "### الفجوات المحددة\n\n" + main_table + "\n"),
+        "roadmap": "ACCEPTED-ROADMAP-UNCHANGED",
+    }
+    return sections, context, accepted
+
+
+def _cleanup_recorded_gap_tables(sections):
+    # This is the actual post-completeness sequence from the production route.
+    assert application._resection_misrouted_content(sections, "ar") == [
+        ("environment", "gaps", "gap_table", 1)]
+    assert application.dedupe_arabic_section_families(sections, "ar") == {
+        "tables_collapsed": ["gaps"]}
+    assert application.cleanup_subheading_residue(sections, "ar") == [
+        ("trimmed_trailing_orphan", "gaps", None, "orphan_heading")]
+
+
+def _recorded_gap_validation_kwargs(context):
+    state = context["_pr146_gap_guide_state"]
+    return {
+        "source": state["source_markdown"],
+        "completed_guide_ids": state["completed_guide_ids"],
+        "accepted_guide_blocks": state["accepted_guide_blocks"],
+    }
+
+
+@pytest.mark.parametrize(("line_ending", "blank_lines"), [
+    ("\n", 1), ("\n", 3), ("\r\n", 2),
+], ids=["normal-spacing", "multiple-blank-lines", "crlf-guide-blocks"])
+def test_resection_collapse_preserves_recorded_guides_through_strict_guard(
+        line_ending, blank_lines):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    sections, context, accepted = _accepted_twelve_gap_cleanup_case(
+        line_ending=line_ending, blank_lines=blank_lines)
+    state = copy.deepcopy(context["_pr146_gap_guide_state"])
+    kwargs = _recorded_gap_validation_kwargs(context)
+    assert application._pr146_gap_guide_content_issue(
+        accepted, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, **kwargs) is None
+
+    _cleanup_recorded_gap_tables(sections)
+    cleaned = sections["gaps"]
+    coverage = inspect_gap_guides(cleaned, lang="ar", min_steps=4)
+    assert coverage.complete and coverage.row_count == 12
+    assert [guide.step_count for guide in coverage.guides] == [4] * 12
+    # Merging duplicate main tables must not rewrite any accepted guide bytes.
+    assert coverage.valid_guide_blocks == state["accepted_guide_blocks"]
+    for schema in ("gap_main", "gap_action"):
+        _, before, before_errors = _canonicalize_provider_tables(accepted, schema, lang="ar")
+        _, after, after_errors = _canonicalize_provider_tables(cleaned, schema, lang="ar")
+        assert not before_errors and not after_errors
+        assert after == before
+    assert cleaned.count("| # | الفجوة | الوصف | الأولوية | الحالة |") == 1
+    assert "| # | الفجوة |" not in sections["environment"]
+    assert "هذا وصف البيئة المقبول" in sections["environment"]
+    assert sections["roadmap"] == "ACCEPTED-ROADMAP-UNCHANGED"
+    assert application._pr146_gap_guide_content_issue(
+        cleaned, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, **kwargs) is None
+    assert not _synthesize(sections, context)["rebuilt"]
+    assert sections["gaps"] == cleaned
+    assert context["_pr146_gap_guide_state"] == state  # no new call budget used
+    status = {"gaps": "failed", "vision": "failed"}
+    assert application._pr146_reconcile_gap_synth_failure(
+        status, sections, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, context)
+    assert status == {"vision": "failed"}
+    assert not [item for item in _audit(
+        sections, request_context=context, synth_status=status) if item[0] == "gaps"]
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("تنفيذ اختبار 1", "إلغاء اختبار 1"),
+    ("مالك الضبط السحابي 1", "مالك بديل غير معتمد"),
+    ("الأسبوع 1 من الربع الأول", "العام الخامس"),
+    ("سجل إثبات الفجوة 1 والخطوة 1", "محضر نتيجة بديلة غير معتمدة"),
+    ("\n\n| الخطوة", "\n\nملاحظة تغيّر نطاق اعتماد الضبط.\n\n| الخطوة"),
+], ids=["action", "owner", "timeframe", "output", "narrative"])
+def test_resection_collapse_does_not_authorize_semantic_guide_changes(
+        capsys, before, after):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+
+    sections, context, accepted = _accepted_twelve_gap_cleanup_case()
+    _cleanup_recorded_gap_tables(sections)
+    state = copy.deepcopy(context["_pr146_gap_guide_state"])
+    kwargs = _recorded_gap_validation_kwargs(context)
+    assert application._pr146_gap_guide_content_issue(
+        sections["gaps"], "ar", "Cyber Security", CANONICAL_FRAMEWORKS, **kwargs) is None
+    block = state["accepted_guide_blocks"]["1"]
+    changed = block.replace(before, after, 1)
+    assert changed != block
+    sections["gaps"] = sections["gaps"].replace(block, changed, 1)
+    mutated = sections["gaps"]
+    coverage = inspect_gap_guides(mutated, lang="ar", min_steps=4)
+    assert coverage.complete and coverage.row_count == 12
+    assert application._pr146_gap_guide_content_issue(
+        mutated, "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        **kwargs) == "accepted_guide_block_changed:1"
+    with pytest.raises(application.RepairError):
+        _synthesize(sections, context)
+    assert "accepted_guide_block_changed:1" in capsys.readouterr().out
+    assert sections["gaps"] == mutated
+    assert context["_pr146_gap_guide_state"] == state
+    status = {"gaps": "failed", "vision": "failed"}
+    assert not application._pr146_reconcile_gap_synth_failure(
+        status, sections, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, context)
+    assert status == {"gaps": "failed", "vision": "failed"}
+    assert ("gaps", "gap_guide_coverage_incomplete", 12, 12) in _audit(
+        sections, request_context=context, synth_status=status)
+
+
+def test_table_collapse_keeps_distinct_rows_and_interstitial_text():
+    header = "| # | Gap | Description | Priority | Status |"
+    separator = "|---|---|---|---|---|"
+    first = "| 7 | Accepted gap | Source evidence | High | Open |"
+    duplicate = "| 91 | Accepted gap | Source evidence | High | Open |"
+    added = "| 93 | Another gap | Separate evidence | Medium | Open |"
+    interstitial = "\n\n### Accepted narrative\n\n \t\nExact source narrative.\n\n"
+    tail = "\n\n### Retained appendix\n\nAppendix source."
+    source = "\n".join([header, separator, first]) + interstitial
+    source += "\n".join([header, separator, duplicate, added]) + tail
+    matcher = re.compile(r"^\|\s*#\s*\|\s*Gap\s*\|", re.IGNORECASE)
+    merged = application._ts_collapse_table_blocks(source, matcher)
+    assert merged.count(header) == 1
+    actual_rows = [line for line in merged.splitlines()
+                   if re.match(r"^\|\s*\d+\s*\|", line)]
+    assert actual_rows == [
+        "| 1 | Accepted gap | Source evidence | High | Open |",
+        "| 2 | Another gap | Separate evidence | Medium | Open |",
+    ]
+    assert interstitial.strip("\n") in merged
+    assert merged.endswith(tail)
+    assert application._ts_collapse_table_blocks(merged, matcher) == merged
+
 def test_completed_guides_keep_recorded_bytes_through_actual_dedupe_and_revalidation(
         monkeypatch):
     from release_engine_v3.pr146_gap_guides import inspect_gap_guides

@@ -57670,19 +57670,15 @@ def _ts_collapse_table_blocks(text, header_re):
     head = lines[:first_start + 1]
     sep_line = ([lines[first_sep]] if first_sep is not None else [])
     tail = lines[last_end + 1:]
-    # Also collect any non-table lines that lived between blocks (rare —
-    # usually blank lines or stray text). Preserve them between head
-    # and renumbered rows so we don't lose narrative.
+    # Preserve inter-table text verbatim, including blank lines inside
+    # accepted guide blocks. Only matching main tables are rebuilt.
     interstitial = []
     cursor = (first_sep if first_sep is not None else first_start) + 1
     for (s, sep, e, _rows) in blocks:
         # skip lines belonging to this block
         block_start_idx = s
         if cursor < block_start_idx:
-            slab = lines[cursor:block_start_idx]
-            for ln in slab:
-                if ln.strip():
-                    interstitial.append(ln)
+            interstitial.extend(lines[cursor:block_start_idx])
         cursor = e + 1
     return '\n'.join(head + sep_line + renumbered + interstitial + tail)
 
