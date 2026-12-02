@@ -705,22 +705,37 @@ def check_so_families_present(
 
 
 def _parse_pillar_initiative_rows(chunk: str) -> List[Dict[str, str]]:
+    from release_engine_v3.rel32_table_schema_binding import bind_table_row
+
     rows: List[Dict[str, str]] = []
-    in_table = False
-    for ln in (chunk or '').splitlines():
-        if 'المبادرة' in ln:
-            in_table = True
+    lines = (chunk or '').splitlines()
+    header = None
+    separator = re.compile(r'^\|[\s:|\-]+\|$')
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line.startswith('|'):
+            header = None
             continue
-        if in_table and ln.strip().startswith('|') and '---' not in ln:
-            cells = [c.strip() for c in ln.strip('|').split('|')]
-            if len(cells) < 2 or cells[0] in ('المبادرة', ''):
-                continue
-            rows.append({
-                'initiative': cells[0],
-                'description': cells[1] if len(cells) > 1 else '',
-                'output': cells[2] if len(cells) > 2 else '',
-                'owner': cells[3] if len(cells) > 3 else '',
-            })
+        if separator.fullmatch(line):
+            continue
+        cells = [cell.strip() for cell in line.strip('|').split('|')]
+        if index + 1 < len(lines) and separator.fullmatch(lines[index + 1].strip()):
+            # A new table always replaces the active header, including a
+            # non-initiative companion table adjacent to the main table.
+            _, missing = bind_table_row(cells, [''] * len(cells), 'pillar_initiatives')
+            header = cells if not {'initiative', 'description'}.intersection(missing) else None
+            continue
+        if header is None:
+            continue
+        bound, _ = bind_table_row(header, cells, 'pillar_initiatives')
+        if bound['initiative'] in ('', '—'):
+            continue
+        rows.append({
+            'initiative': bound['initiative'],
+            'description': bound['description'],
+            'output': bound['deliverable'],
+            'owner': bound['owner'],
+        })
     return rows
 
 

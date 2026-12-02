@@ -449,3 +449,241 @@ def test_coverage_repair_cannot_drop_valid_rows_even_when_families_survive_elsew
     assert sections == before
     assert proof['synth_status']['roadmap'] == 'failed'
     assert 'source_rows_removed' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_pr146_strategy_quota_refusal_is_not_generated_content(monkeypatch, lang):
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(application, 'get_ai_provider',
+                        lambda *args: pytest.fail('quota must stop before provider selection'))
+    with application.app.test_request_context('/api/generate-strategy', method='POST'):
+        application.session['user_id'] = 67
+        with pytest.raises(RuntimeError) as caught:
+            application.generate_ai_content('strategy input', lang, content_type='strategy')
+        assert getattr(caught.value, 'code', None) == 'token_quota_exceeded'
+        assert (caught.value.used, caught.value.limit) == (500340, 500000)
+        assert '500,340' in str(caught.value)
+        # Repeated callers in this request reuse the same refusal, even if
+        # another administrator changes the account while it is unwinding.
+        monkeypatch.setattr(application, 'check_token_quota',
+                            lambda user_id: pytest.fail('refused request must not recheck'))
+        with pytest.raises(RuntimeError) as repeated:
+            application.generate_ai_content('another section', lang, content_type='strategy')
+        assert repeated.value is caught.value
+
+
+def test_pr146_quota_refusal_does_not_enter_repair_content_validation(monkeypatch):
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(application, 'get_ai_provider',
+                        lambda *args: pytest.fail('no provider dispatch at exhausted quota'))
+    sections = {'kpis': 'Original accepted KPI cells and guide content'}
+    before = copy.deepcopy(sections)
+    domain_context = application.get_strategy_domain_context(
+        'Cyber Security', 'ar', selected_frameworks=['NCA ECC', 'NCA DCC', 'NCA CCC'])
+    with application.app.test_request_context('/api/generate-strategy', method='POST'):
+        application.session['user_id'] = 67
+        with pytest.raises(RuntimeError) as caught:
+            application.ai_repair_strategy_section(
+                section_key='kpis', sections=sections, lang='ar',
+                domain_context=domain_context, generation_mode='consulting',
+                validation_error='kpi guide mismatch')
+        assert getattr(caught.value, 'code', None) == 'token_quota_exceeded'
+        assert not isinstance(caught.value, application.RepairError)
+    assert sections == before
+
+
+def test_pr146_async_quota_preflight_does_not_queue_a_new_worker(monkeypatch):
+    import threading
+    events = []
+    monkeypatch.setattr(application, 'check_generation_rate_limit', lambda *args: (True, 0))
+    monkeypatch.setattr(application, 'check_usage_limit', lambda *args: (True, 1, 10))
+    monkeypatch.setattr(application, 'find_active_strategy_task', lambda *args: None)
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(application, 'create_background_task',
+                        lambda *args: events.append('created'))
+
+    class ThreadProbe:
+        def __init__(self, *args, **kwargs):
+            events.append('thread_constructed')
+
+        def start(self):
+            events.append('thread_started')
+
+    monkeypatch.setattr(threading, 'Thread', ThreadProbe)
+    with application.app.test_request_context('/api/generate-strategy-async', method='POST',
+            json={'domain': 'Cyber Security', 'language': 'ar'}):
+        application.session['user_id'] = 67
+        response = application.app.make_response(application.api_generate_strategy_async())
+    assert response.status_code == 429
+    payload = response.get_json()
+    assert payload['error_code'] == 'token_quota_exceeded'
+    assert payload['limit_reached'] and payload['retryable'] is False
+    assert payload['strategy_id'] is None and 'task_id' not in payload
+    assert events == []
+
+
+def test_pr146_active_task_reuse_precedes_quota_preflight(monkeypatch):
+    monkeypatch.setattr(application, 'check_generation_rate_limit', lambda *args: (True, 0))
+    monkeypatch.setattr(application, 'check_usage_limit', lambda *args: (True, 1, 10))
+    monkeypatch.setattr(application, 'find_active_strategy_task', lambda *args: 'existing-task')
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda *args: pytest.fail('do not hide an existing active task'))
+    monkeypatch.setattr(application, 'create_background_task',
+                        lambda *args: pytest.fail('do not duplicate the active worker'))
+    with application.app.test_request_context('/api/generate-strategy-async', method='POST',
+            json={'domain': 'Cyber Security', 'language': 'ar'}):
+        application.session['user_id'] = 67
+        response = application.app.make_response(application.api_generate_strategy_async())
+    assert response.get_json() == {'task_id': 'existing-task', 'reused': True}
+
+
+def test_pr146_sync_quota_preflight_stops_before_the_generation_pipeline(monkeypatch):
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    entered = []
+    monkeypatch.setattr(application, 'check_generation_rate_limit',
+                        lambda *args: entered.append('generation') or (False, 60))
+    with application.app.test_request_context('/api/generate-strategy', method='POST',
+            json={'domain': 'Cyber Security', 'language': 'ar'}):
+        application.session['user_id'] = 67
+        response = application.app.make_response(application.api_generate_strategy())
+    assert response.status_code == 429
+    assert response.get_json().get('error_code') == 'token_quota_exceeded'
+    assert entered == []
+
+
+def test_pr146_mid_worker_quota_cannot_be_replaced_by_shape_failure(monkeypatch):
+    checks = iter([(True, 499900, 500000), (False, 500340, 500000)])
+    monkeypatch.setattr(application, 'check_token_quota', lambda *args: next(checks))
+    monkeypatch.setattr(application, 'get_ai_provider',
+                        lambda *args: pytest.fail('no provider after quota refusal'))
+    # Model a legacy best-effort section catch using the real provider/quota
+    # boundary. The actual background worker must persist the true cause.
+    boundary = getattr(application, '_strategy_quota_boundary', lambda function: function)
+
+    @boundary
+    def generation_with_legacy_catch():
+        try:
+            application.generate_ai_content('repair input', 'ar', content_type='strategy')
+        except Exception:
+            return application.jsonify(success=False, error='pillars_insufficient 0/3'), 422
+        return application.jsonify(success=False, error='kpis rows=0/10'), 422
+
+    failures = []
+    terminal = []
+    monkeypatch.setattr(application, 'api_generate_strategy', generation_with_legacy_catch)
+    monkeypatch.setattr(application, 'bump_background_task_progress', lambda *args, **kwargs: None)
+    monkeypatch.setattr(application, 'fail_background_task',
+                        lambda task, error: failures.append((task, error)))
+    monkeypatch.setattr(application, 'complete_background_task',
+                        lambda *args: pytest.fail('quota failure must never complete'))
+    monkeypatch.setattr(application, 'ensure_strategy_task_terminal_state',
+                        lambda task, **kwargs: terminal.append(task))
+    application._run_strategy_generation_task('quota-worker-test', 67,
+        {'domain': 'Cyber Security', 'language': 'ar', 'frameworks': ['NCA CCC']})
+    assert len(failures) == 1 and failures[0][0] == 'quota-worker-test'
+    assert '500,340' in failures[0][1] and '500,000' in failures[0][1]
+    assert 'pillars_insufficient' not in failures[0][1] and 'rows=0' not in failures[0][1]
+    assert terminal == ['quota-worker-test']
+
+
+def test_pr146_quota_refusal_blocks_insert_after_a_legacy_catch(monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    with sqlite3.connect(':memory:') as connection:
+        connection.execute('CREATE TABLE strategies(content TEXT)')
+        with application.app.test_request_context('/api/generate-strategy', method='POST'):
+            application.session['user_id'] = 67
+            try:
+                application.generate_ai_content('repair input', 'ar', content_type='strategy')
+            except RuntimeError:
+                pass
+            with pytest.raises(RuntimeError):
+                application._raise_strategy_quota_if_blocked()
+                connection.execute('INSERT INTO strategies VALUES (?)', ('partial',))
+        assert connection.execute('SELECT COUNT(*) FROM strategies').fetchone()[0] == 0
+
+
+def test_pr146_successful_final_call_is_not_revoked_by_later_usage_total(monkeypatch):
+    checks = []
+    def quota(user_id):
+        checks.append(user_id)
+        return (True, 499900, 500000) if len(checks) == 1 else (False, 500340, 500000)
+    monkeypatch.setattr(application, 'check_token_quota', quota)
+    @application._strategy_quota_boundary
+    def completed_document():
+        return application.jsonify(success=True, strategy_id=731)
+    with application.app.test_request_context('/api/generate-strategy', method='POST',
+            json={'language': 'ar'}):
+        application.session['user_id'] = 67
+        response = application.app.make_response(completed_document())
+    assert response.status_code == 200
+    assert response.get_json() == {'success': True, 'strategy_id': 731}
+    assert checks == [67]
+
+
+def test_pr146_real_save_handler_propagates_quota_before_downstream_actions(monkeypatch):
+    """Execute the real save guard/handler and following audit call together."""
+    import ast
+    import sqlite3
+    tree = ast.parse((ROOT / 'app.py').read_text())
+    function = next(node for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == 'api_generate_strategy')
+    parents = {id(child): node for node in ast.walk(function)
+               for child in ast.iter_child_nodes(node)}
+    insert = next(node for node in ast.walk(function)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and 'INSERT INTO strategies' in node.value)
+    insert_statement = insert
+    while not isinstance(insert_statement, ast.stmt):
+        insert_statement = parents[id(insert_statement)]
+    save_try = insert_statement
+    while not isinstance(save_try, ast.Try):
+        save_try = parents[id(save_try)]
+    guard = next(node for node in ast.walk(save_try)
+                 if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                 and isinstance(node.value.func, ast.Name)
+                 and node.value.func.id == '_raise_strategy_quota_if_blocked')
+    downstream = next(node for node in ast.walk(function)
+                      if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                      and isinstance(node.value.func, ast.Name)
+                      and node.value.func.id == 'log_action'
+                      and any(isinstance(arg, ast.Constant) and arg.value == 'generate_strategy'
+                              for arg in node.value.args))
+    fragment = ast.Module(body=[ast.Try(
+        body=[copy.deepcopy(guard), copy.deepcopy(insert_statement)],
+        handlers=copy.deepcopy(save_try.handlers), orelse=[], finalbody=[]),
+        copy.deepcopy(downstream)], type_ignores=[])
+    compiled = compile(ast.fix_missing_locations(fragment), '<actual-strategy-save-boundary>', 'exec')
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    actions = []
+    with sqlite3.connect(':memory:') as connection:
+        connection.execute('CREATE TABLE strategies(content TEXT)')
+        namespace = dict(vars(application), conn=connection, data={}, lang='ar',
+                         log_action=lambda *args: actions.append(args))
+        with application.app.test_request_context('/api/generate-strategy', method='POST'):
+            application.session['user_id'] = 67
+            with pytest.raises(RuntimeError):
+                application.generate_ai_content('repair input', 'ar', content_type='strategy')
+            with pytest.raises(RuntimeError) as caught:
+                exec(compiled, namespace)
+            assert getattr(caught.value, 'code', None) == 'token_quota_exceeded'
+        assert actions == []
+        assert connection.execute('SELECT COUNT(*) FROM strategies').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_pr146_non_strategy_quota_advisory_retains_existing_behavior(monkeypatch, lang):
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(application, 'get_ai_provider',
+                        lambda *args: pytest.fail('no provider after quota refusal'))
+    with application.app.test_request_context('/api/generate-policy', method='POST'):
+        application.session['user_id'] = 67
+        advisory = application.generate_ai_content('policy input', lang, content_type='policy')
+    assert isinstance(advisory, str) and '500,340' in advisory and '500,000' in advisory

@@ -16,6 +16,149 @@ from tests.fixtures.pr146_provider_strategy import (
 )
 
 
+def _kpi_counter_source(*, formula_rows=2, adjacent=False, main_rows=12):
+    """Existing canonical fixture plus companion formulas, never live text."""
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels
+    source = provider_sections()['kpis']
+    lines = source.splitlines()
+    source = '\n'.join(line for line in lines if not (
+        (match := re.match(r'^\|\s*(\d+)\s*\|', line))
+        and int(match[1]) > main_rows))
+    _, main, errors = _canonicalize_provider_tables(
+        source, 'kpi_main', lang='ar', preserve_row_numbers=True)
+    assert not errors and len(main) == main_rows
+    formula = '\n'.join([
+        '| ' + ' | '.join(schema_header_labels('kpi_formula', 'ar')) + ' |',
+        '|---|---|---|---|',
+        *('| ' + ' | '.join(row[key] for key in
+                           ('row_num', 'indicator', 'formula', 'source')) + ' |'
+          for _, row in main[:formula_rows]),
+    ])
+    guides = ['### أدلة تقييم مؤشرات الأداء']
+    for _, row in main:
+        guides.append('\n'.join([
+            f'#### دليل تقييم المؤشر رقم {row["row_num"]}: {row["indicator"]}',
+            '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |',
+            '|---|---|---|---|---|',
+            *(f'| {step} | فحص سجلات القياس للعينة {step} | {row["source"]} '
+              f'| {row["owner"]} | محضر تحقق العينة {step} |' for step in range(1, 5)),
+            '**الصيغة:** ' + row['formula'],
+        ]))
+    separator = '\n\n' if adjacent else '\n\n### صيغة الاحتساب\n\n'
+    return source + separator + formula + '\n\n' + '\n\n'.join(guides), main
+
+
+@pytest.mark.parametrize('formula_rows,main_rows,adjacent', [
+    (2, 10, False), (2, 12, False), (12, 12, False), (2, 12, True),
+])
+def test_kpi_counter_excludes_canonical_formula_companion_rows(
+        source_repair_application, formula_rows, main_rows, adjacent):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    source, expected = _kpi_counter_source(
+        formula_rows=formula_rows, main_rows=main_rows, adjacent=adjacent)
+    before = source.encode()
+    _, actual, errors = _canonicalize_provider_tables(
+        source, 'kpi_main', lang='ar', preserve_row_numbers=True)
+    assert not errors and actual == expected
+    assert source_repair_application.count_substantive_kpis(source) == len(actual)
+    assert source.encode() == before
+
+
+def test_kpi_counter_complete_section_is_noop_with_original_guides(
+        source_repair_application, monkeypatch):
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    application = source_repair_application
+    source, rows = _kpi_counter_source()
+    assert section_meets_provider_contract('kpis', source, 'ar')
+    sections = {'kpis': source}
+    before = deepcopy(sections)
+
+    def forbidden(**kwargs):
+        raise AssertionError('Complete KPI main rows and guides must not request repair')
+
+    monkeypatch.setattr(application, 'ai_repair_strategy_section', forbidden)
+    result = application.synthesize_kpi_depth(
+        sections, 'ar', domain='Cyber Security',
+        fw_short='NCA ECC, NCA DCC, NCA CCC', generation_mode='consulting',
+        request_context=_source_contract_context())
+    assert result == 0 and len(rows) == 12 and sections == before
+    assert len(application._PER_KPI_GUIDE_HEADING_RE.findall(source)) == 12
+
+
+def test_kpi_counter_valid_single_repair_keeps_all_main_cells_and_guide_bytes(
+        source_repair_application, monkeypatch):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    application = source_repair_application
+    previous, original_rows = _kpi_counter_source(main_rows=9)
+    candidate, candidate_rows = _kpi_counter_source()
+    assert section_meets_provider_contract('kpis', candidate, 'ar')
+    sections = {'kpis': previous}
+    calls = []
+
+    def repaired(**kwargs):
+        calls.append(deepcopy(kwargs))
+        return candidate
+
+    monkeypatch.setattr(application, 'ai_repair_strategy_section', repaired)
+    result = application.synthesize_kpi_depth(
+        sections, 'ar', domain='Cyber Security',
+        fw_short='NCA ECC, NCA DCC, NCA CCC', generation_mode='consulting',
+        request_context=_source_contract_context())
+    assert result == 12 and len(calls) == 1
+    assert calls[0]['sections']['kpis'] == previous
+    assert sections['kpis'].encode() == candidate.encode()
+    _, actual, errors = _canonicalize_provider_tables(
+        sections['kpis'], 'kpi_main', lang='ar', preserve_row_numbers=True)
+    assert not errors and actual == candidate_rows
+    assert [row for _, row in actual[:9]] == [row for _, row in original_rows]
+    before_guides = previous.split('### أدلة تقييم مؤشرات الأداء', 1)[1].strip()
+    assert before_guides in sections['kpis']
+
+
+@pytest.mark.parametrize('bad', ['missing-guide', 'missing-target', 'too-few-main'])
+def test_kpi_counter_true_quality_defects_still_refuse_and_preserve_entry(
+        source_repair_application, monkeypatch, bad):
+    application = source_repair_application
+    previous, _ = _kpi_counter_source(main_rows=9)
+    candidate, _ = _kpi_counter_source(main_rows=9 if bad == 'too-few-main' else 12)
+    if bad == 'missing-guide':
+        candidate = candidate.split('#### دليل تقييم المؤشر رقم 12:', 1)[0].rstrip()
+    elif bad == 'missing-target':
+        candidate = candidate.replace('| KPI | 100% |', '| KPI | — |', 1)
+    sections = {'kpis': previous}
+    before = deepcopy(sections)
+    calls = []
+
+    def repaired(**kwargs):
+        calls.append(kwargs)
+        return candidate
+
+    monkeypatch.setattr(application, 'ai_repair_strategy_section', repaired)
+    with pytest.raises(application.RepairError, match='AI-repaired KPI section invalid'):
+        application.synthesize_kpi_depth(
+            sections, 'ar', domain='Cyber Security',
+            fw_short='NCA ECC, NCA DCC, NCA CCC', generation_mode='consulting',
+            request_context=_source_contract_context())
+    assert len(calls) == 1 and sections == before
+
+
+@pytest.mark.parametrize('source,expected', [
+    ('| # | KPI | Target | Formula |\n|---|---|---|---|\n'
+     '| 1 | Service test | 90% | (A / B) * 100 |', 1),
+    ('| # | وصف المؤشر | المستهدف | صيغة الاحتساب | المبرر | الإطار الزمني |\n'
+     '|---|---|---|---|---|---|\n| 1 | نسبة الخدمات المختبرة | 90% | A / B | تحقق النتيجة | 12 شهر |', 1),
+    ('| # | KPI | Target | Formula |\n|---|---|---|---|\n'
+     '| 1 | Service test | — | (A / B) * 100 |', 0),
+    ('| # | الإجراء | النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
+     '| 1 | فحص السجل | نظام القياس | مالك السجل | نتيجة الاختبار |', 0),
+])
+def test_kpi_counter_preserves_legacy_and_unrelated_table_behavior(
+        source_repair_application, source, expected):
+    assert source_repair_application.count_substantive_kpis(source) == expected
+
+
 def _context(source=None):
     backend = {'selected_frameworks': list(SELECTED_FRAMEWORKS), 'domain': 'cyber'}
     if source is not None:
@@ -956,3 +1099,233 @@ def test_completed_status_keeps_owned_frozen_source_authority(
         assert result['status'] == 'error' and result.get('error'), result
     with closing(app.get_db_direct()) as conn:
         assert tuple(conn.execute('SELECT content,sections_json,content_json FROM strategies WHERE id=146').fetchone()) == row_before
+
+
+# Keep pillar diagnostics tied to the same real compiler/DQS admission rules.
+def _pillar_diagnostic_sections(mutation=None):
+    sections = provider_sections()
+    pillar = 0
+    lines = []
+    for line in sections['pillars'].splitlines():
+        if line.startswith('### '):
+            pillar += 1
+            line = f'### الركيزة {pillar}: ' + line[4:]
+        lines.append(line)
+    rows = [i for i, line in enumerate(lines)
+            if line.startswith('| ') and not line.startswith('| المبادرة |')]
+    first = rows[0]
+    private_marker = 'خاص-بالفحص-لا-يسجل'
+    if mutation == 'missing-title':
+        lines = [line.replace('حوكمة ونموذج التشغيل', private_marker)
+                 for line in lines]
+    elif mutation in ('missing-owner', 'weak-description'):
+        cells = lines[first].split('|')
+        cells[1] = ' ' + private_marker + ' '
+        cells[4 if mutation == 'missing-owner' else 2] = (
+            ' ' if mutation == 'missing-owner' else ' وصف قصير ')
+        lines[first] = '|'.join(cells)
+    elif mutation == 'insufficient-total':
+        del lines[first]
+    elif mutation == 'too-many-per-pillar':
+        lines[first:first] = [lines[first]] * 3
+    sections['pillars'] = '\n'.join(lines)
+    return sections
+
+
+def _pillar_diagnostic_synthesize(application, sections, context):
+    return application.synthesize_pillars_depth(
+        sections, context.get('language', 'ar'), domain=context['domain'],
+        fw_short=', '.join(SELECTED_FRAMEWORKS),
+        generation_mode=context['generation_mode'], request_context=context)
+
+
+@pytest.mark.parametrize('mutation,expected_code', [
+    ('missing-title', 'pillar_required_title_missing:1'),
+    ('missing-owner', 'rel32_provider_schema:pillar_initiatives:missing_value'),
+    ('weak-description', 'weak_pillar_description'),
+    ('insufficient-total', 'rel32_provider_schema:pillars:insufficient_rows:11'),
+    ('too-many-per-pillar', 'pillar_initiative_count_invalid:6'),
+])
+def test_pillar_diagnostic_real_repair_reports_canonical_reason_without_source(
+        source_repair_application, monkeypatch, mutation, expected_code):
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    application = source_repair_application
+    sections = _pillar_diagnostic_sections(mutation)
+    before = deepcopy(sections)
+    assert application._count_substantive_pillars(sections['pillars']) == 4
+    assert len([body for _, body in application._extract_existing_pillars(sections['pillars'])
+                if application._pillar_has_substantive_initiative(body)]) == 4
+    assert not section_meets_provider_contract('pillars', sections['pillars'])
+    prompts = []
+
+    def response(prompt, **kwargs):
+        prompts.append(prompt)
+        return before['pillars']
+
+    monkeypatch.setattr(application, 'generate_ai_content', response)
+    with pytest.raises(application.RepairError) as caught:
+        _pillar_diagnostic_synthesize(application, sections, _source_contract_context())
+    message = str(caught.value)
+    assert '4/3 substantive pillars and 4/3 with substantive initiative tables' in message
+    assert expected_code in message
+    assert len(prompts) == 1
+    reason = prompts[0].split('سبب الإصلاح: ', 1)[1].split('\n', 1)[0]
+    assert expected_code in reason
+    for bounded_diagnostic in (reason, message):
+        assert 'خاص-بالفحص-لا-يسجل' not in bounded_diagnostic
+        assert '| ' not in bounded_diagnostic
+        assert len(bounded_diagnostic) < 1600
+    assert sections == before
+    assert not section_meets_provider_contract('pillars', sections['pillars'])
+
+
+def test_pillar_diagnostic_valid_repair_keeps_existing_admission_and_source(
+        source_repair_application, monkeypatch):
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    application = source_repair_application
+    sections = _pillar_diagnostic_sections('missing-title')
+    valid = _pillar_diagnostic_sections()['pillars']
+    other_sections = {key: value for key, value in sections.items() if key != 'pillars'}
+    calls = []
+
+    def response(prompt, **kwargs):
+        calls.append(prompt)
+        return valid
+
+    monkeypatch.setattr(application, 'generate_ai_content', response)
+    assert not section_meets_provider_contract('pillars', sections['pillars'])
+    result = _pillar_diagnostic_synthesize(application, sections, _source_contract_context())
+    assert result['rebuilt'] and result['pillars_after'] == 4
+    assert sections['pillars'] == valid
+    assert section_meets_provider_contract('pillars', sections['pillars'])
+    assert {key: value for key, value in sections.items() if key != 'pillars'} == other_sections
+    repeated = _pillar_diagnostic_synthesize(application, sections, _source_contract_context())
+    assert not repeated['rebuilt'] and len(calls) == 1
+
+
+@pytest.mark.parametrize('changes', [
+    {'generation_mode': 'drafting'}, {'generation_mode': 'assurance'},
+    {'requested_frameworks': []}, {'language': 'en'},
+])
+def test_pillar_diagnostic_other_contexts_keep_legacy_noop(
+        source_repair_application, monkeypatch, changes):
+    application = source_repair_application
+    sections = _pillar_diagnostic_sections('missing-title')
+    before = deepcopy(sections)
+    context = dict(_source_contract_context(), **changes)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Out-of-scope source must remain a no-op')
+
+    monkeypatch.setattr(application, 'generate_ai_content', forbidden)
+    result = _pillar_diagnostic_synthesize(application, sections, context)
+    assert not result['rebuilt']
+    assert sections == before
+
+
+def _pillar_parser_format(source, formatting):
+    companion = (
+        '| الدليل | الحالة |\n|---|---|\n'
+        '| محضر اختبار الاستعادة | معتمد |\n'
+        '| سجل تحديث خطة التعافي | معتمد |')
+    if formatting == 'indented':
+        return '\n'.join('  ' + line if line.startswith('|') else line
+                         for line in source.splitlines())
+    if formatting in ('companion', 'adjacent-companion'):
+        return source.rstrip() + ('\n\n' if formatting == 'companion' else '\n') + companion
+    if formatting == 'split-main-table':
+        lines = source.splitlines()
+        header = max(i for i, line in enumerate(lines) if line.startswith('| المبادرة |'))
+        return '\n'.join(lines[:header + 4] + ['', 'تتمة المبادرات المعتمدة:', '',
+                         lines[header], lines[header + 1], lines[header + 4]])
+    if formatting == 'legacy-numbered':
+        lines = []
+        number = 0
+        for line in source.splitlines():
+            if line.startswith('| المبادرة |'):
+                number = 0
+                line = '| # ' + line
+            elif line.startswith('|---'):
+                line = '|---' + line
+            elif line.startswith('| '):
+                number += 1
+                line = f'| {number} ' + line
+            lines.append(line)
+        return '\n'.join(lines)
+    return source
+
+
+@pytest.mark.parametrize('formatting', [
+    'unchanged', 'indented', 'companion',
+    'split-main-table', 'legacy-numbered',
+])
+def test_pillar_parser_formatting_preserves_exact_initiative_cells(formatting):
+    from release_engine_v3.document_quality_spec import (
+        _parse_pillar_initiative_rows, check_pillar_positive_model,
+    )
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    source = _pillar_diagnostic_sections()['pillars']
+    expected = _parse_pillar_initiative_rows(source)
+    candidate = _pillar_parser_format(source, formatting)
+    before = candidate
+    _, bound, errors = _canonicalize_provider_tables(candidate, 'pillar_initiatives', lang='ar')
+    assert len(bound) == len(expected) == 12 and not errors
+    assert _parse_pillar_initiative_rows(candidate) == expected
+    assert check_pillar_positive_model(candidate, domain='cyber') == []
+    assert section_meets_provider_contract('pillars', candidate)
+    assert candidate == before
+
+
+def test_pillar_parser_adjacent_header_keeps_compiler_column_guard():
+    from release_engine_v3.document_quality_spec import _parse_pillar_initiative_rows
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    source = _pillar_diagnostic_sections()['pillars']
+    candidate = _pillar_parser_format(source, 'adjacent-companion')
+    # Without a separating blank line, the existing compiler treats the
+    # unequal-width companion as part of the table and must still reject it.
+    _, bound, errors = _canonicalize_provider_tables(candidate, 'pillar_initiatives', lang='ar')
+    assert len(bound) == len(_parse_pillar_initiative_rows(candidate)) == 12
+    assert 'rel32_provider_schema:pillar_initiatives:column_count' in errors
+    assert not section_meets_provider_contract('pillars', candidate)
+
+
+@pytest.mark.parametrize('mutation', [
+    'insufficient-total', 'missing-owner', 'weak-description', 'too-many-per-pillar',
+])
+def test_pillar_parser_formatting_keeps_real_quality_blockers(mutation):
+    from release_engine_v3.document_quality_spec import (
+        _parse_pillar_initiative_rows, check_pillar_positive_model,
+    )
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    source = _pillar_diagnostic_sections(mutation)['pillars']
+    candidate = _pillar_parser_format(_pillar_parser_format(source, 'companion'), 'indented')
+    before = candidate
+    parsed = _parse_pillar_initiative_rows(candidate)
+    expected_rows = 11 if mutation == 'insufficient-total' else 15 if mutation == 'too-many-per-pillar' else 12
+    assert len(parsed) == expected_rows
+    codes = check_pillar_positive_model(candidate, domain='cyber')
+    expected_code = {
+        'insufficient-total': 'pillar_initiative_count_invalid:2',
+        'missing-owner': 'pillar_owner_missing:',
+        'weak-description': 'weak_pillar_description:',
+        'too-many-per-pillar': 'pillar_initiative_count_invalid:6',
+    }[mutation]
+    assert any(code.startswith(expected_code) for code in codes)
+    assert not section_meets_provider_contract('pillars', candidate)
+    assert candidate == before
+
+
+def test_pillar_parser_counts_all_legitimate_main_tables_for_upper_bound():
+    from release_engine_v3.document_quality_spec import (
+        _parse_pillar_initiative_rows, check_pillar_positive_model,
+    )
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    source = _pillar_diagnostic_sections()['pillars']
+    lines = source.splitlines()
+    header = max(i for i, line in enumerate(lines) if line.startswith('| المبادرة |'))
+    candidate = source + '\n\n' + '\n'.join(lines[header:header + 5])
+    assert len(_parse_pillar_initiative_rows(candidate)) == 15
+    assert 'pillar_initiative_count_invalid:6' in check_pillar_positive_model(candidate, domain='cyber')
+    assert not section_meets_provider_contract('pillars', candidate)

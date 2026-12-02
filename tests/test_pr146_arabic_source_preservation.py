@@ -636,3 +636,305 @@ def test_source_trace_dqs_no_reference_preserves_legacy_artifact_behavior(source
     report = _dqs_source_scope_report(artifact)
     expected = evaluate_document_quality(legacy_sections=artifact.legacy_sections, domain='cyber')
     assert report == expected
+
+
+@pytest.fixture
+def structural_application(monkeypatch, tmp_path):
+    """Keep the real repair adapter; mock only provider/account operations."""
+    import socket
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Structural tests must not use a provider or network')
+    monkeypatch.setattr(socket, 'create_connection', forbidden)
+    monkeypatch.setattr(socket.socket, 'connect', forbidden)
+    for key in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_API_KEY',
+                'GROQ_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY'):
+        monkeypatch.setenv(key, '')
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
+    monkeypatch.setenv('ADMIN_PASSWORD', 'test-admin-password')
+    monkeypatch.setenv('SECRET_KEY', 'test-secret-key')
+    monkeypatch.setenv('DATABASE_URL', 'sqlite:///' + str(tmp_path / 'structural.db'))
+    import app as application
+    monkeypatch.setattr(application, 'generate_ai_content', forbidden)
+    return application
+
+
+def _structural_sections():
+    from tests.fixtures.pr146_provider_strategy import provider_sections
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    sections = provider_sections()
+    _, rows, errors = _canonicalize_provider_tables(
+        sections['kpis'], 'kpi_main', lang='ar', preserve_row_numbers=True)
+    assert not errors and len(rows) >= 10
+    guides = []
+    for _, row in rows:
+        number, name = row['row_num'], row['indicator']
+        guides.append(
+            f'#### دليل تقييم المؤشر رقم {number}: {name}\n\n'
+            '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n'
+            '|---|---|---|---|---|\n'
+            + '\n'.join(f'| {step} | تحقق القياس {number}-{step} | سجل الخدمة | '
+                        f'مالك القياس | دليل {number}-{step} |' for step in range(1, 5))
+            + '\n\n**الصيغة:** ' + row['formula'])
+    sections['kpis'] += '\n\n### أدلة تقييم مؤشرات الأداء\n\n' + '\n\n'.join(guides)
+    return sections
+
+
+def _structural_deficient_source(key):
+    import re
+    sections = _structural_sections()
+    complete = sections[key]
+    if key == 'pillars':
+        lines = complete.splitlines()
+        first_data = next(i for i, line in enumerate(lines)
+                          if line.startswith('| ') and '---' not in line
+                          and 'المبادرة | الوصف' not in line)
+        del lines[first_data]
+        sections[key] = '\n'.join(lines)
+    else:
+        removed_ids = r'(?:10|11|12)' if key == 'kpis' else '10'
+        sections[key] = re.sub(r'^\|\s*' + removed_ids + r'\s*\|[^\n]*\n?',
+                               '', complete, flags=re.M)
+        if key == 'gaps':
+            sections[key] = re.sub(r'^#### دليل تطبيق الفجوة 10:.*\Z', '', sections[key],
+                                   flags=re.M | re.S)
+    return sections, complete
+
+
+def _run_structural_repair(application, sections, key, context):
+    return application._pr146_repair_structural_provider_section(
+        sections, key, context['language'], context,
+        validation_error='existing structural section is incomplete')
+
+
+def _structural_api_prompt(application, monkeypatch, context, key='pillars'):
+    """Reach the real API structural caller after parsing the initial response."""
+    import re
+    sections = _structural_sections()
+    sections[key] = sections[key].replace(
+        _CONTRACT_HEADERS[key], '| أعمدة غير مكتملة | القيمة |', 1)
+    order = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis', 'confidence')
+    seed = '\n\n[SECTION]\n\n'.join(
+        re.sub(r'^##\s*', f'## {number}. ', sections[name], count=1)
+        for number, name in enumerate(order, 1))
+    captured = []
+    headings = {'pillars': 'الركائز الاستراتيجية', 'kpis': 'مؤشرات الأداء الرئيسية'}
+    def provider(prompt, language='en', **kwargs):
+        if not captured:
+            captured.append(('initial', prompt))
+            return seed
+        if headings[key] in prompt:
+            captured.append((key, prompt))
+            raise _PromptBoundaryReached()
+        # On the baseline, another canonical section can be falsely classified
+        # by the legacy structural validator before the requested target.
+        for other in ('pillars', 'kpis', 'gaps', 'confidence'):
+            title = application._AI_REPAIR_SECTION_HEADINGS[other]['ar'].split('. ', 1)[-1]
+            if title in prompt:
+                captured.append((other, prompt))
+                return sections[other]
+        raise AssertionError('Unexpected provider call before structural target')
+    monkeypatch.setattr(application, 'generate_ai_content', provider)
+    monkeypatch.setattr(application, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(application, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(application, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(application, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(application, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(application, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with application.app.test_request_context('/api/generate-strategy', method='POST', json=context):
+        from flask import session
+        session['user_id'] = 146
+        with pytest.raises(_PromptBoundaryReached):
+            application.api_generate_strategy()
+    return captured[-1][1], captured[1:]
+
+
+@pytest.mark.parametrize('key', ['pillars', 'kpis'])
+@pytest.mark.parametrize('omit_mode', [False, True], ids=['explicit', 'resolved-api-default'])
+def test_structural_api_repair_uses_shared_contract(
+        structural_application, monkeypatch, key, omit_mode):
+    context = _contract_context()
+    if omit_mode:
+        context.pop('generation_mode')
+    prompt, calls = _structural_api_prompt(structural_application, monkeypatch, context, key)
+    assert _CONTRACT_HEADERS[key] in prompt
+    assert 'صفان حقيقيان على الأقل' not in prompt
+    assert '<existing_section>' in prompt and '</existing_section>' in prompt
+    assert len([item for item in calls if item[0] == key]) == 1
+
+
+@pytest.mark.parametrize('changes', [
+    {'generation_mode': 'drafting'},
+    {'requested_frameworks': [], 'frameworks': list(_CONTRACT_FRAMEWORKS)},
+])
+def test_structural_api_out_of_scope_keeps_legacy_prompt(
+        structural_application, monkeypatch, changes):
+    prompt, _ = _structural_api_prompt(
+        structural_application, monkeypatch, _contract_context(**changes))
+    assert '| # | المبادرة | الوصف | المخرج المتوقع |' in prompt
+    assert 'صفان حقيقيان على الأقل' in prompt
+    assert 'العقد البنيوي للقسم' not in prompt
+
+
+@pytest.mark.parametrize('key', ['pillars', 'gaps', 'kpis'])
+def test_structural_canonical_source_is_noop(structural_application, key):
+    import copy
+    sections = _structural_sections()
+    before = copy.deepcopy(sections)
+    assert _run_structural_repair(structural_application, sections, key, _contract_context()) is False
+    assert sections == before
+
+
+@pytest.mark.parametrize('key', ['pillars', 'gaps', 'kpis'])
+def test_structural_repair_accepts_one_source_preserving_completion(
+        structural_application, monkeypatch, key):
+    import copy
+    sections, complete = _structural_deficient_source(key)
+    before, calls = copy.deepcopy(sections), []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or complete)
+    assert _run_structural_repair(structural_application, sections, key, _contract_context()) is True
+    assert len(calls) == 1 and sections[key] == complete
+    assert {k: v for k, v in sections.items() if k != key} == {
+        k: v for k, v in before.items() if k != key}
+
+
+@pytest.mark.parametrize('key', ['pillars', 'gaps', 'kpis'])
+@pytest.mark.parametrize('mutation', ['invalid-long-content', 'changed-source-row'])
+def test_structural_repair_refuses_invalid_or_changed_source(
+        structural_application, monkeypatch, key, mutation):
+    import copy
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_SCHEMAS, _canonicalize_provider_tables
+    sections, candidate = _structural_deficient_source(key)
+    before = copy.deepcopy(sections)
+    if mutation == 'invalid-long-content':
+        candidate = '## قسم غير مكتمل\n\n' + 'استجابة طويلة بلا جداول صالحة. ' * 20
+    else:
+        _, rows, _ = _canonicalize_provider_tables(
+            sections[key], PROVIDER_SECTION_SCHEMAS[key], lang='ar')
+        value = rows[0][1][{'pillars': 'initiative', 'gaps': 'description', 'kpis': 'owner'}[key]]
+        candidate = candidate.replace(value, value + ' بديل غير معتمد', 1)
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, key, _contract_context())
+    assert len(calls) == 1 and sections == before
+
+
+@pytest.mark.parametrize('mutation', ['accepted-guide', 'partial-action', 'wrong-association'])
+def test_structural_kpi_repair_preserves_valid_guides_and_partial_actions(
+        structural_application, monkeypatch, mutation):
+    import copy
+    sections, candidate = _structural_deficient_source('kpis')
+    sections['kpis'] = sections['kpis'].replace(
+        '| 4 | تحقق القياس 1-4 | سجل الخدمة | مالك القياس | دليل 1-4 |',
+        '| 4 | تحقق القياس 1-4 | سجل الخدمة | — | دليل 1-4 |')
+    before = copy.deepcopy(sections)
+    if mutation == 'accepted-guide':
+        candidate = candidate.replace('تحقق القياس 2-1', 'إجراء بديل للمؤشر الثاني')
+    elif mutation == 'partial-action':
+        candidate = candidate.replace('تحقق القياس 1-4', 'إجراء بديل للمؤشر الأول')
+    else:
+        candidate = candidate.replace('دليل تقييم المؤشر رقم 2:', 'دليل تقييم المؤشر رقم 22:')
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert sections == before
+
+
+def test_structural_kpi_repair_completes_incomplete_guide_without_changing_valid_guide(
+        structural_application, monkeypatch):
+    sections, complete = _structural_deficient_source('kpis')
+    sections['kpis'] = sections['kpis'].replace(
+        '| 4 | تحقق القياس 1-4 | سجل الخدمة | مالك القياس | دليل 1-4 |',
+        '| 4 | تحقق القياس 1-4 | سجل الخدمة | — | دليل 1-4 |')
+    valid_guide = sections['kpis'].split('#### دليل تقييم المؤشر رقم 2:', 1)[1].split(
+        '#### دليل تقييم المؤشر رقم 3:', 1)[0]
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: complete)
+    assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert sections['kpis'] == complete and valid_guide in sections['kpis']
+
+
+def test_structural_gap_repair_keeps_original_guide_associations(
+        structural_application, monkeypatch):
+    import copy
+    sections, candidate = _structural_deficient_source('gaps')
+    before = copy.deepcopy(sections)
+    candidate = candidate.replace('دليل تطبيق الفجوة 1:', 'دليل تطبيق الفجوة 11:', 1)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, 'gaps', _contract_context())
+    assert sections == before
+
+
+@pytest.mark.parametrize('key', ['gaps', 'kpis'])
+@pytest.mark.parametrize('guide_state', ['missing', 'incomplete'])
+def test_structural_repair_keeps_unique_main_ids_without_valid_guides(
+        structural_application, monkeypatch, key, guide_state):
+    import copy
+    import re
+    sections, candidate = _structural_deficient_source(key)
+    label = 'دليل تطبيق الفجوة' if key == 'gaps' else 'دليل تقييم المؤشر رقم'
+    pattern = r'^#### ' + label + r' 1:[^\n]*(?:\n.*?)(?=^####|\Z)'
+    def replace_guide(match):
+        return '' if guide_state == 'missing' else match[0].splitlines()[0] + '\n\nدليل غير مكتمل.\n\n'
+    sections[key] = re.sub(pattern, replace_guide, sections[key], count=1, flags=re.M | re.S)
+    before = copy.deepcopy(sections)
+    candidate = re.sub(r'^(\|\s*)1(\s*\|)', r'\g<1>21\2', candidate, count=1, flags=re.M)
+    candidate = candidate.replace(label + ' 1:', label + ' 21:', 1)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, key, _contract_context())
+    assert sections == before
+
+
+@pytest.mark.parametrize('key', ['gaps', 'kpis'])
+@pytest.mark.parametrize('identity_state', ['malformed', 'duplicate', 'nondecimal'])
+def test_structural_repair_can_correct_unaccepted_main_ids(
+        structural_application, monkeypatch, key, identity_state):
+    import re
+    sections, candidate = _structural_deficient_source(key)
+    if identity_state != 'duplicate':
+        invalid_id = '²' if identity_state == 'nondecimal' else 'invalid'
+        sections[key] = re.sub(r'^(\|\s*)1(\s*\|)', r'\g<1>' + invalid_id + r'\2',
+                               sections[key], count=1, flags=re.M)
+    else:
+        sections[key] = re.sub(r'^(\|\s*)2(\s*\|)', r'\g<1>1\2',
+                               sections[key], count=1, flags=re.M)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    assert _run_structural_repair(structural_application, sections, key, _contract_context())
+    assert sections[key] == candidate
+
+
+def test_structural_repair_retains_target_in_coverage_boundary(
+        structural_application, monkeypatch):
+    """Exercise the documented triple-return boundary, not a live CCC diagnosis.
+
+    The current CCC classifier is global. A section-specific triple supplied
+    at this interface must still not be collapsed into a framework/family pair.
+    """
+    import copy
+    sections, candidate = _structural_deficient_source('pillars')
+    qualifier = 'إثبات مستقل لإدارة هوية السحابة في الركائز.'
+    sections['pillars'] += '\n\n' + qualifier
+    before = copy.deepcopy(sections)
+    def coverage(payload, *args, **kwargs):
+        missing = [('CCC', 'cloud_iam', 'environment')]
+        if qualifier not in payload['pillars']:
+            missing.append(('CCC', 'cloud_iam', 'pillars'))
+        return missing
+    monkeypatch.setattr(structural_application, '_compute_missing_selected_framework_coverage', coverage)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, 'pillars', _contract_context())
+    assert sections == before
+
+
+def test_structural_kpi_repair_can_complete_malformed_step_id(
+        structural_application, monkeypatch):
+    sections, candidate = _structural_deficient_source('kpis')
+    sections['kpis'] = sections['kpis'].replace(
+        '| 4 | تحقق القياس 1-4 |', '| ² | تحقق القياس 1-4 |')
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+    assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert sections['kpis'] == candidate

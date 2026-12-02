@@ -224,6 +224,34 @@ def provider_section_contract(section_key, lang='ar'):
     return '\n'.join(lines)
 
 
+def provider_pillar_contract_defects(text, lang='ar'):
+    """Explain existing pillar blockers without returning source-cell text.
+
+    This is diagnostic only. The unchanged sufficiency predicate and final
+    compiler/DQS gates still make every acceptance decision.
+    """
+    defects = list(validate_provider_strategy_sections(
+        {'pillars': text}, lang=lang).get('pillars', []))
+    defects.extend(f'pillar_required_title_missing:{index}'
+                   for index, title in enumerate(REQUIRED_PILLAR_TITLES, 1)
+                   if title not in text)
+    safe_codes = {
+        'pillar_missing_capability_family', 'pillar_duplicate_narrative',
+        'pillar_framework_mapping_missing', 'pillar_initiative_count_invalid',
+        'weak_pillar_description', 'missing_evidence_artifact',
+        'pillar_owner_missing',
+    }
+    for diagnostic in check_pillar_positive_model(text, domain='cyber'):
+        code, _, detail = diagnostic.partition(':')
+        if code not in safe_codes:
+            code = 'pillar_positive_model_invalid'
+        elif code == 'pillar_initiative_count_invalid' and detail.isdecimal():
+            code += ':' + detail
+        # Other DQS suffixes may contain initiative names or source headings.
+        defects.append(code)
+    return list(dict.fromkeys(defects))[:32]
+
+
 def section_meets_provider_contract(section_key, text, lang='ar'):
     """Check the same source schema/minima; keep independent gates separate.
 

@@ -15726,6 +15726,84 @@ class ProviderTimeoutError(RuntimeError):
         super().__init__(msg)
 
 
+class TokenQuotaExceededError(RuntimeError):
+    """A strategy cannot treat an account quota refusal as generated text."""
+
+    code = 'token_quota_exceeded'
+
+    def __init__(self, used, limit, language='en'):
+        self.used = int(used)
+        self.limit = int(limit)
+        if language == 'ar':
+            message = (
+                'تم الوصول إلى حد الاستخدام. '
+                f'الاستخدام الحالي {self.used:,} من أصل {self.limit:,} رمز. '
+                'لم تُحفظ استراتيجية جديدة. يرجى التواصل مع المسؤول '
+                'لإتاحة الحصة قبل إعادة المحاولة.')
+        else:
+            message = (
+                f'Token quota exceeded: {self.used:,} of {self.limit:,} tokens used. '
+                'No new strategy was saved. Contact your administrator '
+                'to make quota available before retrying.')
+        super().__init__(message)
+
+
+def _raise_strategy_quota_if_blocked():
+    """Retain a real refusal across legacy best-effort exception handlers."""
+    try:
+        error = getattr(g, '_strategy_token_quota_error', None)
+    except RuntimeError:  # No request context, hence no request-scoped refusal.
+        return
+    if isinstance(error, TokenQuotaExceededError):
+        raise error
+
+
+def _check_strategy_token_quota(language='en'):
+    """Enforce the existing account limit; never reset or increase it."""
+    _raise_strategy_quota_if_blocked()
+    try:
+        user_id = session.get('user_id')
+    except RuntimeError:
+        return
+    if not user_id:
+        return
+    allowed, used, limit = check_token_quota(user_id)
+    if not allowed:
+        print(f'TOKEN LIMIT: user {user_id} at {used}/{limit}', flush=True)
+        error = TokenQuotaExceededError(used, limit, language)
+        g._strategy_token_quota_error = error
+        raise error
+
+
+def _strategy_quota_response(error):
+    return jsonify({
+        'success': False, 'strategy_id': None,
+        'error': str(error), 'error_code': error.code,
+        'limit_reached': True, 'used': error.used, 'limit': error.limit,
+        'retryable': False,
+    }), 429
+
+
+def _strategy_quota_boundary(function):
+    """Return the original quota cause even if a repair catches the exception.
+
+    The pre-insert guard separately prevents a partial strategy from being
+    persisted. A quota advisory is never admitted as provider section content.
+    """
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        try:
+            payload = request.get_json(silent=True)
+            language = payload.get('language', 'en') if isinstance(payload, dict) else 'en'
+            _check_strategy_token_quota(language)
+            response = function(*args, **kwargs)
+            _raise_strategy_quota_if_blocked()
+            return response
+        except TokenQuotaExceededError as error:
+            return _strategy_quota_response(error)
+    return guarded
+
+
 def _resolve_provider_timeout_excs(provider: str):
     """Return a tuple of exception classes that represent a provider timeout
     for the given provider key.  Imports are best-effort: if the SDK is not
@@ -15795,7 +15873,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     except RuntimeError:
         pass  # Outside request context (background thread)
     
-    if user_id:
+    if content_type == 'strategy':
+        _check_strategy_token_quota(language)
+    elif user_id:
         allowed, used, limit = check_token_quota(user_id)
         if not allowed:
             print(f"TOKEN LIMIT: user {user_id} at {used}/{limit}", flush=True)
@@ -19264,6 +19344,13 @@ def api_generate_strategy_async():
               f"domain={domain!r} task={_existing_tid[:8]}", flush=True)
         return jsonify({'task_id': _existing_tid, 'reused': True})
 
+    # Preserve an already-active task above; a new task must have account
+    # quota before any thread is queued. The provider rechecks during work.
+    try:
+        _check_strategy_token_quota(data.get('language', 'en'))
+    except TokenQuotaExceededError as error:
+        return _strategy_quota_response(error)
+
     create_background_task(task_id, user_id, domain)
 
     threading.Thread(
@@ -21817,7 +21904,7 @@ def _ts_is_placeholder(cell):
             return True
     return False
 
-def _ts_table_rows(text, header_re):
+def _ts_table_rows(text, header_re, skip_header=None):
     """Yield data rows (cell lists) for the table whose header matches header_re.
     Skips separator rows and stops at the first non-pipe line after header.
     """
@@ -21830,6 +21917,11 @@ def _ts_table_rows(text, header_re):
         # trace tags (e.g. <!-- trace:section=obj|src=diag --> ) don't
         # corrupt the cell count and cause row validation failures.
         s = _TRACE_STRIP_RE.sub('', ln).strip()
+        # An explicitly recognized companion table is not part of the
+        # requested main table, including when only a blank separates them.
+        if skip_header is not None and skip_header(s):
+            in_tbl = False
+            continue
         if not in_tbl:
             if header_re.match(s):
                 in_tbl = True
@@ -21905,8 +21997,21 @@ def count_substantive_kpis(kpis_text):
         r'^\|\s*#\s*\|\s*(?:KPI Description|وصف المؤشر|KPI|المؤشر|Metric)\s*\|',
         _ts_re.IGNORECASE,
     )
+    from release_engine_v3.rel32_compiler import (
+        _provider_column_indices, _provider_table_cells,
+    )
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+    formula_columns = REL32_TABLE_SCHEMAS['kpi_formula']['columns']
+
+    def is_formula_header(line):
+        if not _ts_re.match(r'^\|\s*#\s*\|', line):
+            return False
+        columns = _provider_table_cells(line)
+        return (len(columns) == len(formula_columns)
+                and _provider_column_indices(columns, formula_columns) is not None)
+
     n = 0
-    for cells in _ts_table_rows(kpis_text, hdr):
+    for cells in _ts_table_rows(kpis_text, hdr, skip_header=is_formula_header):
         if len(cells) < 4:
             continue
         if not cells[0].replace('.', '').isdigit():
@@ -27087,7 +27192,8 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
                'governance_pillar_injected': False}
     pillars = sections.get('pillars', '') or ''
     from release_engine_v3.pr146_provider_contract import (
-        provider_contract_enabled, section_meets_provider_contract,
+        provider_contract_enabled, provider_pillar_contract_defects,
+        section_meets_provider_contract,
     )
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
     contract_context = dict(request_context or {})
@@ -27171,6 +27277,9 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
         setattr(_err, 'section', 'pillars')
         raise _err
 
+    canonical_pillar_defects = (
+        provider_pillar_contract_defects(pillars, lang)
+        if canonical_contract else [])
     try:
         repaired = ai_repair_strategy_section(
             section_key='pillars',
@@ -27189,6 +27298,8 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
                 f'{_RICHNESS_MIN_PILLARS_LOCAL}'
                 f'(min_initiatives_per_pillar={_min_init_floor})'
                 + ('' if _gov_contract_ok else ',governance_pillar_missing')
+                + (f',canonical_pillar_defects={canonical_pillar_defects}'
+                   if canonical_pillar_defects else '')
             ),
             org_structure_is_none=bool(org_structure_is_none),
             min_rows=(PROVIDER_SECTION_MIN_ROWS['pillars']
@@ -27266,6 +27377,9 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
             f'{n_after}/{_RICHNESS_MIN_PILLARS_LOCAL} substantive '
             f'pillars and {_with_init}/{_RICHNESS_MIN_PILLARS_LOCAL} '
             f'with substantive initiative tables'
+            + (f'; canonical_pillar_defects='
+               f'{provider_pillar_contract_defects(repaired, lang)}'
+               if canonical_contract else '')
         )
         setattr(_err, 'section', 'pillars')
         raise _err
@@ -43211,6 +43325,157 @@ def _pr146_trace_repair_preserves_source(original, candidate, reference, lang):
                   if source_trace_link_is_valid(reference, row)]
     return (retained(counts(valid_main), counts(new_main))
             and retained(counts(valid_gaps), counts(new_gaps)))
+
+
+def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
+    """Retain valid source IDs and guides; allow incomplete guides to finish."""
+    def normalized(value):
+        return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
+
+    if section_key in ('gaps', 'kpis'):
+        from collections import Counter
+        from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+        schema, name_key = ('gap_main', 'gap') if section_key == 'gaps' else ('kpi_main', 'indicator')
+        def identities(text):
+            _, rows, _ = _canonicalize_provider_tables(
+                text, schema, lang=lang, preserve_row_numbers=True)
+            counts = Counter(row['row_num'] for _, row in rows)
+            # Malformed/duplicate IDs need repair; they are not accepted
+            # authority. A valid unique ID keeps its exact source-name pair
+            # even when its guide is absent or has no valid action cells.
+            return {(row['row_num'], normalized(row[name_key])) for _, row in rows
+                    if counts[row['row_num']] == 1 and row['row_num'].isdecimal()
+                    and int(row['row_num']) > 0}
+        if not identities(original).issubset(identities(candidate)):
+            return False
+
+    if section_key == 'gaps':
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        before = inspect_gap_guides(original, lang=lang, min_steps=1)
+        after = inspect_gap_guides(candidate, lang=lang, min_steps=1)
+        return all(normalized(block) == normalized(after.valid_guide_blocks.get(identity, ''))
+                   for identity, block in before.valid_guide_blocks.items())
+    if section_key != 'kpis':
+        return True
+
+    action_header = re.compile(
+        r'^\|\s*(?:الخطوة|Step)\s*\|\s*(?:الإجراء|Action)\s*\|'
+        r'\s*(?:الأداة\s*/\s*النظام|النظام\s*/\s*الأداة|الأداة|Tool\s*/\s*System|Tool)\s*\|'
+        r'\s*(?:المسؤول|Owner)\s*\|\s*(?:الناتج|المخرج|المخرجات|Output)\s*\|\s*$',
+        re.IGNORECASE)
+
+    def guide_sources(text):
+        # Bind actual main rows, retaining their original IDs. Formula
+        # companion rows and merely numbered headings supply no authority.
+        _, rows, _ = _canonicalize_provider_tables(
+            text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+        counts = Counter(row['row_num'] for _, row in rows)
+        main = {row['row_num']: row for _, row in rows if counts[row['row_num']] == 1}
+        result = {}
+        for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
+            group = 'num_ar' if match.group('num_ar') else 'num_en'
+            identity = match.group(group)
+            row = main.get(identity)
+            title = text[match.end(group):match.end()].lstrip(' :：-–')
+            if row is None or normalized(title) != normalized(row['indicator']):
+                continue
+            boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
+            end = match.end() + boundary.start() if boundary else len(text)
+            block = text[match.start():end].strip()
+            actions = list(_ts_table_rows(block, action_header))
+            steps = {}
+            for cells in actions:
+                if len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0:
+                    continue
+                facts = {i: normalized(cell) for i, cell in enumerate(cells[1:], 1)
+                         if not _ts_is_placeholder(cell)}
+                steps.setdefault(cells[0], []).append(facts)
+            formula = re.search(r'^(?:الصيغة|Formula)\s*:\s*(.+)$',
+                                re.sub(r'[*`]', '', block), re.MULTILINE | re.IGNORECASE)
+            complete = (len(actions) >= 4 and len(steps) == len(actions)
+                        and all(len(values) == 1 and len(values[0]) == 4
+                                for values in steps.values())
+                        and formula is not None
+                        and normalized(formula.group(1)) == normalized(row['formula']))
+            result.setdefault((identity, normalized(row['indicator'])), []).append(
+                {'raw': normalized(block), 'steps': steps, 'complete': complete})
+        return result
+
+    before, after = guide_sources(original), guide_sources(candidate)
+    for identity, blocks in before.items():
+        # Incomplete/duplicate blocks are not frozen as valid guides. Their
+        # known action cells remain tied to the original main-row identity.
+        protected = [block for block in blocks if any(
+            facts for values in block['steps'].values() for facts in values)]
+        if not protected:
+            continue
+        candidates = after.get(identity, [])
+        if len(candidates) != 1:
+            return False
+        target = candidates[0]
+        for block in protected:
+            if len(blocks) == 1 and block['complete'] and block['raw'] != target['raw']:
+                return False
+            for step, values in block['steps'].items():
+                target_values = target['steps'].get(step, [])
+                if len(target_values) != 1 or any(
+                        target_values[0].get(column) != value
+                        for facts in values for column, value in facts.items()):
+                    return False
+    return True
+
+
+def _pr146_repair_structural_provider_section(
+        sections, section_key, lang, context, *, validation_error=''):
+    """Use the existing structural slot once, with scoped source admission."""
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    requested = _pr146_requested_framework_snapshot(context)
+    selected = requested if requested is not None else context.get('frameworks')
+    domain = context.get('domain')
+    if (section_key not in ('pillars', 'gaps', 'kpis')
+            or not provider_contract_enabled(domain, lang, selected, context)):
+        return False
+    before = str(sections.get(section_key) or '')
+    if section_meets_provider_contract(section_key, before, lang):
+        return False
+    domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
+    candidate = ai_repair_strategy_section(
+        section_key=section_key, sections=sections, lang=lang,
+        domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
+        sector=context.get('sector') or 'Government',
+        maturity=context.get('maturity_level') or context.get('maturity') or '',
+        generation_mode=context['generation_mode'], request_context=context,
+        min_rows=PROVIDER_SECTION_MIN_ROWS[section_key],
+        org_structure_is_none=bool(context.get('org_structure_is_none')),
+        validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
+                          'substantive values, original gap/KPI identities and valid guides. '
+                          'Complete missing guide cells without rewriting existing action facts. '
+                          'Do not replace organisation-specific content with catalog text.'))
+    trial = dict(sections)
+    trial[section_key] = candidate
+    reason = None
+    if not section_meets_provider_contract(section_key, candidate, lang):
+        reason = 'canonical_contract_incomplete'
+    elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
+        reason = 'source_rows_removed_or_changed'
+    elif not _pr146_structural_guides_preserved(before, candidate, section_key, lang):
+        reason = 'source_identities_or_guide_facts_changed'
+    else:
+        before_missing = set(_compute_missing_selected_framework_coverage(
+            sections, selected, 'cyber', lang))
+        after_missing = set(_compute_missing_selected_framework_coverage(
+            trial, selected, 'cyber', lang))
+        if after_missing - before_missing:
+            reason = 'selected_framework_coverage_regressed'
+    if reason:
+        error = RepairError(f'structural_source_repair[{section_key}]: {reason}')
+        setattr(error, 'section', section_key)
+        raise error
+    sections[section_key] = candidate
+    return True
 
 
 def _pr146_repair_provider_source_sections(sections, lang, context):
@@ -61839,6 +62104,10 @@ def ai_repair_strategy_section(
     try:
         raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
                                   task_type="generate", content_type="strategy")
+    except TokenQuotaExceededError:
+        # Account exhaustion is terminal, not malformed provider content or
+        # a transient provider outage. Keep its typed cause intact.
+        raise
     except ProviderTimeoutError as _pte:
         # PR-5B.8C: convert provider timeouts to a RepairError tagged with
         # ``section`` so the existing ``except RepairError`` branches in
@@ -63539,6 +63808,7 @@ Write EXACTLY these two subsections for {org_name} ({domain} / {fw_short}) — n
 
 @app.route('/api/generate-strategy', methods=['POST'])
 @login_required
+@_strategy_quota_boundary
 def api_generate_strategy():
     """Generate strategy via AI."""
     _rl_ok, _rl_retry = check_generation_rate_limit('strategy')
@@ -63664,7 +63934,7 @@ def api_generate_strategy():
         _is_drafting     = _generation_mode == 'drafting'
         from release_engine_v3.pr146_provider_contract import (
             provider_contract_enabled, provider_section_contract,
-            provider_section_header,
+            provider_section_header, section_meets_provider_contract,
         )
         _provider_contract_context = dict(data)
         _provider_contract_context['generation_mode'] = _generation_mode
@@ -67979,6 +68249,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                 content = secs.get(sec_key, '').strip()
                 if not content:
                     continue  # Completeness gate handles truly empty sections
+                if _canonical_provider_contract and sec_key in ('pillars', 'gaps', 'kpis'):
+                    if not section_meets_provider_contract(sec_key, content, lang_code):
+                        broken[sec_key] = 'canonical_provider_contract_incomplete'
+                    continue
                 tables = _extract_md_tables(content)
                 _sec_group_reasons = []
 
@@ -68639,6 +68913,18 @@ The confidence score is based on a comprehensive assessment of the organization'
             _prompts = _SCHEMA_PROMPTS_AR if lang == 'ar' else _SCHEMA_PROMPTS_EN
             _ctx = dict(org=_org_v, domain=_domain_v, sector=_sector_v, fw=_fw_s)
             for _bsec, _reason in _struct_broken.items():
+                if _canonical_provider_contract and _bsec in ('pillars', 'gaps', 'kpis'):
+                    try:
+                        if _pr146_repair_structural_provider_section(
+                                sections, _bsec, lang, _provider_contract_context,
+                                validation_error=_reason):
+                            print(f"[STRATEGY] AI repair applied for '{_bsec}' "
+                                  "contract=canonical_provider_source", flush=True)
+                    except RepairError as _structural_error:
+                        _mark_synth_failed(_synth_status, _bsec, _structural_error)
+                        print(f"[STRATEGY] Structural source repair refused for '{_bsec}': "
+                              f"{_structural_error}", flush=True)
+                    continue
                 _num, _ten, _tar = _snum_map.get(_bsec, ('?', _bsec, _bsec))
                 _tmpl = _prompts.get(_bsec)
                 if _tmpl:
@@ -78494,6 +78780,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                 # exact content length being persisted (which is the SAME
                 # content later returned to preview and used for PDF/DOCX
                 # export via _canonical_content_from_db).
+                # No legacy best-effort repair catch may turn a real quota
+                # refusal into a saved partial document.
+                _raise_strategy_quota_if_blocked()
                 # PR-5B.8B Section E: coarse stage beacon — save_gate.
                 _bump_stage('save_gate')
                 print(
@@ -78619,6 +78908,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             session['user_id'], _strategy_id, data, sections,
                             data.get('diagnostic_id'), _generation_mode
                         )
+        except TokenQuotaExceededError:
+            # Do not reach action logging or task extraction after a
+            # pre-insert quota refusal was caught by this legacy save block.
+            raise
         except Exception as db_error:
             print(f"Database error: {db_error}")
         
