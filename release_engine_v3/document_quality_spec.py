@@ -168,6 +168,8 @@ GENERIC_RISK_TREATMENTS = (
 )
 
 MIN_PILLAR_DESC_WORDS = 8
+MIN_PILLAR_INITIATIVES = 3
+MAX_PILLAR_INITIATIVES = 5
 MIN_RISK_TREATMENT_WORDS = 8
 MIN_ROADMAP_ROWS = 10
 MAX_ROADMAP_ROWS = 14
@@ -757,7 +759,7 @@ def check_pillar_positive_model(
         # Non-cyber: per-chunk NCA ECC/DCC mapping is not required. Domain
         # frameworks are validated at section level below (and by isolation).
         inits = _parse_pillar_initiative_rows(chunk)
-        if len(inits) < 3 or len(inits) > 5:
+        if len(inits) < MIN_PILLAR_INITIATIVES or len(inits) > MAX_PILLAR_INITIATIVES:
             defects.append(f'pillar_initiative_count_invalid:{len(inits)}')
         for row in inits:
             if _arabic_word_count(row['description']) < MIN_PILLAR_DESC_WORDS:
@@ -1132,20 +1134,22 @@ def _evaluate_visible_route(
         *,
         route: str,
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         peer_row_counts: Optional[Dict[str, int]] = None,
         docx_reference: str = '',
         canonical_kpis: str = '',
         domain: str = '',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     from release_engine.arabic_language_gate import repair_rel3_arabic_canonical_text
     blob = repair_rel3_arabic_canonical_text(blob or '')
     docx_reference = repair_rel3_arabic_canonical_text(docx_reference or '')
     substance = evaluate_content_substance(
-        blob, route=route, pdf_bytes=pdf_bytes,
+        blob, route=route, pdf_bytes=pdf_bytes, docx_bytes=docx_bytes,
         peer_row_counts=peer_row_counts,
         docx_reference=docx_reference,
         canonical_kpis=canonical_kpis,
-        domain=domain)
+        domain=domain, source_traceability_reference=source_traceability_reference)
     pillar_dupes = check_pillar_duplicate_narratives(blob)
     pillar_generic = check_pillar_generic_outputs(blob)
     dup_metrics = check_duplicate_metric_labels(
@@ -1248,7 +1252,7 @@ def _evaluate_visible_route(
 def _evaluate_canonical_sections(
         sections: Dict[str, str],
         *,
-        domain: str = 'cyber') -> Dict[str, Any]:
+        domain: str = 'cyber', source_traceability_reference=None) -> Dict[str, Any]:
     """Positive model on canonical section markdown (pre-export)."""
     blob = '\n\n'.join(
         str(v) for v in (sections or {}).values() if isinstance(v, str))
@@ -1352,7 +1356,20 @@ def _evaluate_canonical_sections(
         'risk_count': len(risk_treatments),
     }
 
-    if _dcode == 'cyber':
+    if source_traceability_reference is not None:
+        from release_engine_v3.pr146_source_traceability import (
+            validate_source_reference, validate_source_traceability,
+        )
+        trace_bad = validate_source_reference(source_traceability_reference, sections, domain=_dcode)
+        if not trace_bad:
+            trace_bad = validate_source_traceability(
+                source_traceability_reference, (sections or {}).get('traceability', ''))
+        trace_ok = not trace_bad
+        trace_report = ([dict(row, passed=trace_ok) for row in
+                         source_traceability_reference.get('expected_rows', [])]
+                        if isinstance(source_traceability_reference, dict) else [])
+        blockers.extend(trace_bad)
+    elif _dcode == 'cyber':
         trace_bad = check_traceability_bad_mappings(blob)
         trace_report = build_traceability_mapping_report(blob, domain=_dcode)
         trace_ok = not trace_bad
@@ -1407,7 +1424,9 @@ def evaluate_document_quality(
         extracted_docx_text: str = '',
         extracted_pdf_text: str = '',
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         domain: str = 'cyber',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Single authority compiler for strategy document quality."""
     from release_engine_v3.domain_codes import normalize_domain_code
@@ -1419,20 +1438,56 @@ def evaluate_document_quality(
         elif isinstance(canonical_artifact, dict):
             sections.update(dict(canonical_artifact.get('sections') or {}))
 
-    canonical_eval = _evaluate_canonical_sections(sections, domain=dcode)
+    if source_traceability_reference is None and canonical_artifact is not None:
+        from release_engine_v3.pr146_source_traceability import source_traceability_from_artifact
+        source_traceability_reference = source_traceability_from_artifact(canonical_artifact)
+    source_scope_errors = []
+    if source_traceability_reference is not None and canonical_artifact is not None:
+        from release_engine_v3.pr146_source_traceability import validate_source_reference
+        scope = {}
+        for field, argument in (
+                ('domain', 'domain'), ('language', 'lang'),
+                ('document_type', 'document_type'), ('strategy_type', 'doc_subtype'),
+                ('selected_frameworks', 'selected_frameworks')):
+            if isinstance(canonical_artifact, dict):
+                if field not in canonical_artifact:
+                    continue
+                value = canonical_artifact[field]
+            elif hasattr(canonical_artifact, field):
+                value = getattr(canonical_artifact, field)
+            else:
+                continue
+            # A present but empty artifact field cannot borrow its identity
+            # from the reference. Compiler calls without an artifact retain
+            # their explicit, server-validated context.
+            scope[argument] = value if value is not None else (
+                [] if argument == 'selected_frameworks' else '')
+        if 'domain' in scope:
+            scope['domain'] = normalize_domain_code(scope['domain'], default='')
+        source_scope_errors = validate_source_reference(
+            source_traceability_reference, sections, **scope)
+        if source_scope_errors:
+            # Keep the source-aware path fail-closed for canonical and visible
+            # checks. None would incorrectly enable the legacy fallback.
+            source_traceability_reference = {}
+    canonical_eval = _evaluate_canonical_sections(
+        sections, domain=dcode, source_traceability_reference=source_traceability_reference)
     canonical_kpis = (sections or {}).get('kpis', '') or ''
 
     peer_counts: Dict[str, int] = {}
     route_evidence: Dict[str, Any] = {}
     if extracted_preview_text.strip():
         route_evidence['preview'] = _evaluate_visible_route(
-            extracted_preview_text, route='preview', domain=dcode)
+            extracted_preview_text, route='preview', domain=dcode,
+            source_traceability_reference=source_traceability_reference)
         peer_counts['preview'] = route_evidence['preview'].get(
             'roadmap_visible_row_count') or 0
     if extracted_docx_text.strip():
         route_evidence['docx'] = _evaluate_visible_route(
             extracted_docx_text, route='docx',
-            peer_row_counts=peer_counts, domain=dcode)
+            docx_bytes=docx_bytes,
+            peer_row_counts=peer_counts, domain=dcode,
+            source_traceability_reference=source_traceability_reference)
         peer_counts['docx'] = route_evidence['docx'].get(
             'roadmap_visible_row_count') or 0
     if extracted_pdf_text.strip() or pdf_bytes:
@@ -1441,7 +1496,7 @@ def evaluate_document_quality(
             pdf_bytes=pdf_bytes,
             peer_row_counts=peer_counts,
             docx_reference=extracted_docx_text,
-            domain=dcode)
+            domain=dcode, source_traceability_reference=source_traceability_reference)
         peer_counts['pdf'] = route_evidence['pdf'].get(
             'roadmap_visible_row_count') or 0
 
@@ -1455,12 +1510,13 @@ def evaluate_document_quality(
                 text,
                 route=route_name,
                 pdf_bytes=pdf_bytes if route_name == 'pdf' else b'',
+                docx_bytes=docx_bytes if route_name == 'docx' else b'',
                 peer_row_counts=peer_counts,
                 docx_reference=extracted_docx_text,
                 canonical_kpis=canonical_kpis,
-                domain=dcode)
+                domain=dcode, source_traceability_reference=source_traceability_reference)
 
-    blocking: List[str] = list(canonical_eval.get('blocking_errors') or [])
+    blocking: List[str] = source_scope_errors + list(canonical_eval.get('blocking_errors') or [])
     for route, ev in route_evidence.items():
         if not ev.get('content_substance_passed'):
             for err in ev.get('blocking_errors') or []:

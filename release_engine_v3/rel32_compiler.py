@@ -996,7 +996,7 @@ def _provider_column_indices(header: List[str], columns: Any) -> Optional[List[i
 
 
 def _canonicalize_provider_tables(
-        text: str, schema_id: str, *, lang: str,
+        text: str, schema_id: str, *, lang: str, preserve_row_numbers: bool = False,
 ) -> Tuple[str, List[Tuple[str, Dict[str, str]]], List[str]]:
     """Canonicalize structure while retaining every supplied semantic cell.
 
@@ -1060,7 +1060,7 @@ def _canonicalize_provider_tables(
                    for value in row.values()):
                 errors.append(f'rel32_provider_schema:{schema_id}:missing_value')
                 continue
-            if 'row_num' in row:
+            if 'row_num' in row and not preserve_row_numbers:
                 row['row_num'] = str(len(bound) + 1)
             bound.append((heading, row))
             values = [row[str(col['key'])].replace('|', r'\|') for col in selected_columns]
@@ -1074,6 +1074,11 @@ PROVIDER_SECTION_SCHEMAS = {
     'governance': 'governance', 'traceability': 'trace_fw_init',
 }
 
+PROVIDER_SECTION_MIN_ROWS = {
+    'vision': 8, 'pillars': 12, 'gaps': 10, 'roadmap': 12,
+    'kpis': 10, 'governance': 6, 'traceability': 8,
+}
+
 
 def validate_provider_strategy_sections(
         sections: Dict[str, str], *, lang: str = 'ar',
@@ -1083,15 +1088,13 @@ def validate_provider_strategy_sections(
     This is the same schema binding used at compile/freeze. It creates no
     replacement substance and performs no provider or application calls.
     """
-    minimum = {'vision': 8, 'pillars': 12, 'gaps': 10, 'roadmap': 12,
-               'kpis': 10, 'governance': 6, 'traceability': 8}
     defects: Dict[str, List[str]] = {}
     for key, schema in PROVIDER_SECTION_SCHEMAS.items():
         source = str((sections or {}).get(key) or '')
         _, rows, errors = _canonicalize_provider_tables(source, schema, lang=lang)
         if not rows:
             errors.append(f'rel32_provider_schema:{key}:missing_table')
-        elif len(rows) < minimum[key]:
+        elif len(rows) < PROVIDER_SECTION_MIN_ROWS[key]:
             errors.append(f'rel32_provider_schema:{key}:insufficient_rows:{len(rows)}')
         if key == 'gaps':
             _, treatments, treatment_errors = _canonicalize_provider_tables(
@@ -1104,7 +1107,7 @@ def validate_provider_strategy_sections(
             _, gap_rows, gap_errors = _canonicalize_provider_tables(
                 source, 'trace_fw_gap', lang=lang)
             errors.extend(gap_errors)
-            if len(gap_rows) < minimum[key]:
+            if len(gap_rows) < PROVIDER_SECTION_MIN_ROWS[key]:
                 errors.append('rel32_provider_schema:traceability:missing_gap_matrix')
         if errors:
             defects[key] = list(dict.fromkeys(errors))
@@ -1115,7 +1118,7 @@ def _preserve_provider_structured_sections(
         doc: CanonicalStrategyDocument,
         compiled_sections: Dict[str, str],
         provider_sections: Dict[str, str],
-        *, lang: str,
+        *, lang: str, source_traceability_reference=None,
 ) -> Tuple[Dict[str, str], List[str], List[str]]:
     """Bind accepted provider facts to the canonical model after legacy repairs.
 
@@ -1129,7 +1132,9 @@ def _preserve_provider_structured_sections(
     preserved: List[str] = []
     for key, schema in PROVIDER_SECTION_SCHEMAS.items():
         source = provider_sections.get(key, '')
-        text, grouped, errors = _canonicalize_provider_tables(source, schema, lang=lang)
+        text, grouped, errors = _canonicalize_provider_tables(
+            source, schema, lang=lang,
+            preserve_row_numbers=key == 'gaps' and source_traceability_reference is not None)
         blockers.extend(errors)
         if not grouped:
             blockers.append(f'rel32_provider_schema:{key}:missing_table')
@@ -1316,16 +1321,35 @@ def compile_canonical_strategy_document(
 
     provider_blockers: List[str] = []
     provider_preserved: List[str] = []
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, SourceTraceabilityError, bind_source_traceability_reference,
+        validate_source_reference,
+    )
+    source_trace_reference = ((backend.get(REFERENCE_KEY) or {})
+                              if REFERENCE_KEY in backend else None)
     if _provider_table_authority_enabled(domain, backend):
         provider_source = backend.get('provider_strategy_sections')
         if not isinstance(provider_source, dict):
             provider_source = ai_sections
         provider_source = rel32_string_sections(provider_source)
+        if source_trace_reference is not None:
+            provider_blockers.extend(validate_source_reference(
+                source_trace_reference, provider_source, domain=domain, lang=lang,
+                selected_frameworks=backend.get('selected_frameworks')))
+        reference_blockers = list(provider_blockers)
         legacy, provider_blockers, provider_preserved = _preserve_provider_structured_sections(
-            doc, legacy, provider_source, lang=lang)
+            doc, legacy, provider_source, lang=lang,
+            source_traceability_reference=source_trace_reference)
+        provider_blockers.extend(reference_blockers)
         doc.metadata['provider_table_authority'] = True
         doc.metadata['provider_preserved_sections'] = provider_preserved
         repairs.append('rel32:provider_structured_content_preserved')
+    if source_trace_reference is not None:
+        try:
+            source_trace_reference = bind_source_traceability_reference(source_trace_reference, legacy)
+            doc.metadata[REFERENCE_KEY] = source_trace_reference
+        except SourceTraceabilityError as exc:
+            provider_blockers.extend(exc.errors)
 
     doc.metadata['_compiled_sections'] = legacy
     doc.roadmap = tuple(_parse_roadmap_rows(legacy.get('roadmap', '')))
@@ -1344,7 +1368,9 @@ def compile_canonical_strategy_document(
         from release_engine_v3.document_quality_spec import (
             evaluate_document_quality,
         )
-        dqs = evaluate_document_quality(legacy_sections=legacy, domain=domain)
+        dqs = evaluate_document_quality(
+            legacy_sections=legacy, domain=domain,
+            source_traceability_reference=source_trace_reference)
         if not dqs.get('passed'):
             for err in dqs.get('blocking_errors') or []:
                 blockers.append(f'rel32_dqs:{err}')

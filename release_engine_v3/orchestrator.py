@@ -157,9 +157,19 @@ def rel3_export_with_evidence(
     # cached model before the final gate added its blockers.
     final_codes = ('selected_framework_coverage_missing:',
                    'rel32_provider_schema:', 'provider_source_repair_failed:',
-                   'sealed_artifact_hash_mismatch')
+                   'sealed_artifact_hash_mismatch', 'provider_source_traceability:')
     final_errors = [str(error) for error in artifact.blocking_errors
                     if any(code in str(error) for code in final_codes)]
+    from release_engine_v3.pr146_source_traceability import (
+        source_traceability_from_artifact, validate_source_reference,
+    )
+    source_trace_reference = source_traceability_from_artifact(artifact)
+    if source_trace_reference is not None:
+        final_errors.extend(validate_source_reference(
+            source_trace_reference, artifact.legacy_sections, require_bound=True,
+            domain=artifact.domain, lang=artifact.language,
+            document_type=artifact.document_type, doc_subtype=artifact.strategy_type,
+            selected_frameworks=artifact.selected_frameworks))
     provider_source = None
     if artifact.frozen and artifact.document_type == 'strategy':
         from release_engine_v3.rel32_compiler import (

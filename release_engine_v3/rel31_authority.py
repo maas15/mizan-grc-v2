@@ -2704,6 +2704,7 @@ def apply_rel31_authoritative_contract(
                     render_tree=tree,
                     extracted_preview_text=preview_export.preview_text or '',
                     extracted_docx_text=docx_text,
+                    docx_bytes=docx_export.docx_bytes or b'',
                     extracted_pdf_text=pdf_text,
                     pdf_bytes=pdf_bytes,
                     domain=domain,

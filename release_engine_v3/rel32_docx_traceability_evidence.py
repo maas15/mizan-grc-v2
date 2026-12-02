@@ -282,7 +282,14 @@ def evaluate_docx_traceability_evidence(
         *,
         frozen_traceability: str = '',
         artifact_complete: bool = False,
+        source_traceability_reference=None,
 ) -> Tuple[List[str], Dict[str, Any]]:
+    if source_traceability_reference is not None:
+        from release_engine_v3.pr146_source_traceability import evaluate_rendered_source_traceability
+        errors = evaluate_rendered_source_traceability(source_traceability_reference, blob)
+        return errors, {'evidence_traceability_parser_source': 'bound_accepted_source',
+                        'traceability_bad_mappings': errors,
+                        'post_renderer_traceability_mutated': bool(errors)}
     from release_engine.rel31_acceptance_checks import _trace_matrix_blob
 
     trace_blob = _trace_matrix_blob(blob or '')
