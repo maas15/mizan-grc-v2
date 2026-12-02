@@ -8,6 +8,7 @@ import pytest
 
 from release_engine_v3.pr146_gap_guides import (
     GapGuideError,
+    collapse_blank_lines_preserving_gap_guides,
     complete_missing_gap_guides,
     inspect_gap_guides,
 )
@@ -46,6 +47,97 @@ def _provider(calls, *, lang='ar'):
         calls.append(rows)
         return '\n\n'.join(_guide(row['gap_id'], row['gap_name'], lang=lang) for row in rows)
     return generate
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+@pytest.mark.parametrize('line_ending', ['\n', '\r\n'])
+def test_blank_line_cleanup_preserves_guide_bytes_and_cleans_exterior(lang, line_ending):
+    main, names = _main(1, lang=lang)
+    heading, table = _guide('1', names['1'], steps=1, lang=lang).split('\n\n', 1)
+    narrative = ('سياق المصدر الذي يجب الاحتفاظ به حرفياً.' if lang == 'ar'
+                 else 'Authored source context that must remain verbatim.')
+    guide = (heading + '  \n\n\n\n' + narrative + '  \n\n\n'
+             + table.replace('\n', '  \n') + '  ').replace('\n', line_ending)
+    source = ('\n\n\n' + main + '\n\n\n\n' + guide
+              + '\n\n\n\n---\n\n\n\n### Notes\n\n\n\nOutside the guide.\n\n\n')
+    expected = ('\n\n' + main + '\n\n' + guide
+                + '\n\n---\n\n### Notes\n\nOutside the guide.\n\n')
+    before = inspect_gap_guides(source, lang=lang)
+    assert before.complete
+    assert before.guides[0].raw == guide
+    assert before.guides[0].step_count == 1
+
+    cleaned = collapse_blank_lines_preserving_gap_guides(source, lang=lang)
+
+    assert cleaned == expected
+    after = inspect_gap_guides(cleaned, lang=lang)
+    assert after.complete
+    assert after.valid_guide_blocks == before.valid_guide_blocks
+    assert tuple(row.raw for row in after.rows) == tuple(row.raw for row in before.rows)
+    assert collapse_blank_lines_preserving_gap_guides(cleaned, lang=lang) == cleaned
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_blank_line_cleanup_preserves_valid_guides_with_partial_coverage(lang):
+    main, names = _main(3, lang=lang)
+    valid = _guide('1', names['1'], steps=1, lang=lang).replace('\n\n', '\n\n\n', 1)
+    partial = _guide('2', names['2'], steps=2, lang=lang).replace('مالك سحابي 2', '—', 1)
+    partial = partial.replace('\n\n', '\n\n\n', 1)
+    source = main + '\n\n\n' + valid + '\n\n\n' + partial
+    before = inspect_gap_guides(source, lang=lang)
+    assert before.main_rows_valid and not before.fatal_errors
+    assert before.valid_guide_ids == ('1',)
+    assert before.missing_guide_ids == ('2', '3')
+    assert before.guides[1].step_count == 1 and not before.guides[1].valid
+
+    cleaned = collapse_blank_lines_preserving_gap_guides(source, lang=lang)
+
+    assert cleaned == main + '\n\n' + valid + '\n\n' + partial.replace('\n\n\n', '\n\n')
+    after = inspect_gap_guides(cleaned, lang=lang)
+    assert after.valid_guide_blocks == before.valid_guide_blocks
+    assert after.missing_guide_ids == before.missing_guide_ids
+    assert after.errors == before.errors
+    assert collapse_blank_lines_preserving_gap_guides(cleaned, lang=lang) == cleaned
+
+
+@pytest.mark.parametrize('malformation', [
+    'duplicate_main_id', 'unknown_guide_id', 'mismatched_name',
+    'duplicate_guide_id', 'malformed_heading', 'incomplete_action',
+])
+def test_blank_line_cleanup_keeps_legacy_behavior_for_untrusted_guides(malformation):
+    main, names = _main(2)
+    guide = _guide('1', names['1'], steps=1).replace('\n\n', '\n\n\n', 1)
+    if malformation == 'duplicate_main_id':
+        main = main.replace('| 2 |', '| 1 |', 1)
+    elif malformation == 'unknown_guide_id':
+        guide = guide.replace('رقم 1:', 'رقم 9:', 1)
+    elif malformation == 'mismatched_name':
+        guide = guide.replace(names['1'], 'اسم غير مطابق', 1)
+    elif malformation == 'duplicate_guide_id':
+        guide += '\n\n\n' + guide
+    elif malformation == 'malformed_heading':
+        guide = guide.replace('#### ', '## ', 1)
+    else:
+        guide = guide.replace('مالك سحابي 1', '—', 1)
+    source = '\n\n\n' + main + '\n\n\n' + guide + '\n\n\n'
+    coverage = inspect_gap_guides(source)
+    assert coverage.errors
+    assert coverage.fatal_errors or not coverage.valid_guide_ids
+
+    cleaned = collapse_blank_lines_preserving_gap_guides(source)
+
+    assert cleaned == source.replace('\n\n\n', '\n\n')
+    assert '\n\n\n' not in cleaned
+    assert inspect_gap_guides(cleaned).errors == coverage.errors
+    assert collapse_blank_lines_preserving_gap_guides(cleaned) == cleaned
+
+
+@pytest.mark.parametrize('source,expected', [
+    ('', ''),
+    ('A\n\n\n\nB\n\n\n', 'A\n\nB\n\n'),
+])
+def test_blank_line_cleanup_without_gap_guides_uses_existing_behavior(source, expected):
+    assert collapse_blank_lines_preserving_gap_guides(source) == expected
 
 
 @pytest.mark.parametrize('existing_steps,verb', [(1, 'تنفيذ'), (3, 'تطبيق'), (3, 'معالجة')])

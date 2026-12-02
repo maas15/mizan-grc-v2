@@ -389,6 +389,31 @@ def inspect_gap_guides(markdown: str, *, lang: str = 'ar',
                             tuple(errors), tuple(fatal))
 
 
+def collapse_blank_lines_preserving_gap_guides(markdown: str, *, lang: str = 'ar') -> str:
+    """Apply legacy blank-line cleanup outside validated source-guide spans.
+
+    Existing guides need only one complete action row. Missing or incomplete
+    guides do not prevent preserving other valid guides, but fatal source or
+    identity errors prevent treating any span as an accepted guide. Preserve
+    each protected span verbatim, including its narrative and line endings;
+    this helper neither repairs content nor relaxes source validation.
+    """
+    coverage = inspect_gap_guides(markdown, lang=lang, min_steps=1)
+    if not coverage.main_rows_valid or coverage.fatal_errors:
+        return re.sub(r'\n{3,}', '\n\n', markdown)
+
+    pieces = []
+    cursor = 0
+    for guide in coverage.guides:
+        if not guide.valid:
+            continue
+        pieces.append(re.sub(r'\n{3,}', '\n\n', markdown[cursor:guide.start]))
+        pieces.append(guide.raw)
+        cursor = guide.end
+    pieces.append(re.sub(r'\n{3,}', '\n\n', markdown[cursor:]))
+    return ''.join(pieces)
+
+
 def _prompt(rows: tuple[GapRow, ...], *, lang: str,
             context: Mapping[str, Any], min_steps: int) -> str:
     columns = REL32_TABLE_SCHEMAS['gap_action']['columns']

@@ -474,6 +474,198 @@ def test_accepted_new_guides_cannot_change_before_final_audit(monkeypatch, mutat
     assert len(calls) == 1
 
 
+def test_completed_guides_keep_recorded_bytes_through_actual_dedupe_and_revalidation(
+        monkeypatch):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    original, specs, main, existing = _gaps(9)
+    sections = {"gaps": original}
+    context = _context()
+    calls = []
+
+    def provider(prompt, **kwargs):
+        batch = _requested(prompt)
+        calls.append(batch)
+        # This is valid provider output: blank space between a guide heading
+        # and its table does not remove any of the five required action fields.
+        return "\n\n".join(_guide(row).replace("\n\n", "\n\n\n", 1)
+                            for row in batch)
+
+    monkeypatch.setattr(application, "generate_ai_content", provider)
+    first = _synthesize(sections, context)
+    assert first["rebuilt"] and len(calls) == 2
+    state = context["_pr146_gap_guide_state"]
+    assert state["source_markdown"] == original
+    assert state["completed_guide_ids"] == tuple(
+        spec["gap_id"] for spec in specs[9:])
+    assert all("\n\n\n|" in block
+               for block in state["accepted_guide_blocks"].values())
+    recorded_state = copy.deepcopy(state)
+    before_tables = {}
+    for schema in ("gap_main", "gap_action"):
+        _, before_tables[schema], errors = _canonicalize_provider_tables(
+            sections["gaps"], schema, lang="ar")
+        assert not errors
+
+    # Exercise the real later pipeline transform, not the protection helper
+    # directly. Its cleanup must not invalidate the receipt it consumes next.
+    application.dedupe_arabic_section_families(sections, "ar")
+    after_dedupe = sections["gaps"]
+    coverage = inspect_gap_guides(after_dedupe, lang="ar", min_steps=4)
+    assert coverage.complete and coverage.row_count == 14
+    assert _main_rows(after_dedupe) == _main_rows(main)
+    assert all(after_dedupe.count(block) == 1 for block in existing)
+    assert all(coverage.valid_guide_blocks[gap_id] == block
+               for gap_id, block in recorded_state["accepted_guide_blocks"].items())
+    for schema, expected in before_tables.items():
+        _, actual, errors = _canonicalize_provider_tables(
+            after_dedupe, schema, lang="ar")
+        assert not errors and actual == expected
+
+    validation_kwargs = {
+        "source": state["source_markdown"],
+        "completed_guide_ids": state["completed_guide_ids"],
+        "accepted_guide_blocks": state["accepted_guide_blocks"],
+    }
+    assert application._pr146_gap_guide_content_issue(
+        after_dedupe, "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        **validation_kwargs) is None
+    assert application._pr146_gap_guide_content_valid(
+        after_dedupe, "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        **validation_kwargs)
+    second = _synthesize(sections, context)
+    assert not second["rebuilt"]
+    assert sections["gaps"] == after_dedupe
+    assert context["_pr146_gap_guide_state"] == recorded_state
+    status = {"gaps": "failed", "vision": "failed"}
+    assert application._pr146_reconcile_gap_synth_failure(
+        status, sections, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, context)
+    assert status == {"vision": "failed"}
+    assert not [defect for defect in _audit(
+        sections, synth_status=status, request_context=context) if defect[0] == "gaps"]
+    assert len(calls) == 2
+
+
+def test_one_step_source_guides_with_narrative_survive_actual_dedupe():
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+
+    original, _, main, _ = _gaps(14, steps=1)
+    original = original.replace(
+        "\n\n| الخطوة", "\n\n\nملاحظة تنفيذية معتمدة لمراجعة الضبط السحابي.\n\n\n| الخطوة")
+    sections = {"gaps": original}
+    context = _context()
+    assert not _synthesize(sections, context)["rebuilt"]
+    recorded_state = copy.deepcopy(context["_pr146_gap_guide_state"])
+    application.dedupe_arabic_section_families(sections, "ar")
+    coverage = inspect_gap_guides(sections["gaps"], lang="ar", min_steps=1)
+    original_coverage = inspect_gap_guides(original, lang="ar", min_steps=1)
+    assert coverage.complete and [guide.step_count for guide in coverage.guides] == [1] * 14
+    assert coverage.valid_guide_blocks == original_coverage.valid_guide_blocks
+    assert _main_rows(sections["gaps"]) == _main_rows(main)
+    assert not _synthesize(sections, context)["rebuilt"]
+    assert context["_pr146_gap_guide_state"] == recorded_state
+    assert application._pr146_gap_guide_content_issue(
+        sections["gaps"], "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        source=recorded_state["source_markdown"]) is None
+    assert not [defect for defect in _audit(
+        sections, request_context=context) if defect[0] == "gaps"]
+
+
+@pytest.mark.parametrize("mutation", ["owner", "action", "narrative", "deletion"])
+def test_dedupe_never_reauthorizes_changed_new_guide_and_reports_reason(
+        monkeypatch, capsys, mutation):
+    original, _, _, _ = _gaps(13)
+    sections = {"gaps": original}
+    context = _context()
+    calls = []
+
+    def provider(prompt, **kwargs):
+        batch = _requested(prompt)
+        calls.append(batch)
+        return "\n\n".join(_guide(row).replace("\n\n", "\n\n\n", 1)
+                            for row in batch)
+
+    monkeypatch.setattr(application, "generate_ai_content", provider)
+    _synthesize(sections, context)
+    state = context["_pr146_gap_guide_state"]
+    recorded_state = copy.deepcopy(state)
+    accepted = state["accepted_guide_blocks"]["14"]
+    if mutation == "owner":
+        changed = accepted.replace("مالك الضبط السحابي 14", "مالك بديل غير معتمد", 1)
+    elif mutation == "action":
+        changed = accepted.replace("تنفيذ اختبار 1", "إلغاء اختبار 1", 1)
+    elif mutation == "narrative":
+        changed = accepted + "\n\n\nملاحظة جديدة تغيّر نطاق اعتماد الضبط السحابي."
+    else:
+        changed = ""
+    sections["gaps"] = sections["gaps"].replace(accepted, changed, 1)
+    application.dedupe_arabic_section_families(sections, "ar")
+    after_dedupe = sections["gaps"]
+    assert context["_pr146_gap_guide_state"] == recorded_state
+    validation_kwargs = {
+        "source": state["source_markdown"],
+        "completed_guide_ids": state["completed_guide_ids"],
+        "accepted_guide_blocks": state["accepted_guide_blocks"],
+    }
+    expected_issue = ("guide_coverage_incomplete" if mutation == "deletion"
+                      else "accepted_guide_block_changed:14")
+    assert application._pr146_gap_guide_content_issue(
+        after_dedupe, "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        **validation_kwargs) == expected_issue
+    assert not application._pr146_gap_guide_content_valid(
+        after_dedupe, "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        **validation_kwargs)
+    assert any(defect[0] == "gaps" and defect[1] == "gap_guide_coverage_incomplete"
+               for defect in _audit(sections, request_context=context))
+    status = {"gaps": "failed", "vision": "failed"}
+    assert not application._pr146_reconcile_gap_synth_failure(
+        status, sections, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, context)
+    assert status == {"gaps": "failed", "vision": "failed"}
+
+    if mutation != "deletion":
+        # Coverage is still complete, so a subsequent tier must reject the
+        # changed receipt without generating replacement actions or hiding why.
+        capsys.readouterr()
+        with pytest.raises(application.RepairError):
+            _synthesize(sections, context)
+        logged = capsys.readouterr().out
+        assert "code=gap_guide_final_validation_failed" in logged
+        assert "accepted_guide_block_changed:14" in logged
+        assert "مالك بديل غير معتمد" not in logged
+        assert "إلغاء اختبار 1" not in logged
+        assert "ملاحظة جديدة" not in logged
+        assert sections["gaps"] == after_dedupe
+        assert context["_pr146_gap_guide_state"] == recorded_state
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mutation", ["owner", "narrative"])
+def test_original_source_guide_mutations_remain_blocked_after_dedupe(mutation):
+    original, _, _, blocks = _gaps(14, steps=1)
+    sections = {"gaps": original}
+    context = _context()
+    assert not _synthesize(sections, context)["rebuilt"]
+    recorded_state = copy.deepcopy(context["_pr146_gap_guide_state"])
+    if mutation == "owner":
+        changed = blocks[0].replace("مالك الضبط السحابي 1", "مالك أصلي تغيّر", 1)
+    else:
+        changed = blocks[0] + "\n\n\nملاحظة إضافية غير موجودة في المصدر المقبول."
+    sections["gaps"] = sections["gaps"].replace(blocks[0], changed, 1)
+    application.dedupe_arabic_section_families(sections, "ar")
+    assert application._pr146_gap_guide_content_issue(
+        sections["gaps"], "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        source=recorded_state["source_markdown"]) == "source_guide_block_changed:1"
+    assert not application._pr146_gap_guide_content_valid(
+        sections["gaps"], "ar", "Cyber Security", CANONICAL_FRAMEWORKS,
+        source=recorded_state["source_markdown"])
+    status = {"gaps": "failed"}
+    assert not application._pr146_reconcile_gap_synth_failure(
+        status, sections, "ar", "Cyber Security", CANONICAL_FRAMEWORKS, context)
+    assert status == {"gaps": "failed"}
+    assert context["_pr146_gap_guide_state"] == recorded_state
+
+
 def test_final_guide_audit_uses_original_frameworks_when_derived_list_is_narrowed():
     original, _, _, _ = _gaps(13)
     context = _context()

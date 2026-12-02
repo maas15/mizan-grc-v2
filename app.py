@@ -26604,51 +26604,71 @@ def _pr146_validate_gap_guide_domain(text, lang, domain_context):
         raise RepairError('gap_guides: forbidden cross-domain content')
 
 
-def _pr146_gap_guide_content_valid(text, lang, domain, selected_frameworks,
+def _pr146_gap_guide_content_issue(text, lang, domain, selected_frameworks,
                                   source=None, min_rows=None,
                                   completed_guide_ids=(), accepted_guide_blocks=None):
-    """Prove current guide identity, schema, domain and source preservation."""
+    """Return a content-free rejection code, or None after every proof passes."""
     from release_engine_v3.pr146_gap_guides import inspect_gap_guides
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     coverage = inspect_gap_guides(text, lang=lang, min_steps=1)
-    if (not coverage.complete
-            or coverage.row_count < (min_rows or _RICHNESS_MIN_GAP_ROWS)):
-        return False
+    if not coverage.complete:
+        return 'guide_coverage_incomplete'
+    if coverage.row_count < (min_rows or _RICHNESS_MIN_GAP_ROWS):
+        return 'main_rows_below_minimum'
     _, rows, errors = _canonicalize_provider_tables(text, 'gap_main', lang=lang)
     _, actions, action_errors = _canonicalize_provider_tables(text, 'gap_action', lang=lang)
-    if errors or action_errors or len(rows) != coverage.row_count:
-        return False
+    if errors:
+        return 'main_schema_invalid'
+    if action_errors:
+        return 'action_schema_invalid'
+    if len(rows) != coverage.row_count:
+        return 'main_row_count_mismatch'
     if any(not any(row['gap'] in heading for heading, _ in actions)
            for _, row in rows):
-        return False
+        return 'action_heading_identity_mismatch'
     try:
         _pr146_validate_gap_guide_domain(text, lang, get_strategy_domain_context(
             domain, lang, selected_frameworks=selected_frameworks))
     except (RepairError, DomainResolutionError):
-        return False
+        return 'guide_domain_invalid'
     required_new_ids = set(completed_guide_ids or ())
     if source is not None:
         original = inspect_gap_guides(source, lang=lang, min_steps=1)
-        if (not original.main_rows_valid or original.gap_ids != coverage.gap_ids
-                or tuple(row.cells for row in original.rows) != tuple(
-                    row.cells for row in coverage.rows)
-                or any(coverage.valid_guide_blocks.get(gap_id) != block
-                       for gap_id, block in original.valid_guide_blocks.items())
-                or not _pr146_provider_rows_preserved(source, text, 'gaps', lang)):
-            return False
+        if not original.main_rows_valid:
+            return 'original_main_rows_invalid'
+        if original.gap_ids != coverage.gap_ids:
+            return 'source_gap_ids_changed'
+        if tuple(row.cells for row in original.rows) != tuple(
+                row.cells for row in coverage.rows):
+            return 'source_main_cells_changed'
+        for gap_id, block in original.valid_guide_blocks.items():
+            if coverage.valid_guide_blocks.get(gap_id) != block:
+                return 'source_guide_block_changed:' + str(gap_id)
+        if not _pr146_provider_rows_preserved(source, text, 'gaps', lang):
+            return 'source_provider_rows_changed'
         # A guide absent or invalid in the accepted source is new work, even
         # when a later stage supplied it outside this completion callback.
         required_new_ids.update(original.missing_guide_ids)
     current_guides = {guide.gap_id: guide for guide in coverage.guides}
-    if any(gap_id not in current_guides or current_guides[gap_id].step_count < 4
-           for gap_id in required_new_ids):
-        return False
+    for gap_id in sorted(required_new_ids, key=str):
+        if gap_id not in current_guides or current_guides[gap_id].step_count < 4:
+            return 'completed_guide_steps_invalid:' + str(gap_id)
     # Retain newly accepted action/owner/timeframe/output cells as strictly
     # as the original valid guides; a same-size rewrite is still a mutation.
-    if any(coverage.valid_guide_blocks.get(gap_id) != block
-           for gap_id, block in (accepted_guide_blocks or {}).items()):
-        return False
-    return True
+    for gap_id, block in (accepted_guide_blocks or {}).items():
+        if coverage.valid_guide_blocks.get(gap_id) != block:
+            return 'accepted_guide_block_changed:' + str(gap_id)
+    return None
+
+
+def _pr146_gap_guide_content_valid(text, lang, domain, selected_frameworks,
+                                  source=None, min_rows=None,
+                                  completed_guide_ids=(), accepted_guide_blocks=None):
+    """Prove current guide identity, schema, domain and source preservation."""
+    return _pr146_gap_guide_content_issue(
+        text, lang, domain, selected_frameworks, source=source, min_rows=min_rows,
+        completed_guide_ids=completed_guide_ids,
+        accepted_guide_blocks=accepted_guide_blocks) is None
 
 
 def _pr146_reconcile_gap_synth_failure(synth_status, sections, lang, domain,
@@ -26832,12 +26852,17 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                 for gap_id in result.completed_ids:
                     accepted_blocks.setdefault(
                         gap_id, result.coverage.valid_guide_blocks[gap_id])
-                if not _pr146_gap_guide_content_valid(
+                validation_issue = _pr146_gap_guide_content_issue(
                         result.markdown, lang, domain, selected,
                         source=state['source_markdown'], min_rows=_effective_min_gaps,
                         completed_guide_ids=completed_ids,
-                        accepted_guide_blocks=accepted_blocks):
-                    raise RepairError('gap_guides: completed source failed final validation')
+                        accepted_guide_blocks=accepted_blocks)
+                if validation_issue is not None:
+                    raise GapGuideError(
+                        'gap_guide_final_validation_failed',
+                        errors=(validation_issue,),
+                        pending_ids=result.coverage.missing_guide_ids,
+                        calls_used=result.calls_used)
             except Exception as exc:
                 # No candidate is assigned on partial completion, schema,
                 # source-preservation, domain, provider or budget failure.
@@ -58172,9 +58197,17 @@ def dedupe_arabic_section_families(sections, lang):
             summary.setdefault('tables_collapsed', []).append(sec_key)
             sections[sec_key] = new_text
 
-    # Step 5: collapse 3+ consecutive blank lines created by removals.
+    # Step 5: collapse blank lines outside valid gap guides. Accepted guide
+    # spans are immutable, including their internal Markdown whitespace.
     for k in list(sections.keys()):
-        sections[k] = _ts_re.sub(r'\n{3,}', '\n\n', sections.get(k, '') or '')
+        text = sections.get(k, '') or ''
+        if k == 'gaps':
+            from release_engine_v3.pr146_gap_guides import (
+                collapse_blank_lines_preserving_gap_guides,
+            )
+            sections[k] = collapse_blank_lines_preserving_gap_guides(text, lang=lang)
+        else:
+            sections[k] = _ts_re.sub(r'\n{3,}', '\n\n', text)
 
     return summary
 
