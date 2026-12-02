@@ -49,6 +49,161 @@ def _provider(calls, *, lang='ar'):
     return generate
 
 
+@pytest.mark.parametrize('verb', ['تنفيذ', 'معالجة'])
+@pytest.mark.parametrize('steps', [1, 3, 'observed'],
+                         ids=['existing-one-step', 'existing-three-steps', 'ten-guides-52-steps'])
+def test_completeness_accepts_structurally_valid_guide_synonyms(verb, steps):
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        evaluate_rel32_final_strategy_completeness,
+    )
+
+    main, names = _main(10)
+    counts = [5] * 8 + [6] * 2 if steps == 'observed' else [steps] * 10
+    source = main + '\n\n' + '\n\n'.join(
+        _guide(gap_id, name, verb=verb, steps=count)
+        for (gap_id, name), count in zip(names.items(), counts))
+    sections = {'gaps': source}
+    before = dict(sections)
+    coverage = inspect_gap_guides(source)
+    assert coverage.complete and [guide.step_count for guide in coverage.guides] == counts
+    result = evaluate_rel32_final_strategy_completeness(
+        sections, lang='ar', domain='cyber')
+    assert 'gaps:gap_table' in result['sections_present_after']
+    assert 'gaps:gap_guides' in result['sections_present_after']
+    assert 'gaps:gap_guides' not in result['missing_sections_after']
+    assert not result['saved_content_complete']  # Other mandatory sections are absent.
+    assert sections == before
+    assert inspect_gap_guides(sections['gaps']).valid_guide_blocks == coverage.valid_guide_blocks
+
+
+@pytest.mark.parametrize('defect', [
+    'missing_guide', 'heading_only', 'no_steps', 'empty_action', 'empty_owner',
+    'empty_timeframe', 'empty_output', 'wrong_timeframe_header', 'wrong_name',
+    'unknown_id', 'duplicate_guide', 'duplicate_main_id',
+])
+def test_completeness_synonym_fallback_rejects_invalid_guide_coverage(defect):
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        evaluate_rel32_final_strategy_completeness,
+    )
+
+    main, names = _main(10)
+    guides = [_guide(gap_id, name, steps=1) for gap_id, name in names.items()]
+    if defect == 'missing_guide':
+        guides.pop()
+    elif defect == 'heading_only':
+        guides[0] = guides[0].split('\n', 1)[0]
+    elif defect == 'no_steps':
+        guides[0] = _guide('1', names['1'], steps=0)
+    elif defect.startswith('empty_'):
+        field = {'empty_action': 'اختبار ضابط NCA CCC 1.1',
+                 'empty_owner': 'مالك سحابي 1',
+                 'empty_timeframe': 'الأسبوع 1',
+                 'empty_output': 'سجل تحقق مصدر 1.1'}[defect]
+        guides[0] = guides[0].replace(field, '—', 1)
+    elif defect == 'wrong_timeframe_header':
+        guides[0] = guides[0].replace('الإطار الزمني', 'الإطار المرتبط', 1)
+    elif defect == 'wrong_name':
+        guides[0] = guides[0].replace(names['1'], 'فجوة أخرى غير مقبولة', 1)
+    elif defect == 'unknown_id':
+        guides[0] = guides[0].replace('رقم 1:', 'رقم 999:', 1)
+    elif defect == 'duplicate_guide':
+        guides.append(guides[0])
+    elif defect == 'duplicate_main_id':
+        main = main.replace('| 2 |', '| 1 |', 1)
+    source = main + '\n\n' + '\n\n'.join(guides)
+    assert not inspect_gap_guides(source).complete
+    sections = {'gaps': source}
+    result = evaluate_rel32_final_strategy_completeness(sections, lang='ar', domain='cyber')
+    assert 'gaps:gap_guides' in result['missing_sections_after']
+    assert 'rel32_mandatory_section_missing:gaps:gap_guides' in result['blocking_errors']
+    assert sections == {'gaps': source}
+
+
+@pytest.mark.parametrize('lang,domain', [
+    ('ar', 'data'), ('ar', 'dt'), ('ar', 'ai'), ('ar', 'erm'), ('ar', 'global'),
+    ('ar', ''), ('en', 'cyber'),
+])
+def test_completeness_synonym_fallback_keeps_other_contexts_unchanged(lang, domain):
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        evaluate_rel32_final_strategy_completeness,
+        filter_rel32_stale_blocking_errors, refine_stale_legacy_issues_after_final_compile,
+    )
+
+    main, names = _main(10)
+    source = main + '\n\n' + '\n\n'.join(
+        _guide(gap_id, name, steps=1) for gap_id, name in names.items())
+    assert inspect_gap_guides(source).complete
+    result = evaluate_rel32_final_strategy_completeness(
+        {'gaps': source}, lang=lang, domain=domain)
+    assert 'gaps:gap_guides' in result['missing_sections_after']
+    kept, cleared = refine_stale_legacy_issues_after_final_compile(
+        {'gaps': source}, ['gap_guidance_missing'], lang=lang, completeness=result)
+    assert kept == ['gap_guidance_missing'] and cleared == []
+    blocker = 'final_quality_gate_failed:gap_guidance_missing'
+    kept, cleared = filter_rel32_stale_blocking_errors(
+        [blocker], {'gaps': source}, lang=lang, completeness=result)
+    assert kept == [blocker] and cleared == []
+
+
+@pytest.mark.parametrize('lang,domain', [
+    ('ar', 'cyber'), ('ar', 'data'), ('en', 'cyber'), ('en', 'data'),
+])
+def test_completeness_keeps_existing_catalog_and_english_guide_acceptance(lang, domain):
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        evaluate_rel32_final_strategy_completeness,
+    )
+
+    main, names = _main(10, lang=lang)
+    # The catalog path historically emits five one-step تطبيق guides.
+    source = main + '\n\n' + '\n\n'.join(
+        _guide(gap_id, name, steps=1, lang=lang, verb='تطبيق')
+        for gap_id, name in list(names.items())[:5])
+    assert not inspect_gap_guides(source, lang=lang).complete
+    result = evaluate_rel32_final_strategy_completeness(
+        {'gaps': source}, lang=lang, domain=domain)
+    assert 'gaps:gap_guides' in result['sections_present_after']
+
+
+@pytest.mark.parametrize('verb', ['تنفيذ', 'معالجة'])
+def test_completeness_full_provider_compile_preserves_synonym_source(verb):
+    from copy import deepcopy
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        compile_complete_cyber_ar_technical_strategy,
+        filter_rel32_stale_blocking_errors, refine_stale_legacy_issues_after_final_compile,
+    )
+    from tests.fixtures.pr146_provider_strategy import SELECTED_FRAMEWORKS, provider_sections
+
+    source = provider_sections()
+    source['gaps'] = source['gaps'].replace('دليل تطبيق الفجوة', f'دليل {verb} الفجوة')
+    before = deepcopy(source)
+    accepted = inspect_gap_guides(source['gaps'])
+    assert accepted.complete
+    result = compile_complete_cyber_ar_technical_strategy(source, request_context={
+        'lang': 'ar', 'domain': 'cyber', 'generation_mode': 'consulting',
+        'selected_frameworks': list(SELECTED_FRAMEWORKS),
+        'flags': {'rel3': True, 'rel31': True, 'rel32': True},
+    })
+    # Completeness must not clear the independent Arabic wording gate.
+    other_blockers = ['rel32_dqs:arabic_canonical_invalid'] if verb == 'معالجة' else []
+    assert result.blocking_errors == other_blockers
+    assert result.passed == (not other_blockers)
+    completeness = result.diagnostics['final_strategy_completeness']
+    assert completeness['saved_content_complete']
+    assert completeness['missing_sections_after'] == []
+    assert source == before
+    assert inspect_gap_guides(result.legacy_sections['gaps']).valid_guide_blocks == (
+        accepted.valid_guide_blocks)
+    issues = ['gap_guidance_missing']
+    kept, cleared = refine_stale_legacy_issues_after_final_compile(
+        result.legacy_sections, issues, lang='ar', completeness=completeness)
+    assert kept == [] and cleared == issues
+    stale = 'final_quality_gate_failed:gap_guidance_missing'
+    blockers = other_blockers + [stale]
+    kept, cleared = filter_rel32_stale_blocking_errors(
+        blockers, result.legacy_sections, lang='ar', completeness=completeness)
+    assert kept == other_blockers and cleared == [stale]
+
+
 @pytest.mark.parametrize('lang', ['ar', 'en'])
 @pytest.mark.parametrize('line_ending', ['\n', '\r\n'])
 def test_blank_line_cleanup_preserves_guide_bytes_and_cleans_exterior(lang, line_ending):

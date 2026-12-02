@@ -73,7 +73,8 @@ def _objectives_table_valid(vision: str) -> bool:
     return _count_table_rows(blob, 5) >= 8
 
 
-def _section_check(body: str, kind: str, domain: str = 'cyber') -> bool:
+def _section_check(body: str, kind: str, domain: str = 'cyber',
+                   *, lang: str = 'ar') -> bool:
     if not (body or '').strip():
         return False
     if kind == 'so_table':
@@ -85,7 +86,18 @@ def _section_check(body: str, kind: str, domain: str = 'cyber') -> bool:
     if kind == 'gap_table':
         return 'الفجوة' in body and _count_table_rows(body, 4) >= 10
     if kind == 'gap_guides':
-        return bool(re.search(r'دليل\s+تطبيق|Implementation Guide', body, re.I))
+        legacy = bool(re.search(r'دليل\s+تطبيق|Implementation Guide', body, re.I))
+        if legacy or lang != 'ar':
+            return legacy
+        from release_engine_v3.domain_codes import normalize_domain_code
+        if normalize_domain_code(str(domain or ''), default='') != 'cyber':
+            return False
+        # Preserve legacy catalog/English behavior. Additional Arabic cyber
+        # headings require full structural coverage without rewriting source.
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        # Existing guides require one complete step; new-response four-step
+        # validation and accepted-source guards remain separate and unchanged.
+        return inspect_gap_guides(body, lang=lang, min_steps=1).complete
     if kind == 'roadmap_table':
         from release_engine_v3.rel32_registries import resolve_roadmap_families
         min_rows = max(10, len(resolve_roadmap_families(domain)))
@@ -131,7 +143,7 @@ def evaluate_rel32_final_strategy_completeness(
     for key, _label, kind in _MANDATORY_CHECKS:
         body = secs.get(key, '') or ''
         token = f'{key}:{kind}'
-        ok = _section_check(body, kind, domain=domain)
+        ok = _section_check(body, kind, domain=domain, lang=lang)
         if kind in ('so_table', 'gap_table', 'roadmap_table', 'kpi_table',
                     'gov_table', 'trace_table'):
             row_counts[token] = _count_table_rows(
@@ -144,7 +156,7 @@ def evaluate_rel32_final_strategy_completeness(
     stale_before = list(stale_issues_before or [])
     stale_after = [
         i for i in stale_before
-        if not _stale_issue_cleared(i, secs, lang, complete)]
+        if not _stale_issue_cleared(i, secs, lang, complete, domain=domain)]
     return {
         'strategy_id': strategy_id,
         'domain': domain,
@@ -173,7 +185,8 @@ def evaluate_rel32_final_strategy_completeness(
 
 
 def _stale_issue_cleared(
-        issue: str, sections: Dict[str, str], lang: str, complete: bool) -> bool:
+        issue: str, sections: Dict[str, str], lang: str, complete: bool,
+        *, domain: str = 'cyber') -> bool:
     if not complete:
         return False
     base = (issue or '').split(':')[0]
@@ -184,7 +197,8 @@ def _stale_issue_cleared(
     if base == 'kpi_assessment_guides_missing':
         return kpi_assessment_guides_present(sections.get('kpis', ''))
     if base == 'gap_guidance_missing':
-        return _section_check(sections.get('gaps', ''), 'gap_guides')
+        return _section_check(
+            sections.get('gaps', ''), 'gap_guides', domain=domain, lang=lang)
     if base in ('confidence_score_missing', 'confidence_score_repair_failed'):
         return bool(re.search(
             r'(?:Confidence\s+Score|درجة\s+الثقة)\s*[:\*]*\s*\d+\s*%',
@@ -212,7 +226,8 @@ def refine_stale_legacy_issues_after_final_compile(
     if comp.get('saved_content_complete'):
         after = [
             i for i in before
-            if not _stale_issue_cleared(i, sections, lang, True)]
+            if not _stale_issue_cleared(
+                i, sections, lang, True, domain=str(comp.get('domain') or ''))]
         # Re-audit: only keep issues that are NOT stale artifact blockers
         after = [i for i in after if i not in _STALE_ISSUE_BASES
                  and not str(i).startswith('strategic_objectives_incomplete_row:')]
@@ -241,7 +256,8 @@ def filter_rel32_stale_blocking_errors(
         if code.startswith('final_quality_gate_failed:'):
             code = code.split(':', 1)[1]
         base = code.split(':')[0]
-        if _stale_issue_cleared(base, sections, lang, True):
+        if _stale_issue_cleared(
+                base, sections, lang, True, domain=str(comp.get('domain') or '')):
             cleared.append(err)
             continue
         if base.startswith('strategic_objectives_incomplete_row'):
