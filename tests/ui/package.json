@@ -1,0 +1,12 @@
+{
+  "name": "mizan-grc-ui-regressions",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Test-only Markdown parser for the shipped preview and History regressions",
+  "devDependencies": {
+    "marked": "17.0.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

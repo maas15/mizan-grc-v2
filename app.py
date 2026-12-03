@@ -2679,7 +2679,7 @@ TRANSLATIONS = {
         "password": "Password",
         "welcome": "Welcome to Enterprise GRC Platform",
         "welcome_sub": "Secure • Compliant • Intelligent",
-        "disclaimer": "AI-generated content. Verify with professionals. This app does not save or store your data.",
+        "disclaimer": "AI-generated content. Review it with qualified professionals before use. Account information and saved documents are stored to provide the service.",
         "no_sensitive": "Do not enter sensitive or confidential data",
         "usage_limit": "Usage Limit",
         "usage_reached": "You have reached your limit for this feature",
@@ -2884,7 +2884,7 @@ TRANSLATIONS = {
         "password": "كلمة المرور",
         "welcome": "مرحباً بك في منصة حوكمة المؤسسات",
         "welcome_sub": "آمن • ممتثل • ذكي",
-        "disclaimer": "محتوى مُنشأ بالذكاء الاصطناعي. يُرجى التحقق مع المختصين. هذا التطبيق لا يحفظ أو يخزن بياناتك.",
+        "disclaimer": "محتوى مُنشأ بالذكاء الاصطناعي. يُرجى مراجعته مع المختصين قبل استخدامه. تُحفظ معلومات الحساب والمستندات المحفوظة لتقديم الخدمة.",
         "no_sensitive": "لا تدخل بيانات حساسة أو سرية",
         "usage_limit": "حد الاستخدام",
         "usage_reached": "لقد وصلت إلى الحد الأقصى لهذه الميزة",
@@ -14912,8 +14912,9 @@ def _prepare_final_render_text(text, lang='ar'):
         from professional_strategy_render import (
             prepare_final_render_text,
             saved_docx_fidelity_rendering,
+            frozen_provider_fidelity_rendering,
         )
-        if saved_docx_fidelity_rendering():
+        if saved_docx_fidelity_rendering() or frozen_provider_fidelity_rendering():
             return str(text or '').strip()
         out = prepare_final_render_text(text or '', lang)
     except Exception:  # noqa: BLE001
@@ -15725,6 +15726,84 @@ class ProviderTimeoutError(RuntimeError):
         super().__init__(msg)
 
 
+class TokenQuotaExceededError(RuntimeError):
+    """A strategy cannot treat an account quota refusal as generated text."""
+
+    code = 'token_quota_exceeded'
+
+    def __init__(self, used, limit, language='en'):
+        self.used = int(used)
+        self.limit = int(limit)
+        if language == 'ar':
+            message = (
+                'تم الوصول إلى حد الاستخدام. '
+                f'الاستخدام الحالي {self.used:,} من أصل {self.limit:,} رمز. '
+                'لم تُحفظ استراتيجية جديدة. يرجى التواصل مع المسؤول '
+                'لإتاحة الحصة قبل إعادة المحاولة.')
+        else:
+            message = (
+                f'Token quota exceeded: {self.used:,} of {self.limit:,} tokens used. '
+                'No new strategy was saved. Contact your administrator '
+                'to make quota available before retrying.')
+        super().__init__(message)
+
+
+def _raise_strategy_quota_if_blocked():
+    """Retain a real refusal across legacy best-effort exception handlers."""
+    try:
+        error = getattr(g, '_strategy_token_quota_error', None)
+    except RuntimeError:  # No request context, hence no request-scoped refusal.
+        return
+    if isinstance(error, TokenQuotaExceededError):
+        raise error
+
+
+def _check_strategy_token_quota(language='en'):
+    """Enforce the existing account limit; never reset or increase it."""
+    _raise_strategy_quota_if_blocked()
+    try:
+        user_id = session.get('user_id')
+    except RuntimeError:
+        return
+    if not user_id:
+        return
+    allowed, used, limit = check_token_quota(user_id)
+    if not allowed:
+        print(f'TOKEN LIMIT: user {user_id} at {used}/{limit}', flush=True)
+        error = TokenQuotaExceededError(used, limit, language)
+        g._strategy_token_quota_error = error
+        raise error
+
+
+def _strategy_quota_response(error):
+    return jsonify({
+        'success': False, 'strategy_id': None,
+        'error': str(error), 'error_code': error.code,
+        'limit_reached': True, 'used': error.used, 'limit': error.limit,
+        'retryable': False,
+    }), 429
+
+
+def _strategy_quota_boundary(function):
+    """Return the original quota cause even if a repair catches the exception.
+
+    The pre-insert guard separately prevents a partial strategy from being
+    persisted. A quota advisory is never admitted as provider section content.
+    """
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        try:
+            payload = request.get_json(silent=True)
+            language = payload.get('language', 'en') if isinstance(payload, dict) else 'en'
+            _check_strategy_token_quota(language)
+            response = function(*args, **kwargs)
+            _raise_strategy_quota_if_blocked()
+            return response
+        except TokenQuotaExceededError as error:
+            return _strategy_quota_response(error)
+    return guarded
+
+
 def _resolve_provider_timeout_excs(provider: str):
     """Return a tuple of exception classes that represent a provider timeout
     for the given provider key.  Imports are best-effort: if the SDK is not
@@ -15784,6 +15863,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         task_type: 'generate' for document generation, 'review' for document review
         content_type: Explicit type for simulation fallback routing
     """
+    # Quality-review endpoints expect a JSON object. Other review tasks (for
+    # example policy review) still produce Markdown and keep that pipeline.
+    _json_quality_review = content_type == 'review'
     # ── Pillar 3: Token quota enforcement ──
     user_id = None
     try:
@@ -15791,7 +15873,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     except RuntimeError:
         pass  # Outside request context (background thread)
     
-    if user_id:
+    if content_type == 'strategy':
+        _check_strategy_token_quota(language)
+    elif user_id:
         allowed, used, limit = check_token_quota(user_id)
         if not allowed:
             print(f"TOKEN LIMIT: user {user_id} at {used}/{limit}", flush=True)
@@ -16006,7 +16090,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    system_prompt += table_format_rule
+    if not _json_quality_review:
+        system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
     silence_rule = (
@@ -16024,7 +16109,22 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "- BIG-4 TONE: Write as a Deloitte/PwC Senior Partner. "
         "Every sentence must carry strategic weight. No filler text. No redundant summaries."
     )
-    system_prompt += silence_rule
+    if _json_quality_review:
+        system_prompt += (
+            "\n\nQUALITY REVIEW OUTPUT CONTRACT:\n"
+            "Return exactly one complete, valid JSON object. Do not use Markdown "
+            "headings, code fences, introductory text, or text outside that object. "
+            "Required keys: overall_score (a finite number from 0 to 100), "
+            "dimension_scores (an object of numeric scores), issues (an array), "
+            "recommendation, publishability, and summary (a non-empty string). "
+            "Each issue must include severity, section, issue, and suggestion as strings. "
+            "recommendation must be one of board_ready, management_review, draft_only, "
+            "or needs_consultant. Use normal JSON escaping for quotes, newlines, "
+            "and any source excerpts inside strings. Keep findings concise so the "
+            "entire object is complete; never omit its closing delimiters or required keys."
+        )
+    else:
+        system_prompt += silence_rule
     
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -16148,8 +16248,10 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                 print(f"[AI] Skipping fallback provider={fallback} — no API key configured", flush=True)
     
     if result:
-        # Clean AI response to remove any instruction artifacts
-        result = clean_ai_response(result)
+        # Markdown repair can insert literal newlines inside quoted table
+        # excerpts or strip JSON closing braces as "footer" prose. Preserve
+        # structured review output for the endpoint's schema validator.
+        result = result.strip() if _json_quality_review else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -18865,6 +18967,8 @@ def _run_strategy_generation_task(task_id, user_id, data):
     task to 'error' with a clear message.
     """
     import json as _json_st
+    data = _pr146_capture_framework_request(data)
+    _requested_frameworks = tuple(data['requested_frameworks'])
     print(f"[STRATEGY-ASYNC] task_started task={task_id[:8]} "
           f"user={user_id} domain={data.get('domain','?')!r}", flush=True)
     # PR-5B.8B Section E: coarse stage beacon — task_started.
@@ -19013,6 +19117,9 @@ def _run_strategy_generation_task(task_id, user_id, data):
             'strategy_id': strategy_id,
             'pipe': result.get('pipe') if result else None,
             'error': result.get('error') if result else None,
+            'requested_frameworks': list(_requested_frameworks),
+            'selected_frameworks': list(_requested_frameworks),
+            'frameworks': list(_requested_frameworks),
         }
         # ── PR-CY37 — Contract-first guard around ``task_completed
         # success=True``. Re-runs ``_cyber_final_export_contract`` in
@@ -19032,7 +19139,7 @@ def _run_strategy_generation_task(task_id, user_id, data):
                 try:
                     with closing(get_db_direct()) as _gc:
                         _row = _gc.execute(
-                            'SELECT content, domain, language'
+                            'SELECT content, content_json, domain, language'
                             ' FROM strategies WHERE id = ? AND user_id = ?',
                             (strategy_id, user_id)
                         ).fetchone()
@@ -19044,18 +19151,15 @@ def _run_strategy_generation_task(task_id, user_id, data):
                             _async_lang = (
                                 'ar' if (_row['language'] or '').strip()
                                 .lower() in ('ar', 'arabic') else 'en')
+                            _async_meta = _pr146_framework_metadata(
+                                _row['content_json'], _requested_frameworks)
+                            _async_meta['domain'] = _async_dcode
+                            _async_meta['saved_strategy_metadata'] = (
+                                _pr146_framework_metadata(_row['content_json']))
                             _async_contract = (
                                 _prcy80_invoke_final_strategy_artifact(
                                     _row['content'],
-                                    metadata={
-                                        'domain': _async_dcode,
-                                        'saved_strategy_metadata': {
-                                            'selected_frameworks': (
-                                                compact.get('frameworks')
-                                                or []),
-                                            'domain': _async_dcode,
-                                        },
-                                    },
+                                    metadata=_async_meta,
                                     selected_frameworks=(
                                         compact.get('frameworks') or []),
                                     lang=_async_lang,
@@ -19130,8 +19234,12 @@ def _run_strategy_generation_task(task_id, user_id, data):
                     or _async_proof.get('final_contract_hash') or '')
                 compact['contract_proof_source'] = (
                     _async_proof.get('fallback_source') or '')
-        except Exception:  # noqa: BLE001 — guard must never crash finisher
-            pass
+        except Exception as _guard_error:  # noqa: BLE001
+            # A guard error must never report completed without proof.
+            fail_background_task(
+                task_id, 'final_quality_gate_failed:task_completed_guard_error:'
+                + type(_guard_error).__name__)
+            return
         complete_background_task(task_id, _json_st.dumps(compact, ensure_ascii=False))
         print(f"[STRATEGY-ASYNC] task_completed task={task_id[:8]} "
               f"success={compact['success']} strategy_id={strategy_id}",
@@ -19185,7 +19293,8 @@ def api_generate_strategy_async():
         }), 429
 
     try:
-        data = request.get_json(force=True) or {}
+        data = _pr146_capture_framework_request(
+            request.get_json(force=True) or {})
     except Exception:
         return jsonify({'error': 'Invalid JSON'}), 400
 
@@ -19234,6 +19343,13 @@ def api_generate_strategy_async():
         print(f"[STRATEGY-ASYNC] active_task_reused user={user_id} "
               f"domain={domain!r} task={_existing_tid[:8]}", flush=True)
         return jsonify({'task_id': _existing_tid, 'reused': True})
+
+    # Preserve an already-active task above; a new task must have account
+    # quota before any thread is queued. The provider rechecks during work.
+    try:
+        _check_strategy_token_quota(data.get('language', 'en'))
+    except TokenQuotaExceededError as error:
+        return _strategy_quota_response(error)
 
     create_background_task(task_id, user_id, domain)
 
@@ -19449,21 +19565,14 @@ def api_strategy_status(task_id):
                             in ('ar', 'arabic') else 'en')
                         _cy25_prev_md = _strat['content'] or ''
                         if _cy25_prev_md:
-                            _prev_meta = {
-                                'domain': _cy25_domain_prev,
-                                'saved_strategy_metadata': {
-                                    'selected_frameworks': (
-                                        compact.get('frameworks')
-                                        or compact.get(
-                                            'selected_frameworks')
-                                        or []),
-                                    'domain': _cy25_domain_prev,
-                                },
-                            }
-                            if isinstance(_cj, dict):
-                                _prev_cm = _cj.get('_contract_meta') or {}
-                                if _prev_cm:
-                                    _prev_meta.update(_prev_cm)
+                            _prev_requested = _pr146_requested_framework_snapshot(compact)
+                            _prev_meta = _pr146_framework_metadata(_cj, _prev_requested)
+                            _prev_meta['domain'] = _cy25_domain_prev
+                            _prev_meta['saved_strategy_metadata'] = _pr146_framework_metadata(_cj)
+                            _prev_frameworks = list(_prev_meta.get('requested_frameworks') or [])
+                            compact['requested_frameworks'] = list(_prev_frameworks)
+                            compact['selected_frameworks'] = list(_prev_frameworks)
+                            compact['frameworks'] = list(_prev_frameworks)
                             _cy25_contract_prev = (
                                 _prcy80_invoke_final_strategy_artifact(
                                     _cy25_prev_md,
@@ -19579,11 +19688,35 @@ def api_strategy_status(task_id):
                             # PR-REL2.6 — preview visible-text evidence gate.
                             _audited_sections = _cy25_contract_prev.get(
                                 'sections') or {}
-                            _rel26_prev_ok, _rel26_prev_errs, _ = (
-                                _rel26_gate_preview_sections(
-                                    _audited_sections or _sj,
-                                    domain=_cy25_domain_prev,
-                                    lang=_cy25_lang_prev))
+                            try:
+                                _preview_source_artifact = _pr146_saved_source_preview_artifact(
+                                    strategy_id, task['user_id'], _cj, _prev_meta)
+                                if _preview_source_artifact is not None:
+                                    _rel26_prev_ok, _rel26_prev_errs, _ = (
+                                        _rel26_gate_preview_sections(
+                                            _audited_sections or _sj,
+                                            domain=_cy25_domain_prev,
+                                            lang=_cy25_lang_prev,
+                                            artifact=_preview_source_artifact))
+                            except Exception as _source_preview_error:
+                                # This refusal must not fall into the surrounding
+                                # legacy log-and-return-success exception path.
+                                _source_preview_code = getattr(
+                                    _source_preview_error, 'code',
+                                    'provider_source_traceability:saved_artifact_load_failed')
+                                print('[PROVIDER-SOURCE-PREVIEW] refused: '
+                                      + str(_source_preview_code), flush=True)
+                                return jsonify(_with_progress({
+                                    'status': 'error',
+                                    'error': _prcy80_user_facing_error_message(
+                                        _source_preview_code, lang=_cy25_lang_prev),
+                                }))
+                            if _preview_source_artifact is None:
+                                _rel26_prev_ok, _rel26_prev_errs, _ = (
+                                    _rel26_gate_preview_sections(
+                                        _audited_sections or _sj,
+                                        domain=_cy25_domain_prev,
+                                        lang=_cy25_lang_prev))
                             if not _rel26_prev_ok:
                                 _prev_ev_msg = (
                                     _prcy80_user_facing_error_message(
@@ -19942,11 +20075,8 @@ def api_strategy_latest():
                     _row_document_type = _cj_cm.get('document_type')
         _row_document_type = str(
             _row_document_type or 'strategy').strip().lower()
-        _latest_frameworks = []
-        if isinstance(_cj, dict):
-            _latest_frameworks = (
-                _cj.get('selected_frameworks')
-                or _cj.get('frameworks') or [])
+        _latest_metadata = _pr146_framework_metadata(_cj)
+        _latest_frameworks = list(_latest_metadata.get('selected_frameworks') or [])
         # PR-5B.7B.4: canonical content + parity hash + export-domain guard.
         # Mirrors _canonical_content_from_db so preview ↔ DB ↔ export
         # produce the same canonical payload and same canonical_hash.
@@ -19968,21 +20098,12 @@ def api_strategy_latest():
                 _latest_lang = (
                     'ar' if (_row_language or '').strip().lower()
                     in ('ar', 'arabic') else 'en')
-                _latest_fws = []
-                if isinstance(_cj, dict):
-                    _latest_fws = (
-                        _cj.get('selected_frameworks')
-                        or _cj.get('frameworks') or [])
+                _latest_fws = list(_latest_frameworks)
                 if _canonical_content:
                     _latest_contract = _cyber_final_export_contract(
                         _canonical_content,
-                        metadata={
-                            'domain': _row_domain,
-                            'saved_strategy_metadata': {
-                                'selected_frameworks': _latest_fws,
-                                'domain': _row_domain,
-                            },
-                        },
+                        metadata={**_latest_metadata, 'domain': _row_domain,
+                                  'saved_strategy_metadata': _latest_metadata},
                         selected_frameworks=_latest_fws,
                         lang=_latest_lang,
                         domain=_row_domain,
@@ -21783,7 +21904,7 @@ def _ts_is_placeholder(cell):
             return True
     return False
 
-def _ts_table_rows(text, header_re):
+def _ts_table_rows(text, header_re, skip_header=None):
     """Yield data rows (cell lists) for the table whose header matches header_re.
     Skips separator rows and stops at the first non-pipe line after header.
     """
@@ -21796,6 +21917,11 @@ def _ts_table_rows(text, header_re):
         # trace tags (e.g. <!-- trace:section=obj|src=diag --> ) don't
         # corrupt the cell count and cause row validation failures.
         s = _TRACE_STRIP_RE.sub('', ln).strip()
+        # An explicitly recognized companion table is not part of the
+        # requested main table, including when only a blank separates them.
+        if skip_header is not None and skip_header(s):
+            in_tbl = False
+            continue
         if not in_tbl:
             if header_re.match(s):
                 in_tbl = True
@@ -21871,8 +21997,21 @@ def count_substantive_kpis(kpis_text):
         r'^\|\s*#\s*\|\s*(?:KPI Description|وصف المؤشر|KPI|المؤشر|Metric)\s*\|',
         _ts_re.IGNORECASE,
     )
+    from release_engine_v3.rel32_compiler import (
+        _provider_column_indices, _provider_table_cells,
+    )
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+    formula_columns = REL32_TABLE_SCHEMAS['kpi_formula']['columns']
+
+    def is_formula_header(line):
+        if not _ts_re.match(r'^\|\s*#\s*\|', line):
+            return False
+        columns = _provider_table_cells(line)
+        return (len(columns) == len(formula_columns)
+                and _provider_column_indices(columns, formula_columns) is not None)
+
     n = 0
-    for cells in _ts_table_rows(kpis_text, hdr):
+    for cells in _ts_table_rows(kpis_text, hdr, skip_header=is_formula_header):
         if len(cells) < 4:
             continue
         if not cells[0].replace('.', '').isdigit():
@@ -25822,7 +25961,8 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
                                  diagnostic_gaps=None,
                                  maturity='initial',
                                  generation_mode='drafting',
-                                 min_rows=None):
+                                 min_rows=None,
+                                 request_context=None):
     """AI-first Strategic Objectives synthesis (PR-5B.5A; PR-5B.8E
     alignment).
 
@@ -25867,6 +26007,14 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
     # so that an AI-repair pass which "succeeds" here cannot be
     # subsequently rejected by the audit gate (PR-5B.8E).
     _mode_lc = (generation_mode or '').strip().lower()
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    contract_context = dict(request_context or {})
+    contract_context['generation_mode'] = generation_mode
+    canonical_contract = provider_contract_enabled(
+        domain, lang, fw_short, contract_context)
     if min_rows is None:
         if _mode_lc in ('consulting', 'assurance'):
             eff_min = 6
@@ -25880,6 +26028,9 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         # Never weaken the global richness floor.
         eff_min = max(eff_min, _RICHNESS_MIN_SO_ROWS)
 
+    if canonical_contract:
+        eff_min = max(eff_min, PROVIDER_SECTION_MIN_ROWS['vision'])
+
     summary = {'rebuilt': False, 'preserved': 0, 'injected': [],
                'min_rows': eff_min}
     vision = sections.get('vision', '') or ''
@@ -25888,7 +26039,8 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
 
     # Threshold: sufficient if the vision already meets the effective
     # minimum (no AI call needed).
-    if n_so >= eff_min:
+    if n_so >= eff_min and (not canonical_contract
+            or section_meets_provider_contract('vision', vision, lang)):
         return summary
 
     # Insufficient — AI-first repair. Build the canonical domain context
@@ -25920,10 +26072,12 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
             f'so_rows_insufficient:{n_so}/{eff_min}'
         ),
         min_rows=eff_min,
+        request_context=contract_context,
     )
 
     n_after = count_valid_objective_rows(repaired)
-    if n_after < eff_min:
+    if n_after < eff_min or (canonical_contract
+            and not section_meets_provider_contract('vision', repaired, lang)):
         # PR-5B.9E — annotate with section='vision' so downstream
         # callers (_targeted_section_repair / _force_inject_mandatory_section
         # / converge_strategy_sections) route through _mark_synth_failed
@@ -25968,7 +26122,8 @@ def synthesize_roadmap_depth(sections, lang, domain='Cyber Security',
                              diagnostic_gaps=None,
                              technologies=None,
                              sector='General',
-                             org_name='The Organization'):
+                             org_name='The Organization',
+                             request_context=None):
     """AI-first roadmap synthesis (PR-5B.5C).
 
     Behaviour:
@@ -26000,6 +26155,15 @@ def synthesize_roadmap_depth(sections, lang, domain='Cyber Security',
     """
     roadmap = sections.get('roadmap', '') or ''
 
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    contract_context = dict(request_context or {})
+    contract_context['generation_mode'] = generation_mode
+    canonical_contract = provider_contract_enabled(
+        domain, lang, fw_short, contract_context)
+
     _mode_lc = str(generation_mode).lower()
     needed_floor = _RICHNESS_MIN_ROADMAP_ROWS
     if _mode_lc == 'consulting':
@@ -26007,9 +26171,13 @@ def synthesize_roadmap_depth(sections, lang, domain='Cyber Security',
     elif _mode_lc == 'assurance':
         needed_floor += 3
 
+    if canonical_contract:
+        needed_floor = max(needed_floor, PROVIDER_SECTION_MIN_ROWS['roadmap'])
+
     current = _count_substantive_roadmap_rows(roadmap)
 
-    if current >= needed_floor:
+    if current >= needed_floor and (not canonical_contract
+            or section_meets_provider_contract('roadmap', roadmap, lang)):
         return 0
 
     # Insufficient -- AI-first repair. Strict domain resolution: do
@@ -26040,10 +26208,12 @@ def synthesize_roadmap_depth(sections, lang, domain='Cyber Security',
             f'roadmap_rows_insufficient:{current}/{needed_floor}'
         ),
         min_rows=needed_floor,
+        request_context=contract_context,
     )
 
     n_after = _count_substantive_roadmap_rows(repaired)
-    if n_after < needed_floor:
+    if n_after < needed_floor or (canonical_contract
+            and not section_meets_provider_contract('roadmap', repaired, lang)):
         raise RepairError(
             f'synthesize_roadmap_depth: AI-repaired roadmap invalid '
             f'(rows={n_after}/{needed_floor})'
@@ -26060,7 +26230,8 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
                          challenge_flags=None,
                          diagnostic_gaps=None,
                          sector='General',
-                         org_name='The Organization'):
+                         org_name='The Organization',
+                         request_context=None):
     """AI-first KPI synthesis (PR-5B.5B).
 
     Behaviour:
@@ -26092,12 +26263,24 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
     """
     kpis = sections.get('kpis', '') or ''
 
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    contract_context = dict(request_context or {})
+    contract_context['generation_mode'] = generation_mode
+    canonical_contract = provider_contract_enabled(
+        domain, lang, fw_short, contract_context)
+
     _mode_lc = str(generation_mode).lower()
     needed_floor = _RICHNESS_MIN_KPI_ROWS
     if _mode_lc == 'consulting':
         needed_floor += 1
     elif _mode_lc == 'assurance':
         needed_floor += 2
+
+    if canonical_contract:
+        needed_floor = max(needed_floor, PROVIDER_SECTION_MIN_ROWS['kpis'])
 
     current = count_substantive_kpis(kpis)
     # Required schema column: must contain a Frequency / التكرار
@@ -26121,7 +26304,9 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
                        current > 0 and
                        n_per_kpi_guide == current)
 
-    if current >= needed_floor and has_freq_col and has_full_guides:
+    if (current >= needed_floor and has_freq_col and has_full_guides
+            and (not canonical_contract
+                 or section_meets_provider_contract('kpis', kpis, lang))):
         return 0
 
     # Insufficient or schema missing — AI-first repair.
@@ -26140,6 +26325,8 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
 
     if current < needed_floor:
         _why = f'kpi_rows_insufficient:{current}/{needed_floor}'
+    elif canonical_contract and not section_meets_provider_contract('kpis', kpis, lang):
+        _why = 'provider_section_contract_incomplete:kpis'
     elif not has_freq_col:
         _why = 'kpi_section_missing_frequency_column'
     elif n_guides_hdr != 1:
@@ -26160,6 +26347,7 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
         generation_mode=generation_mode,
         validation_error=_why,
         min_rows=needed_floor,
+        request_context=contract_context,
     )
 
     n_after = count_substantive_kpis(repaired)
@@ -26170,6 +26358,8 @@ def synthesize_kpi_depth(sections, lang, domain='Cyber Security',
     n_guides_hdr_after = len(_KPI_GUIDES_HEADING_RE.findall(repaired))
     n_per_kpi_guide_after = len(_PER_KPI_GUIDE_HEADING_RE.findall(repaired))
     if (n_after < needed_floor
+            or (canonical_contract
+                and not section_meets_provider_contract('kpis', repaired, lang))
             or not has_freq_after
             or n_guides_hdr_after != 1
             or n_per_kpi_guide_after != n_after):
@@ -26561,6 +26751,142 @@ def _extract_existing_gap_rows(gaps_text):
     return rows, guides
 
 
+def _pr146_gap_guide_selection(domain, selected_frameworks=None,
+                               request_context=None, fw_short=''):
+    """Keep bounded guide repair within the Cyber/CCC strategy contract."""
+    ctx = request_context if isinstance(request_context, dict) else {}
+    document_type = str(ctx.get('document_type') or ctx.get('doc_type')
+                        or 'strategy').strip().lower()
+    if document_type not in ('strategy', 'strategy document'):
+        return None
+    if normalize_domain(domain) != 'cyber':
+        return None
+    requested = _pr146_requested_framework_snapshot(ctx)
+    selected = (requested if requested is not None else selected_frameworks)
+    if selected is None:
+        selected = ctx.get('frameworks', [fw_short] if fw_short else [])
+    if isinstance(selected, str):
+        selected = [selected]
+    selected = tuple(selected or ())
+    return selected if 'CCC' in _resolve_selected_frameworks(selected, 'cyber') else None
+
+
+def _pr146_validate_gap_guide_domain(text, lang, domain_context):
+    """Apply the same section/domain isolation as full-section AI repair."""
+    for key, headings in _AI_REPAIR_SECTION_HEADINGS.items():
+        if key != 'gaps' and re.search(
+                r'^\s*##\s*' + re.escape(headings['ar' if lang == 'ar' else 'en']),
+                text, flags=re.MULTILINE):
+            raise RepairError('gap_guides: response leaked into another section')
+    if any(str(term).strip().lower() in text.lower()
+           for term in domain_context.get('forbidden_terms', ())
+           if str(term).strip()):
+        raise RepairError('gap_guides: forbidden cross-domain content')
+
+
+def _pr146_gap_guide_content_issue(text, lang, domain, selected_frameworks,
+                                  source=None, min_rows=None,
+                                  completed_guide_ids=(), accepted_guide_blocks=None):
+    """Return a content-free rejection code, or None after every proof passes."""
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    coverage = inspect_gap_guides(text, lang=lang, min_steps=1)
+    if not coverage.complete:
+        return 'guide_coverage_incomplete'
+    if coverage.row_count < (min_rows or _RICHNESS_MIN_GAP_ROWS):
+        return 'main_rows_below_minimum'
+    _, rows, errors = _canonicalize_provider_tables(text, 'gap_main', lang=lang)
+    _, actions, action_errors = _canonicalize_provider_tables(text, 'gap_action', lang=lang)
+    if errors:
+        return 'main_schema_invalid'
+    if action_errors:
+        return 'action_schema_invalid'
+    if len(rows) != coverage.row_count:
+        return 'main_row_count_mismatch'
+    if any(not any(row['gap'] in heading for heading, _ in actions)
+           for _, row in rows):
+        return 'action_heading_identity_mismatch'
+    try:
+        _pr146_validate_gap_guide_domain(text, lang, get_strategy_domain_context(
+            domain, lang, selected_frameworks=selected_frameworks))
+    except (RepairError, DomainResolutionError):
+        return 'guide_domain_invalid'
+    required_new_ids = set(completed_guide_ids or ())
+    if source is not None:
+        original = inspect_gap_guides(source, lang=lang, min_steps=1)
+        if not original.main_rows_valid:
+            return 'original_main_rows_invalid'
+        if original.gap_ids != coverage.gap_ids:
+            return 'source_gap_ids_changed'
+        if tuple(row.cells for row in original.rows) != tuple(
+                row.cells for row in coverage.rows):
+            return 'source_main_cells_changed'
+        for gap_id, block in original.valid_guide_blocks.items():
+            if coverage.valid_guide_blocks.get(gap_id) != block:
+                return 'source_guide_block_changed:' + str(gap_id)
+        if not _pr146_provider_rows_preserved(source, text, 'gaps', lang):
+            return 'source_provider_rows_changed'
+        # A guide absent or invalid in the accepted source is new work, even
+        # when a later stage supplied it outside this completion callback.
+        required_new_ids.update(original.missing_guide_ids)
+    current_guides = {guide.gap_id: guide for guide in coverage.guides}
+    for gap_id in sorted(required_new_ids, key=str):
+        if gap_id not in current_guides or current_guides[gap_id].step_count < 4:
+            return 'completed_guide_steps_invalid:' + str(gap_id)
+    # Retain newly accepted action/owner/timeframe/output cells as strictly
+    # as the original valid guides; a same-size rewrite is still a mutation.
+    for gap_id, block in (accepted_guide_blocks or {}).items():
+        if coverage.valid_guide_blocks.get(gap_id) != block:
+            return 'accepted_guide_block_changed:' + str(gap_id)
+    return None
+
+
+def _pr146_gap_guide_content_valid(text, lang, domain, selected_frameworks,
+                                  source=None, min_rows=None,
+                                  completed_guide_ids=(), accepted_guide_blocks=None):
+    """Prove current guide identity, schema, domain and source preservation."""
+    return _pr146_gap_guide_content_issue(
+        text, lang, domain, selected_frameworks, source=source, min_rows=min_rows,
+        completed_guide_ids=completed_guide_ids,
+        accepted_guide_blocks=accepted_guide_blocks) is None
+
+
+def _pr146_reconcile_gap_synth_failure(synth_status, sections, lang, domain,
+                                      selected_frameworks=None, request_context=None):
+    """Resolve only a proven-repaired gaps failure, never other failures."""
+    if not isinstance(synth_status, dict):
+        return False
+    nested = synth_status.get('synth_status')
+    if (synth_status.get('gaps') != 'failed'
+            and not (isinstance(nested, dict) and nested.get('gaps') == 'failed')):
+        return False
+    selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context)
+    if selected is None:
+        return False
+    ctx = request_context if isinstance(request_context, dict) else {}
+    state = ctx.get('_pr146_gap_guide_state')
+    if not isinstance(state, dict):
+        return False
+    source = state.get('source_markdown')
+    if not isinstance(source, str) or not source.strip():
+        return False
+    text = str(sections.get('gaps') or '')
+    if not _pr146_gap_guide_content_valid(
+            text, lang, domain, selected,
+            source=source,
+            completed_guide_ids=state.get('completed_guide_ids', ()),
+            accepted_guide_blocks=state.get('accepted_guide_blocks')):
+        return False
+    if synth_status.get('gaps') == 'failed':
+        synth_status.pop('gaps')
+    if isinstance(nested, dict) and nested.get('gaps') == 'failed':
+        nested.pop('gaps')
+        if not nested:
+            synth_status.pop('synth_status', None)
+    return True
+
+
 def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                           fw_short='NCA ECC', sector='General',
                           org_name='The Organization',
@@ -26569,8 +26895,15 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                           technologies=None,
                           diagnostic_gaps=None,
                           maturity='initial',
-                          generation_mode='drafting'):
+                          generation_mode='drafting',
+                          selected_frameworks=None,
+                          request_context=None):
     """AI-first Gap Analysis synthesis (PR-5B.6E).
+
+    Cyber/CCC strategies with a valid main table use bounded missing-guide
+    completion. Accepted rows and guides remain intact; only newly generated
+    guides require the repair prompt's four-step minimum. The original request
+    context carries the shared call budget across all synthesis stages.
 
     Behaviour:
       * If ``sections['gaps']`` already contains
@@ -26638,6 +26971,103 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
     if _mode_lc_g in ('consulting', 'assurance') or org_structure_is_none:
         _effective_min_gaps = max(_effective_min_gaps, 5)
 
+    selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context, fw_short)
+    if selected is not None:
+        from release_engine_v3.pr146_gap_guides import (
+            GapGuideError, complete_missing_gap_guides, inspect_gap_guides,
+        )
+        coverage = inspect_gap_guides(gaps, lang=lang, min_steps=1)
+        # A valid accepted main table is immutable. Ask only for missing
+        # guides instead of repeatedly rewriting all rows and all guides.
+        if coverage.main_rows_valid and coverage.row_count >= _effective_min_gaps:
+            ctx = request_context if isinstance(request_context, dict) else {}
+            state = ctx.setdefault('_pr146_gap_guide_state', {'calls_used': 0})
+            state.setdefault('source_markdown', gaps)
+            if _pr146_gap_guide_content_valid(
+                    gaps, lang, domain, selected,
+                    source=state['source_markdown'], min_rows=_effective_min_gaps,
+                    completed_guide_ids=state.get('completed_guide_ids', ()),
+                    accepted_guide_blocks=state.get('accepted_guide_blocks')):
+                summary['rows_after'] = coverage.row_count
+                return summary
+            try:
+                domain_context = get_strategy_domain_context(
+                    domain, lang, selected_frameworks=selected)
+                repair_context = {
+                    key: value for key, value in ctx.items()
+                    if not str(key).startswith('_')}
+                repair_context.update({
+                    'domain_context': domain_context,
+                    'requested_frameworks': list(selected),
+                    'selected_frameworks': list(selected),
+                    'frameworks': list(selected),
+                })
+                for key, value in {
+                    'org_name': org_name, 'sector': sector, 'maturity': maturity,
+                    'generation_mode': generation_mode,
+                    'org_structure_is_none': org_structure_is_none,
+                }.items():
+                    repair_context.setdefault(key, value)
+
+                def _generate_guides(prompt):
+                    # Shared across all repair tiers and convergence cycles.
+                    # Increment before dispatch, including failed calls.
+                    if state.get('calls_used', 0) >= 4:
+                        raise RepairError('gap_guides: request call budget exhausted')
+                    state['calls_used'] = state.get('calls_used', 0) + 1
+                    raw = generate_ai_content(
+                        prompt, language=lang, task_type='generate', content_type='strategy')
+                    return _ai_repair_strip_html_and_trace(raw or '')
+
+                result = complete_missing_gap_guides(
+                    gaps, generate=_generate_guides, lang=lang,
+                    context=repair_context, existing_min_steps=1, response_min_steps=4,
+                    batch_size=4, max_calls=max(0, 4 - state.get('calls_used', 0)),
+                    candidate_validator=lambda candidate: _pr146_validate_gap_guide_domain(
+                        candidate, lang, domain_context))
+                completed_ids = tuple(dict.fromkeys(
+                    (*state.get('completed_guide_ids', ()), *result.completed_ids)))
+                accepted_blocks = dict(state.get('accepted_guide_blocks') or {})
+                for gap_id in result.completed_ids:
+                    accepted_blocks.setdefault(
+                        gap_id, result.coverage.valid_guide_blocks[gap_id])
+                validation_issue = _pr146_gap_guide_content_issue(
+                        result.markdown, lang, domain, selected,
+                        source=state['source_markdown'], min_rows=_effective_min_gaps,
+                        completed_guide_ids=completed_ids,
+                        accepted_guide_blocks=accepted_blocks)
+                if validation_issue is not None:
+                    raise GapGuideError(
+                        'gap_guide_final_validation_failed',
+                        errors=(validation_issue,),
+                        pending_ids=result.coverage.missing_guide_ids,
+                        calls_used=result.calls_used)
+            except Exception as exc:
+                # No candidate is assigned on partial completion, schema,
+                # source-preservation, domain, provider or budget failure.
+                code = exc.code if isinstance(exc, GapGuideError) else type(exc).__name__
+                print('[PR146-GAP-GUIDES] '
+                      f'accepted=False code={code} rows={coverage.row_count} '
+                      f'pending_ids={list(getattr(exc, "pending_ids", coverage.missing_guide_ids))} '
+                      f'request_calls_used={state.get("calls_used", 0)} '
+                      f'errors={list(getattr(exc, "errors", (type(exc).__name__,)))}',
+                      flush=True)
+                err = RepairError('synthesize_gaps_depth: bounded guide repair failed: ' + str(code))
+                setattr(err, 'section', 'gaps')
+                raise err from None
+            sections['gaps'] = result.markdown
+            state['completed_guide_ids'] = completed_ids
+            state['accepted_guide_blocks'] = accepted_blocks
+            summary.update({'rebuilt': True, 'rows_after': result.coverage.row_count,
+                            'guide_completion_calls': result.calls_used,
+                            'completed_guide_ids': list(result.completed_ids)})
+            print('[PR146-GAP-GUIDES] '
+                  f'accepted=True rows={result.coverage.row_count} '
+                  f'completed_ids={list(result.completed_ids)} '
+                  f'request_calls_used={state.get("calls_used", 0)}', flush=True)
+            return summary
+
     # Sufficient → no-op (AI is not called, section is not mutated).
     if (n_rows_before >= _effective_min_gaps
             and n_guides_before >= n_rows_before
@@ -26653,7 +27083,8 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
     try:
         domain_context = get_strategy_domain_context(
             domain, lang,
-            selected_frameworks=[fw_short] if fw_short else None,
+            selected_frameworks=(list(selected) if selected is not None
+                                 else ([fw_short] if fw_short else None)),
         )
     except DomainResolutionError as _de:
         _err = RepairError(
@@ -26719,7 +27150,8 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
                               objectives=None,
                               org_structure_is_none=False,
                               challenge_flags=None,
-                              technologies=None):
+                              technologies=None,
+                              request_context=None):
     """AI-first Strategic Pillars synthesis (PR-5B.6B).
 
     Behaviour:
@@ -26759,6 +27191,15 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
                'synthesized_titles': [],
                'governance_pillar_injected': False}
     pillars = sections.get('pillars', '') or ''
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, provider_pillar_contract_defects,
+        section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    contract_context = dict(request_context or {})
+    contract_context['generation_mode'] = generation_mode
+    canonical_contract = provider_contract_enabled(
+        domain, lang, fw_short, contract_context)
     n_before = _count_substantive_pillars(pillars)
     summary['pillars_before'] = n_before
 
@@ -26812,6 +27253,8 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
     # governance-pillar contract satisfied → no-op.
     if (n_before_strict >= _RICHNESS_MIN_PILLARS_LOCAL
             and _existing_with_enough_init >= _RICHNESS_MIN_PILLARS_LOCAL
+            and (not canonical_contract
+                 or section_meets_provider_contract('pillars', pillars, lang))
             and _gov_contract_ok):
         summary['pillars_after'] = n_before
         return summary
@@ -26834,6 +27277,9 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
         setattr(_err, 'section', 'pillars')
         raise _err
 
+    canonical_pillar_defects = (
+        provider_pillar_contract_defects(pillars, lang)
+        if canonical_contract else [])
     try:
         repaired = ai_repair_strategy_section(
             section_key='pillars',
@@ -26852,8 +27298,13 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
                 f'{_RICHNESS_MIN_PILLARS_LOCAL}'
                 f'(min_initiatives_per_pillar={_min_init_floor})'
                 + ('' if _gov_contract_ok else ',governance_pillar_missing')
+                + (f',canonical_pillar_defects={canonical_pillar_defects}'
+                   if canonical_pillar_defects else '')
             ),
             org_structure_is_none=bool(org_structure_is_none),
+            min_rows=(PROVIDER_SECTION_MIN_ROWS['pillars']
+                      if canonical_contract else None),
+            request_context=contract_context,
         )
     except RepairError as _re:
         setattr(_re, 'section', 'pillars')
@@ -26918,12 +27369,17 @@ def synthesize_pillars_depth(sections, lang, domain='Cyber Security',
         raise _err
 
     if (n_after < _RICHNESS_MIN_PILLARS_LOCAL
-            or _with_init < _RICHNESS_MIN_PILLARS_LOCAL):
+            or _with_init < _RICHNESS_MIN_PILLARS_LOCAL
+            or (canonical_contract
+                and not section_meets_provider_contract('pillars', repaired, lang))):
         _err = RepairError(
             f'synthesize_pillars_depth: AI-repaired pillars has '
             f'{n_after}/{_RICHNESS_MIN_PILLARS_LOCAL} substantive '
             f'pillars and {_with_init}/{_RICHNESS_MIN_PILLARS_LOCAL} '
             f'with substantive initiative tables'
+            + (f'; canonical_pillar_defects='
+               f'{provider_pillar_contract_defects(repaired, lang)}'
+               if canonical_contract else '')
         )
         setattr(_err, 'section', 'pillars')
         raise _err
@@ -27054,7 +27510,7 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             org_structure_is_none=ctx.get('org_structure_is_none', False),
             challenge_flags=ctx.get('challenge_flags', {}),
             diagnostic_gaps=ctx.get('diagnostic_gaps', []),
-            maturity=maturity, generation_mode=gen_mode)
+            maturity=maturity, generation_mode=gen_mode, request_context=ctx)
         if _obj_result and _obj_result.get('rebuilt'):
             summary['objectives'] = _obj_result
     except RepairError as _ore:
@@ -27081,7 +27537,8 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             challenge_flags=ctx.get('challenge_flags', {}),
             technologies=ctx.get('technologies', []),
             diagnostic_gaps=ctx.get('diagnostic_gaps', []),
-            maturity=maturity, generation_mode=gen_mode)
+            maturity=maturity, generation_mode=gen_mode,
+            selected_frameworks=ctx.get('frameworks'), request_context=ctx)
         if _gaps_result and _gaps_result.get('rebuilt'):
             summary['gaps'] = _gaps_result
     except RepairError as _gre:
@@ -27110,7 +27567,7 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             objectives=ctx.get('objectives', []),
             org_structure_is_none=ctx.get('org_structure_is_none', False),
             challenge_flags=ctx.get('challenge_flags', {}),
-            technologies=ctx.get('technologies', []))
+            technologies=ctx.get('technologies', []), request_context=ctx)
         if _pillars_result and _pillars_result.get('rebuilt'):
             summary['pillars'] = _pillars_result
     except RepairError as _pre:
@@ -27143,7 +27600,7 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             challenge_flags=ctx.get('challenge_flags', {}),
             diagnostic_gaps=ctx.get('diagnostic_gaps', []),
             technologies=ctx.get('technologies', []),
-            sector=sector, org_name=org_name)
+            sector=sector, org_name=org_name, request_context=ctx)
         if _rm_added:
             summary['roadmap_rows_added'] = _rm_added
     except RepairError as _rre:
@@ -27168,7 +27625,7 @@ def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
             org_structure_is_none=ctx.get('org_structure_is_none', False),
             challenge_flags=ctx.get('challenge_flags', {}),
             diagnostic_gaps=ctx.get('diagnostic_gaps', []),
-            sector=sector, org_name=org_name)
+            sector=sector, org_name=org_name, request_context=ctx)
         if _kpi_added:
             summary['kpi_rows_added'] = _kpi_added
     except RepairError as _kre:
@@ -27423,17 +27880,19 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
     "CCC": {
         "display": "NCA CCC (Cloud Cybersecurity Controls)",
         "aliases": ["nca ccc", "ccc", "cloud cybersecurity",
-                    "ضوابط الأمن السيبراني السحابية", "السحابة"],
+                    "ضوابط الأمن السيبراني السحابية",
+                    "ضوابط الأمن السيبراني للحوسبة السحابية"],
         "applicable_domains": ["Cyber Security"],
         "capabilities": [
-            ("cloud_governance", ["حوكمة السحابة", "السحابة",
-                                    "الحوسبة السحابية"],
-             ["cloud", "cloud governance", "cloud security"]),
+            ("cloud_governance", ["حوكمة السحابة", "المسؤولية المشتركة",
+                                    "المسؤوليات المشتركة"],
+             ["cloud governance", "shared responsibility"]),
             ("data_residency", ["إقامة البيانات", "توطين البيانات",
-                                  "تخزين البيانات"],
+                                  "سيادة البيانات"],
              ["data residency", "data localization", "sovereign cloud"]),
-            ("cloud_iam", ["IAM السحابي", "هوية السحابة", "MFA"],
-             ["cloud IAM", "cloud identity", "MFA"]),
+            ("cloud_iam", ["IAM السحابي", "هوية السحابة",
+                            "الهويات السحابية", "الصلاحيات السحابية"],
+             ["cloud IAM", "cloud identity", "cloud access"]),
         ],
         "required_sections": ["pillars", "environment", "gaps", "roadmap",
                                "kpis"],
@@ -28195,7 +28654,13 @@ def _resolve_selected_frameworks(selected, domain=None):
             return []
     if not items:
         return []
+    try:
+        if domain:
+            domain = _DOMAIN_DISPLAY_EN.get(normalize_domain(domain), domain)
+    except Exception:  # noqa: BLE001
+        pass
     blob = ' '.join(items).lower()
+    canonical = {_prcy29_normalize_framework_id(item) for item in items}
     resolved = []
     seen = set()
     for fw_key, spec in _FRAMEWORK_COVERAGE_REQUIREMENTS.items():
@@ -28209,7 +28674,13 @@ def _resolve_selected_frameworks(selected, domain=None):
         for alias in candidates:
             if not alias:
                 continue
-            if alias.lower() in blob:
+            # Acronyms need token boundaries: CCC must not match CSCC.
+            _alias_match = (
+                bool(re.search(r'(?<![a-z0-9])' + re.escape(alias.lower())
+                               + r'(?![a-z0-9])', blob))
+                if re.fullmatch(r'[a-zA-Z]{2,8}', alias)
+                else alias.lower() in blob)
+            if _alias_match or ('nca_' + fw_key.lower()) in canonical:
                 if (domain
                         and spec.get("applicable_domains")
                         and domain not in spec["applicable_domains"]):
@@ -28218,6 +28689,111 @@ def _resolve_selected_frameworks(selected, domain=None):
                 seen.add(fw_key)
                 break
     return resolved
+
+
+def _pr146_ccc_executable_evidence(text):
+    """Recognize CCC capabilities in substantive executable table rows.
+
+    A scope sentence, framework acronym, heading, or generic enterprise
+    MFA row is not implementation evidence. Cloud scope and the capability
+    must occur in the same row, which must contain real execution fields.
+    No strategy content is synthesized here.
+    """
+    sections = (text if isinstance(text, dict)
+                else {'*': str(text or '')})
+    found = {name: [] for name in
+             ('cloud_governance', 'data_residency', 'cloud_iam')}
+    found['executable_roadmap'] = []
+    found['measurable_kpi'] = []
+    executable_sections = {'pillars', 'gaps', 'roadmap', 'kpis', '*'}
+    placeholder = re.compile(
+        r'^(?:[-–—.\s]*|tbd|n/?a|todo|\[.*\])$', re.I)
+    cloud_re = re.compile(
+        r'\bcloud\b|\b(?:aws|azure|gcp|saas|paas|iaas|csp)\b|'
+        r'السحاب|سحابي|سحابية', re.I)
+    governance_re = re.compile(
+        r'cloud (?:security )?governance|shared[ -]responsibilit|'
+        r'responsibilit(?:y|ies) matrix|حوكمة (?:الأمن )?السحاب|'
+        r'المسؤولي(?:ة|ات) المشتركة|مصفوفة المسؤوليات', re.I)
+    residency_re = re.compile(
+        r'data (?:residency|locali[sz]ation|sovereignty)|hosting (?:region|location)|'
+        r'sovereign cloud|إقامة البيانات|توطين البيانات|سيادة البيانات|'
+        r'موقع استضافة|مواقع استضافة|مناطق الاستضافة', re.I)
+    iam_re = re.compile(
+        r'\b(?:iam|pam|rbac|mfa)\b|identit|privileged|least privilege|'
+        r'access (?:control|review|management)|هوي(?:ة|ات)|الهويات|'
+        r'الصلاحيات|صلاحيات|الامتيازات|المصادقة متعددة العوامل', re.I)
+    execution_re = re.compile(
+        r'owner|deliverable|output|timeframe|timeline|milestone|target|formula|'
+        r'data source|implementation|initiative|activity|action|'
+        r'مالك|مسؤول|مخرج|مخرجات|تسليم|زمني|موعد|مستهدف|احتساب|'
+        r'مصدر البيانات|تنفيذ|مبادرة|نشاط|إجراء', re.I)
+    for section_key, body in sections.items():
+        if section_key not in executable_sections or not isinstance(body, str):
+            continue
+        for table in _parse_markdown_tables(body):
+            headers = table[0]
+            execution_cols = [i for i, h in enumerate(headers)
+                              if execution_re.search(h)]
+            def _cols(pattern):
+                return [i for i, header in enumerate(headers)
+                        if re.search(pattern, header, re.I)]
+            owner_cols = _cols(r'owner|مالك|مسؤول')
+            time_cols = _cols(r'timeframe|timeline|milestone|period|زمني|موعد|فترة|الفترة|المدة')
+            output_cols = _cols(r'deliverable|output|مخرج|مخرجات|تسليم')
+            target_cols = _cols(r'target|مستهدف')
+            formula_cols = _cols(r'formula|calculation|احتساب|حساب')
+            if not execution_cols:
+                continue
+            for row_index, row in enumerate(table[1:], 1):
+                usable = [cell for cell in row
+                          if cell and not placeholder.fullmatch(cell.strip())]
+                if len(usable) < 3:
+                    continue
+                # Require at least two populated execution columns so a
+                # framework/description-only mapping cannot pass the gate.
+                populated = [row[i] for i in execution_cols if i < len(row)
+                             and not placeholder.fullmatch(row[i].strip())]
+                if len(populated) < 2:
+                    continue
+                # Cloud scope must belong to the implemented capability.
+                # A cloud role in the owner column does not turn enterprise
+                # MFA (or an unrelated measure) into a cloud IAM control.
+                semantic_cols = [i for i, header in enumerate(headers)
+                                 if re.search(
+                                     r'initiative|activity|action|description|indicator|'
+                                     r'formula|source|deliverable|output|gap|capability|'
+                                     r'مبادرة|نشاط|إجراء|وصف|المؤشر|احتساب|مصدر|'
+                                     r'المخرج|مخرجات|الفجوة', header, re.I)]
+                blob = ' '.join(row[i] for i in semantic_cols if i < len(row))
+                if not cloud_re.search(blob):
+                    continue
+                row_ref = f'{section_key}:row:{row_index}'
+                def _populated(cols):
+                    return any(i < len(row) and row[i].strip()
+                               and not placeholder.fullmatch(row[i].strip())
+                               for i in cols)
+                has_family = (governance_re.search(blob)
+                              or residency_re.search(blob) or iam_re.search(blob))
+                if (has_family and section_key in ('roadmap', '*')
+                        and all(_populated(cols) for cols in
+                                (owner_cols, time_cols, output_cols))):
+                    found['executable_roadmap'].append(row_ref)
+                if (has_family and section_key in ('kpis', '*')
+                        and _populated(owner_cols)
+                        and any(i < len(row) and re.search(r'\d', row[i])
+                                for i in target_cols)
+                        and any(i < len(row) and re.search(
+                            r'[/÷×*+]|\bsum\b|\bcount\b|عدد|مجموع', row[i], re.I)
+                                for i in formula_cols)):
+                    found['measurable_kpi'].append(row_ref)
+                if governance_re.search(blob):
+                    found['cloud_governance'].append(row_ref)
+                if residency_re.search(blob):
+                    found['data_residency'].append(row_ref)
+                if iam_re.search(blob):
+                    found['cloud_iam'].append(row_ref)
+    return found
 
 
 def _compute_missing_selected_framework_coverage(
@@ -28274,6 +28850,18 @@ def _compute_missing_selected_framework_coverage(
         spec = _FRAMEWORK_COVERAGE_REQUIREMENTS.get(fw_key, {})
         capabilities = spec.get("capabilities", [])
         required_sections = spec.get("required_sections", [])
+        if fw_key == 'CCC':
+            evidence = _pr146_ccc_executable_evidence(text)
+            for fam_id, _ar_kws, _en_kws in capabilities:
+                if not evidence.get(fam_id):
+                    targets = (spec.get('repair_targets') or required_sections
+                               if is_dict else ['*'])
+                    missing.extend((fw_key, fam_id, sk) for sk in targets)
+            for family, target in (('executable_roadmap', 'roadmap'),
+                                   ('measurable_kpi', 'kpis')):
+                if not evidence.get(family):
+                    missing.append((fw_key, family, target if is_dict else '*'))
+            continue
         if is_dict:
             # Per-section check: only report a family as missing for a
             # section if the section exists in ``required_sections`` AND
@@ -30145,7 +30733,7 @@ def _final_strategy_audit(sections, lang, doc_subtype=None,
                           synth_status=None,
                           selected_frameworks=None, domain=None,
                           org_structure_is_none=False,
-                          document_type=None):
+                          document_type=None, request_context=None):
     """Audit sections against the SAME thresholds the save gates use.
     Returns a list of (section_key, defect_tag, count_observed,
     threshold) tuples. Empty list = sections meet all thresholds.
@@ -30273,6 +30861,29 @@ def _final_strategy_audit(sections, lang, doc_subtype=None,
     if n_gap < _RICHNESS_MIN_GAP_ROWS:
         defects.append(('gaps', 'gap_rows_insufficient',
                         n_gap, _RICHNESS_MIN_GAP_ROWS))
+    # The CCC provider-source contract needs a real guide for every gap.
+    # Count-only synthesis success cannot prove identity/body/schema coverage.
+    _guide_selected = _pr146_gap_guide_selection(
+        domain, selected_frameworks, request_context)
+    if _guide_selected is not None:
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        # The request snapshot remains authoritative when intermediate
+        # framework lists narrow. Other domains retain their existing audit.
+        selected_frameworks = _guide_selected
+        _guide_ctx = request_context if isinstance(request_context, dict) else {}
+        _guide_state = _guide_ctx.get('_pr146_gap_guide_state')
+        if not isinstance(_guide_state, dict):
+            _guide_state = {}
+        _guide_text = str(sections.get('gaps') or '')
+        _guide_coverage = inspect_gap_guides(_guide_text, lang=lang, min_steps=1)
+        if not _pr146_gap_guide_content_valid(
+                _guide_text, lang, domain, selected_frameworks,
+                source=_guide_state.get('source_markdown'),
+                completed_guide_ids=_guide_state.get('completed_guide_ids', ()),
+                accepted_guide_blocks=_guide_state.get('accepted_guide_blocks')):
+            defects.append(('gaps', 'gap_guide_coverage_incomplete',
+                            len(_guide_coverage.valid_guide_ids),
+                            max(_guide_coverage.row_count, 1)))
     # Roadmap
     n_road = _count_substantive_roadmap_rows(sections.get('roadmap', '') or '')
     if n_road < _RICHNESS_MIN_ROADMAP_ROWS:
@@ -30931,177 +31542,48 @@ def _convergence_data_framework_coverage_repair(
 #     deterministic strategy rows are ever inserted; the validator is
 #     not weakened; the final audit still runs).
 #
-# Section vocabulary mirrors the DCC capability registry
-# (``_FRAMEWORK_COVERAGE_REQUIREMENTS['DCC']``) so the AI prompt names
-# exactly the AR/EN tokens the validator accepts as substring matches.
-# ECC / CSCC / TCC families piggy-back on this same vocabulary so the
-# convergence repair can also handle the PR-CY2 ECC vulnerability-
-# management and CSCC monitoring / resilience / incident-response
-# defects when they appear alongside DCC defects.
+# Section vocabulary is derived from the selected NCA framework registry
+# so the AI prompt and the unchanged validator share accepted AR/EN terms.
+# CCC is handled alongside ECC, DCC, CSCC and TCC before convergence can
+# reject the request for missing selected-framework coverage.
 # ────────────────────────────────────────────────────────────────────────────
 
+# The repair and its acceptance check must use the same vocabulary.
+# Keeping a separate hand-written map previously omitted CCC altogether
+# and had stale family IDs for ECC and TCC.
+_CONV_CYBERFW_KEYS = frozenset({'DCC', 'ECC', 'CCC', 'CSCC', 'TCC'})
 _CONV_CYBERFW_FAMILY_TOKENS = {
-    # ── DCC families (problem statement Part B). The token lists are
-    # the literal AR/EN phrases the validator
-    # (``_FRAMEWORK_COVERAGE_REQUIREMENTS['DCC']``) accepts as
-    # substring matches; they are intentionally kept in lock-step
-    # with the registry so the repair prompt names exactly what the
-    # post-repair re-audit will look for.
-    ('DCC', 'data_classification'): {
-        'ar': ['تصنيف البيانات',
-               'تصنيف البيانات الحساسة',
-               'تصنيف الأصول البيانية',
-               'تصنيف ومعالجة البيانات'],
-        'en': ['data classification',
-               'sensitive data classification',
-               'information classification',
-               'data asset classification'],
-    },
-    ('DCC', 'data_protection'): {
-        'ar': ['حماية البيانات',
-               'حماية البيانات الحساسة',
-               'ضوابط حماية البيانات',
-               'حماية البيانات أثناء النقل والتخزين'],
-        'en': ['data protection',
-               'sensitive data protection',
-               'data security controls',
-               'protection of data at rest and in transit'],
-    },
-    ('DCC', 'sensitive_data_handling'): {
-        'ar': ['معالجة البيانات الحساسة',
-               'تداول البيانات الحساسة',
-               'ضوابط التعامل مع البيانات الحساسة'],
-        'en': ['sensitive data handling',
-               'sensitive data processing',
-               'handling sensitive data'],
-    },
-    ('DCC', 'encryption'): {
-        'ar': ['التشفير',
-               'تشفير البيانات',
-               'تشفير البيانات أثناء النقل والتخزين'],
-        'en': ['encryption', 'data encryption',
-               'encryption at rest', 'encryption in transit'],
-    },
-    ('DCC', 'dlp'): {
-        'ar': ['منع تسرب البيانات', 'DLP',
-               'ضوابط منع فقدان البيانات'],
-        'en': ['data loss prevention', 'DLP',
-               'loss prevention controls'],
-    },
-    # ── ECC families (PR-CY2 registry additions). Vocabulary mirrors
-    # the existing ECC capability lists so the repair prompt stays
-    # in sync with the validator. The repair is only intended to be
-    # invoked when an ECC family is part of the defect set; absent
-    # defects no prompt content is generated for the family.
-    ('ECC', 'governance'): {
-        'ar': ['حوكمة الأمن السيبراني', 'سياسات الأمن السيبراني',
-               'لجنة الأمن السيبراني'],
-        'en': ['cybersecurity governance', 'security governance',
-               'cybersecurity policy', 'security committee'],
-    },
-    ('ECC', 'asset_management'): {
-        'ar': ['إدارة الأصول', 'سجل الأصول', 'تصنيف الأصول'],
-        'en': ['asset management', 'asset inventory',
-               'asset classification'],
-    },
-    ('ECC', 'identity_access_management'): {
-        'ar': ['إدارة الهوية والوصول', 'IAM', 'MFA'],
-        'en': ['identity and access management', 'IAM', 'MFA'],
-    },
-    ('ECC', 'vulnerability_management'): {
-        'ar': ['إدارة الثغرات', 'فحص الثغرات', 'إدارة التحديثات',
-               'الترقيع الأمني'],
-        'en': ['vulnerability management', 'vulnerability scanning',
-               'patch management'],
-    },
-    # ── CSCC families (PR-CY2 registry additions).
-    ('CSCC', 'critical_assets'): {
-        'ar': ['الأنظمة الحساسة', 'الأصول الحرجة',
-               'البنية التحتية الحرجة'],
-        'en': ['critical systems', 'critical assets',
-               'critical infrastructure'],
-    },
-    ('CSCC', 'privileged_access'): {
-        'ar': ['إدارة الوصول المميز', 'PAM', 'MFA'],
-        'en': ['PAM', 'privileged access management', 'MFA'],
-    },
-    ('CSCC', 'monitoring'): {
-        'ar': ['المراقبة المستمرة', 'مركز العمليات الأمنية',
-               'SIEM', 'SOC'],
-        'en': ['continuous monitoring', 'security operations center',
-               'SIEM', 'SOC'],
-    },
-    ('CSCC', 'resilience'): {
-        'ar': ['الصمود السيبراني', 'استمرارية الأعمال',
-               'التعافي من الكوارث'],
-        'en': ['cyber resilience', 'business continuity',
-               'disaster recovery'],
-    },
-    ('CSCC', 'incident_response'): {
-        'ar': ['الاستجابة للحوادث', 'إدارة الحوادث السيبرانية'],
-        'en': ['incident response', 'incident management'],
-    },
-    # ── TCC families (telecom; vocabulary mirrors the TCC registry).
-    ('TCC', 'telecom_security'): {
-        'ar': ['أمن الاتصالات', 'حماية شبكات الاتصالات'],
-        'en': ['telecom security', 'telecommunications security'],
-    },
-    ('TCC', 'network_segregation'): {
-        'ar': ['تجزئة الشبكة', 'فصل الشبكات'],
-        'en': ['network segregation', 'network segmentation'],
-    },
-    ('TCC', 'data_residency'): {
-        'ar': ['توطين البيانات', 'سيادة البيانات'],
-        'en': ['data residency', 'data localization'],
-    },
+    (fw, family): {'ar': list(ar_terms), 'en': list(en_terms)}
+    for fw in _CONV_CYBERFW_KEYS
+    for family, ar_terms, en_terms
+    in _FRAMEWORK_COVERAGE_REQUIREMENTS[fw]['capabilities']
 }
 
 
 _CONV_CYBERFW_SECTION_GUIDANCE = {
     'environment': (
-        'Environment / Regulatory Context MUST explicitly describe the '
-        'NCA DCC obligations around data classification, data '
-        'protection, encryption, DLP, and sensitive data handling — '
-        'naming the Arabic and English capability terms verbatim '
-        '(e.g. "تصنيف البيانات / data classification", "حماية '
-        'البيانات / data protection", "التشفير / encryption", '
-        '"منع تسرب البيانات / data loss prevention", "معالجة '
-        'البيانات الحساسة / sensitive data handling"). When ECC / '
-        'CSCC / TCC are also selected, retain their governance / '
-        'critical-asset / monitoring / resilience / incident-response '
-        '/ telecom obligations alongside DCC.'),
+        'Describe the regulatory and operating implications of the targeted '
+        'capability families for the selected frameworks. Integrate the '
+        'accepted concept vocabulary into the regulatory analysis.'),
     'pillars': (
-        'Pillars MUST include explicit strategic initiatives for '
-        'data classification, data protection, encryption, and DLP '
-        'aligned with NCA DCC. Each initiative must name the literal '
-        'capability term in Arabic AND English so the validator can '
-        'match the family. Preserve existing ECC / CSCC / TCC '
-        'pillars; do NOT remove governance, identity, monitoring, '
-        'resilience, or incident-response pillars.'),
+        'Add substantive strategic initiatives for the targeted capability '
+        'families within the existing pillars and initiative-table schema. '
+        'Preserve every existing valid pillar and initiative.'),
     'gaps': (
-        'Gaps MUST include explicit rows for missing or weak data '
-        'classification, data protection, encryption, DLP, and '
-        'sensitive data handling as required by NCA DCC. Each gap '
-        'row must name the capability term in Arabic and English so '
-        'the validator can match the family substring.'),
+        'Add substantive gap rows for the targeted capability families, with '
+        'impact, priority and the required implementation guidance. Preserve '
+        'the existing valid gap rows and their guides.'),
     'roadmap': (
-        'Roadmap MUST include implementation activities for data '
-        'classification, encryption, DLP, sensitive data handling, '
-        'and data protection — each as a distinct, substantive '
-        'roadmap row with Owner, Timeframe, and Deliverable that '
-        'names the literal AR/EN DCC capability term so the validator '
-        'can match it.'),
+        'Add implementation activities for the targeted capability families '
+        'with Owner, Timeframe and Deliverable in the existing table schema. '
+        'Preserve existing activities and their sequence.'),
     'kpis': (
-        'KPIs MUST include measurable KPIs/KRIs for data '
-        'classification coverage, encryption coverage, DLP incidents, '
-        'and sensitive data handling compliance — each KPI row must '
-        'name the relevant NCA DCC capability term in Arabic AND '
-        'English so the validator can match the family.'),
+        'Add measurable KPIs/KRIs for the targeted capability families, with '
+        'Target, Formula, Data Source, Owner, Frequency and Timeframe, and '
+        'their required assessment guides. Preserve existing valid metrics.'),
     'confidence': (
-        'Confidence / Risk MUST include risks and success factors '
-        'for data protection, sensitive data handling, encryption, '
-        'and DLP — naming the literal NCA DCC capability terms in '
-        'Arabic and English.'),
+        'Address risks and success factors for the targeted capability '
+        'families using the existing confidence-section schema.'),
 }
 
 
@@ -31118,17 +31600,20 @@ def _convergence_cyber_framework_coverage_repair(
     least one selected Cyber framework has
     ``selected_framework_coverage_missing`` defects. Mirrors the
     Data Management equivalent (PR-5B.9Z) but targets the Cyber
-    framework registry (DCC / ECC / CSCC / TCC). AI-first; on
+    framework registry (DCC / ECC / CCC / CSCC / TCC). AI-first; on
     RepairError, empty response, or a candidate that still leaves a
     section's targeted families uncovered after two attempts, the
-    original section text is restored and ``synth_failed:<section>``
-    is marked in ``log['synth_status']`` so the surrounding
-    convergence loop fail-closes (no deterministic rows are ever
-    inserted).
+    original section text is restored. A ``synth_failed:<section>``
+    marker is added only if those global coverage targets remain
+    missing after all eligible sections have been tried. Existing
+    synthesis failures remain untouched (no deterministic rows are
+    ever inserted).
     """
     if not isinstance(ctx, dict):
         return 0
-    selected_fws = ctx.get('frameworks') or []
+    _requested_fws = _pr146_requested_framework_snapshot(ctx)
+    selected_fws = (list(_requested_fws) if _requested_fws is not None
+                    else ctx.get('frameworks') or [])
     if not selected_fws:
         return 0
     try:
@@ -31143,7 +31628,7 @@ def _convergence_cyber_framework_coverage_repair(
                 selected_fws, domain='Cyber Security') or [])
     except Exception:  # noqa: BLE001
         resolved_fw = []
-    _cyber_fw_keys = {'DCC', 'ECC', 'CSCC', 'TCC'}
+    _cyber_fw_keys = _CONV_CYBERFW_KEYS
     if not (_cyber_fw_keys & set(resolved_fw)):
         return 0
     try:
@@ -31195,15 +31680,32 @@ def _convergence_cyber_framework_coverage_repair(
         pass
     _allowed = {'environment', 'pillars', 'gaps', 'roadmap', 'kpis',
                 'confidence'}
-    _synth_status = log.setdefault('synth_status', {})
+    log.setdefault('synth_status', {})
     org_name = ctx.get('org_name', 'The Organization')
     sector = ctx.get('sector', 'General')
     maturity = ctx.get('maturity', 'initial')
     gen_mode = ctx.get('generation_mode', 'drafting')
     osn = bool(ctx.get('org_structure_is_none', False))
     accepted_count = 0
+    pending_failures = []
     for sk, miss_list in by_section.items():
         if sk not in _allowed:
+            continue
+        # The registry emits one missing family for every eligible repair
+        # target, while coverage is global across those sections. Recheck
+        # after each accepted repair so a family already restored does not
+        # trigger another unnecessary rewrite of otherwise valid content.
+        current_missing = {
+            (fw, _canonicalize_selected_framework_family(fw, fam))
+            for fw, fam, _ in _compute_missing_selected_framework_coverage(
+                sections, selected_fws, domain=domain, lang=lang)
+        }
+        miss_list = [
+            (fw, fam) for fw, fam in miss_list
+            if (fw, _canonicalize_selected_framework_family(fw, fam))
+            in current_missing
+        ]
+        if not miss_list:
             continue
         before_text = sections.get(sk, '') or ''
         # Canonicalize family ids when tracking the target set so
@@ -31232,10 +31734,22 @@ def _convergence_cyber_framework_coverage_repair(
                 f'- {fw}:{canon} — Arabic concepts: {ar_join}; '
                 f'English concepts: {en_join}')
         guide = _CONV_CYBERFW_SECTION_GUIDANCE.get(sk, '')
+        if any(fw == 'CCC' for fw, _ in miss_list):
+            guide += (
+                ' CCC coverage requires executable table rows in pillars, '
+                'gaps, roadmap or KPIs. Each row must name its cloud scope '
+                'and the relevant capability: cloud governance/shared '
+                'responsibility, cloud data residency, or cloud identity '
+                'and access management. Include actual owners, actions, '
+                'deliverables/timeframes (or measurable targets and data '
+                'sources for KPIs). Scope prose, framework acronyms, and '
+                'generic enterprise MFA do not satisfy this requirement. '
+                'Preserve the original organisation, selected frameworks '
+                'and all accepted rows; do not insert canned content.')
         ve_base = (
             'Selected-framework coverage is missing for the Cyber '
-            f'Security {sk} section. The following NCA '
-            'DCC/ECC/CSCC/TCC capability families are not covered '
+            f'Security {sk} section. The following capability '
+            'families of the selected NCA frameworks are not covered '
             'anywhere in the strategy and MUST be added to this '
             'section using the literal Arabic/English concept '
             'vocabulary shown below (do NOT paraphrase the named '
@@ -31329,13 +31843,16 @@ def _convergence_cyber_framework_coverage_repair(
                 if fw in _cyber_fw_keys
             }
             new_defects = still_targets - cycle_before_targets
-            if (not unmet) and (not new_defects):
+            source_rows_preserved = (
+                'CCC' not in resolved_fw or _pr146_provider_rows_preserved(
+                    before_text, new_text, sk, lang))
+            if (not unmet) and (not new_defects) and source_rows_preserved:
                 accepted = True
                 accepted_count += len(target_families)
                 print(
                     '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
                     f'cycle={cycle_no} section={sk} '
-                    f'attempt={attempt} framework=DCC '
+                    f'attempt={attempt} frameworks={sorted({fw for fw, _ in target_families})} '
                     f'missing_before={sorted(target_families)} '
                     'missing_after=[] candidate_len='
                     f'{len(new_text)} accepted=True restored=False',
@@ -31346,11 +31863,13 @@ def _convergence_cyber_framework_coverage_repair(
             # starts from the original section text. Logs reason for
             # rejection (unmet vs. defect increase).
             sections[sk] = before_text
-            reject_reason = ('increased' if new_defects else 'unmet')
+            reject_reason = ('increased' if new_defects else
+                             'source_rows_removed' if not source_rows_preserved
+                             else 'unmet')
             print(
                 '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
                 f'cycle={cycle_no} section={sk} '
-                f'attempt={attempt} framework=DCC '
+                f'attempt={attempt} frameworks={sorted({fw for fw, _ in target_families})} '
                 f'missing_before={sorted(target_families)} '
                 f'missing_after={sorted(unmet)} '
                 f'new_defects={sorted(new_defects)} '
@@ -31384,20 +31903,46 @@ def _convergence_cyber_framework_coverage_repair(
                     'remove tokens for any previously-covered '
                     'family:\n'
                     + '\n'.join(unmet_lines)
+                    + ('\nRestore every original valid table row and its substantive '
+                       'values. The previous candidate removed accepted source rows.'
+                       if not source_rows_preserved else '')
                 )
         if not accepted:
             sections[sk] = before_text
+            pending_failures.append(
+                (sk, target_families, last_err, attempt))
+            print(
+                '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
+                f'cycle={cycle_no} section={sk} frameworks={sorted({fw for fw, _ in target_families})} '
+                f'coverage_recheck_pending attempts={attempt} '
+                f'unmet={sorted(unmet)} '
+                '— restored original',
+                flush=True,
+            )
+    # A family can be covered in any eligible section. An unsuccessful
+    # earlier target must not leave a permanent failure when a later
+    # accepted candidate supplies that coverage. Add only this pass's
+    # still-unresolved failures; never clear existing synthesis failures.
+    if pending_failures:
+        remaining_targets = {
+            (fw, _canonicalize_selected_framework_family(fw, fam))
+            for fw, fam, _ in _compute_missing_selected_framework_coverage(
+                sections, selected_fws, domain=domain, lang=lang)
+        }
+        for sk, target_families, last_err, attempt in pending_failures:
+            unresolved = target_families & remaining_targets
+            if not unresolved:
+                continue
             fc_err = last_err or Exception(
                 'selected_framework_coverage_missing:'
                 + ','.join(f'{fw}:{fam}'
-                          for fw, fam in sorted(unmet)))
-            _mark_synth_failed(_synth_status, sk, fc_err)
+                          for fw, fam in sorted(unresolved)))
+            _mark_synth_failed(log, sk, fc_err)
             print(
                 '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
-                f'cycle={cycle_no} section={sk} framework=DCC '
+                f'cycle={cycle_no} section={sk} '
                 f'fail_closed attempts={attempt} '
-                f'unmet={sorted(unmet)} '
-                '— restored original',
+                f'unmet={sorted(unresolved)}',
                 flush=True,
             )
     return accepted_count
@@ -34728,7 +35273,7 @@ def _convergence_cyber_specialized_objective_topup_repair(
 
 def converge_strategy_sections(sections, lang, domain, fw_short,
                                ctx=None, doc_subtype=None,
-                               max_iter=3):
+                               max_iter=3, synth_status=None):
     """Final convergence loop: audit-repair-reaudit until stable.
 
     Returns a dict:
@@ -34747,6 +35292,11 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
     The returned `final_defects` is the consolidated blocker set the
     caller can use to emit ONE 422 response (prompt clause F) instead
     of letting the user discover defects one at a time.
+
+    For Cyber/CCC, ``synth_status`` carries earlier request failures into this
+    audit. Only a gaps failure may be reconciled, and only after the scoped
+    current-source guide/schema/domain/preservation proof succeeds. Other
+    domains retain their existing convergence path and final failure gate.
     """
     ctx = ctx or {}
     log = {
@@ -34756,8 +35306,18 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
         'progress': False,
         'converged': False,
         'cycles': [],
-        'synth_status': {},
+        'synth_status': (dict(synth_status or {})
+                         if _pr146_gap_guide_selection(
+                             domain, request_context=ctx, fw_short=fw_short) is not None
+                         else {}),
     }
+    # Older early repair callers wrap the same request dictionary once more.
+    # Retain those failures as well as the later flat synthesis entries.
+    _prior_nested = log['synth_status'].get('synth_status')
+    if isinstance(_prior_nested, dict):
+        log['synth_status'].update({key: value for key, value in _prior_nested.items()
+                                   if value == 'failed'})
+        log['synth_status'].pop('synth_status', None)
     # PR-5B.9S fix — surface selected-framework / domain / org-structure
     # context so per-framework audit branches (e.g. Data Management
     # roadmap balance, structural-gap / governance-setup, selected-
@@ -34768,7 +35328,9 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
     # then trigger a hard 422 at the post-normalization audit with no
     # repair attempt. Reuses values already present in ``ctx`` (no new
     # call-site contract).
-    _audit_selected_fws = ctx.get('frameworks', []) or []
+    _audit_selected_fws = _pr146_requested_framework_snapshot(ctx)
+    if _audit_selected_fws is None:
+        _audit_selected_fws = ctx.get('frameworks', []) or []
     _audit_org_struct_none = bool(ctx.get('org_structure_is_none', False))
     _audit_document_type = str(
         ctx.get('document_type')
@@ -34795,6 +35357,11 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             )
 
     def _audit():
+        if _pr146_reconcile_gap_synth_failure(
+                log['synth_status'], sections, lang, domain,
+                _audit_selected_fws, ctx):
+            _pr146_reconcile_gap_synth_failure(
+                synth_status, sections, lang, domain, _audit_selected_fws, ctx)
         return _final_strategy_audit(
             sections, lang, doc_subtype,
             synth_status=log.get('synth_status'),
@@ -34802,6 +35369,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             domain=domain,
             org_structure_is_none=_audit_org_struct_none,
             document_type=_audit_document_type,
+            request_context=ctx,
         )
 
     # PR-CY18 — Capture an already-accepted Cyber specialized-objective
@@ -34884,7 +35452,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                   flush=True)
         # PR-CY3 — Convergence-stage Cyber Security framework coverage
         # repair. No-op for non-Cyber domains and for Cyber without
-        # DCC/ECC/CSCC/TCC selected. AI-first, fail-closed via
+        # DCC/ECC/CCC/CSCC/TCC selected. AI-first, fail-closed via
         # log['synth_status'] when the AI cannot produce a satisfying
         # candidate within two attempts. Runs BEFORE the generic
         # per-section synth rebuilds so DCC content (data
@@ -35304,6 +35872,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                         diagnostic_gaps=ctx.get('diagnostic_gaps', []),
                         maturity=ctx.get('maturity', 'initial'),
                         generation_mode=ctx.get('generation_mode', 'drafting'),
+                        request_context=ctx,
                     )
                     _v_after = count_valid_objective_rows(
                         sections.get('vision', '') or '')
@@ -35462,6 +36031,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                         'org_structure_is_none', False),
                     challenge_flags=ctx.get('challenge_flags', {}),
                     technologies=ctx.get('technologies', []),
+                    request_context=ctx,
                 )
                 _pillars_text_after = sections.get('pillars', '') or ''
                 _p_matches_a = list(_PILLAR_HEADING_RE_GLOBAL.finditer(
@@ -35514,6 +36084,8 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                     diagnostic_gaps=ctx.get('diagnostic_gaps', []),
                     maturity=ctx.get('maturity', 'initial'),
                     generation_mode=ctx.get('generation_mode', 'drafting'),
+                    selected_frameworks=_audit_selected_fws,
+                    request_context=ctx,
                 )
                 cycle['repairs'].append('gaps')
             except RepairError as _gre:
@@ -35536,6 +36108,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                     technologies=ctx.get('technologies', []),
                     sector=ctx.get('sector', 'General'),
                     org_name=ctx.get('org_name', 'The Organization'),
+                    request_context=ctx,
                 )
                 _apply_rel36_7_data_pdpl_roadmap_balance(
                     sections, lang, domain,
@@ -35567,6 +36140,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                     diagnostic_gaps=ctx.get('diagnostic_gaps', []),
                     sector=ctx.get('sector', 'General'),
                     org_name=ctx.get('org_name', 'The Organization'),
+                    request_context=ctx,
                 )
             except RepairError as _kre:
                 # PR-5B.5F1: see vision branch above.
@@ -38362,6 +38936,9 @@ def _prcy37_contract_guard_result(contract):
                     'final_quality_gate_failed:'
                     'final_contract_missing_before_save',
                     None)
+        if contract.get('blocking_errors'):
+            return (False, str(contract['blocking_errors'][0]),
+                    contract.get('final_hash') or contract.get('content_hash'))
         if contract.get('rel31_authoritative') or contract.get(
                 'rel31_generation_contract'):
             from release_engine_v3.rel31_authority import (
@@ -38491,6 +39068,7 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
         info['reason'] = 'saved_artifact_missing'
         return info
     meta = {}
+    cj = {}
     cj_raw = row['content_json'] if 'content_json' in keys else None
     if cj_raw:
         try:
@@ -38509,10 +39087,30 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
     if not info['sealed']:
         info['reason'] = 'artifact_not_sealed'
         return info
+    if meta.get('blocking_errors'):
+        info['blocking_errors'] = list(meta['blocking_errors'])
+        info['reason'] = 'saved_contract_blocked'
+        return info
     if not info['contract_meta_hash']:
         info['reason'] = 'final_hash_missing'
         return info
-    if info['saved_content_hash'] != info['contract_meta_hash']:
+    expected_content_hash = meta.get('saved_content_hash') or ''
+    if not expected_content_hash:
+        # REL3 canonical hashes identify the frozen structure, not the
+        # Markdown byte stream. Older persisted blobs can still prove
+        # both identities when their exact frozen Markdown is present.
+        try:
+            from release_engine_v3.rel32_frozen_artifact_persist import extract_persisted_frozen_blob
+            persisted = extract_persisted_frozen_blob(cj) or {}
+            frozen = persisted.get('artifact') or {}
+            if (frozen and frozen.get('canonical_hash') == info['contract_meta_hash']
+                    and frozen.get('final_markdown_view')):
+                expected_content_hash = _prcy25_compute_content_hash(
+                    frozen['final_markdown_view'])
+        except Exception:  # noqa: BLE001
+            pass
+    expected_content_hash = expected_content_hash or info['contract_meta_hash']
+    if info['saved_content_hash'] != expected_content_hash:
         info['reason'] = 'saved_hash_mismatch'
         return info
     try:
@@ -38525,6 +39123,16 @@ def _prcy43_verify_saved_sealed_artifact(strategy_id, user_id):
             'internal_marker_injection_blocked:task_completed_success']
         info['reason'] = 'internal_markers_present'
         return info
+    if info['domain'] == 'cyber':
+        checked = _pr146_apply_final_framework_gate(
+            {'final_markdown': content, 'blocking_errors': [],
+             'contract_meta': meta, 'sealed': True},
+            metadata=_pr146_framework_metadata(cj),
+            domain=info['domain'])
+        if checked.get('blocking_errors'):
+            info['blocking_errors'] = list(checked['blocking_errors'])
+            info['reason'] = 'saved_selected_framework_coverage_missing'
+            return info
     info['verified'] = True
     info['reason'] = 'ok'
     return info
@@ -38596,14 +39204,25 @@ def _prcy43_task_completed_guard(contract, task_id, strategy_id, user_id,
         proof['final_contract_present'] = (
             isinstance(contract, dict)
             and bool((contract or {}).get('final_contract_result')))
-        if proof['final_contract_present']:
-            proof['blocking_errors'] = list(
-                ((contract or {}).get('final_contract_result') or {}).get(
-                    'blocking_errors') or [])
+        if isinstance(contract, dict):
+            proof['blocking_errors'] = list(dict.fromkeys(
+                list(contract.get('blocking_errors') or [])
+                + list((contract.get('final_contract_result') or {}).get(
+                    'blocking_errors') or [])))
         if c_passed:
             proof['guard_passed'] = True
             proof['final_contract_hash'] = c_hash or ''
+            proof['saved_content_hash'] = str(
+                (contract.get('contract_meta') or {}).get('saved_content_hash')
+                or contract.get('saved_content_hash') or '')
             proof['fallback_source'] = 'final_contract_result'
+        elif proof['blocking_errors']:
+            # An explicit failed content check is authoritative. A valid
+            # seal only proves that the same deficient bytes were saved.
+            proof['fallback_source'] = 'primary_contract_blocked'
+            blocker = str(proof['blocking_errors'][0])
+            if not blocker.startswith('final_quality_gate_failed:'):
+                blocker = 'final_quality_gate_failed:' + blocker
         else:
             # Fallback proof — verify the saved sealed artifact in DB.
             v = _prcy43_verify_saved_sealed_artifact(strategy_id, user_id)
@@ -38959,6 +39578,8 @@ def _load_sealed_strategy_export_bundle(artifact_id, user_id):
                 _cm = dict(_cj.get('_contract_meta') or {})
         except Exception:  # noqa: BLE001
             _cm = {}
+    _hydrated = _pr146_framework_metadata(_cj_parsed)
+    _cm.update(_hydrated.get('_contract_meta') or {})
     _stored = (_cm.get('final_hash') or _fh or '').strip()
     _sealed = bool(
         _cm.get('sealed') or _cm.get('quality_gate_passed')
@@ -39002,6 +39623,17 @@ def _load_sealed_strategy_export_bundle(artifact_id, user_id):
         'content': _content or '',
         'stored_content': _content or '',
     })
+    _coverage = _pr146_apply_final_framework_gate(
+        {'final_markdown': _content or '', 'sealed': out['sealed'],
+         'contract_meta': _cm, 'blocking_errors': list(_cm.get('blocking_errors') or [])},
+        _hydrated.get('selected_frameworks'), _hydrated,
+        _row_language or 'ar', _row_domain)
+    out['requested_frameworks'] = list(_coverage.get('requested_frameworks') or [])
+    out['selected_frameworks'] = list(_coverage.get('selected_frameworks') or [])
+    out['contract_meta'] = _coverage.get('contract_meta') or _cm
+    out['blocking_errors'] = list(_coverage.get('blocking_errors') or [])
+    if out['blocking_errors']:
+        out['sealed'] = False
     return out
 
 
@@ -39026,6 +39658,8 @@ def _rel3_load_artifact_from_db_for_export(key, *, user_id=0):
             _seen.add(_cs)
     for _lookup in _candidates:
         _bundle = _load_sealed_strategy_export_bundle(_lookup, _uid)
+        if _bundle.get('blocking_errors'):
+            raise ValueError(str(_bundle['blocking_errors'][0]))
         _secs = dict(_bundle.get('sections') or {})
         _cm = dict(_bundle.get('contract_meta') or {})
         _domain = (
@@ -42411,14 +43045,21 @@ _PRCY29_FRAMEWORK_TEXT_TOKENS = (
     ('nca_cscc', (
         'NCA CSCC',
         'CSCC NCA',
+        'Critical Systems Cybersecurity Controls',
+        'ضوابط الأمن السيبراني للأنظمة الحساسة',
+    )),
+    ('nca_ccc', (
+        'NCA CCC',
+        'CCC NCA',
         'Cloud Cybersecurity Controls',
         'ضوابط الأمن السيبراني السحابي',
+        'ضوابط الأمن السيبراني للحوسبة السحابية',
     )),
     ('nca_tcc', (
         'NCA TCC',
         'TCC NCA',
-        'Telecom Cybersecurity Controls',
-        'ضوابط الأمن السيبراني للاتصالات',
+        'Telework Cybersecurity Controls',
+        'ضوابط الأمن السيبراني للعمل عن بعد',
     )),
 )
 
@@ -42435,12 +43076,24 @@ def _prcy29_normalize_framework_id(fw):
     if not s:
         return ''
     low = s.lower().replace('-', '_').replace(' ', '_')
+    # UI labels include the full name in parentheses. Match complete
+    # identifiers, never CCC as a substring of CSCC.
+    import re as _re_fw
+    for code in ('ecc', 'dcc', 'cscc', 'ccc', 'tcc'):
+        if _re_fw.search(r'(?<![a-z0-9])(?:nca[ _-]*)?' + code
+                         + r'(?![a-z0-9])', s.lower()):
+            return 'nca_' + code
+    for canonical, tokens in _PRCY29_FRAMEWORK_TEXT_TOKENS:
+        if any(s.casefold() == token.casefold() for token in tokens):
+            return canonical
     if low in ('ecc', 'nca_ecc', 'nca_ecc_1.0', 'ncaecc'):
         return 'nca_ecc'
     if low in ('dcc', 'nca_dcc', 'ncadcc'):
         return 'nca_dcc'
     if low in ('cscc', 'nca_cscc', 'cccc'):
         return 'nca_cscc'
+    if low in ('ccc', 'nca_ccc', 'ncaccc'):
+        return 'nca_ccc'
     if low in ('tcc', 'nca_tcc'):
         return 'nca_tcc'
     return low
@@ -42473,6 +43126,605 @@ def _prcy29_collect_known_framework_ids(value):
     if fid:
         out.append(fid)
     return out
+
+
+def _pr146_requested_framework_snapshot(*sources):
+    """Find the original request selection; an explicit empty list is real.
+
+    The tuple never aliases a mutable request/list. Derived or inferred
+    framework lists must not narrow this snapshot at a later boundary.
+    """
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        if ('requested_frameworks' in source
+                and source['requested_frameworks'] is not None):
+            return tuple(_prcy29_collect_known_framework_ids(
+                source.get('requested_frameworks')))
+        for key in ('_contract_meta', 'contract_meta',
+                    'saved_strategy_metadata', 'payload', 'strategy_context'):
+            nested = source.get(key)
+            if isinstance(nested, dict) and nested is not source:
+                found = _pr146_requested_framework_snapshot(nested)
+                if found is not None:
+                    return found
+    return None
+
+
+def _pr146_framework_metadata(value, requested_frameworks=None):
+    """Hydrate persisted content_json without losing its original selection."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            value = {}
+    value = dict(value) if isinstance(value, dict) else {}
+    contract = value.get('_contract_meta') or value.get('contract_meta') or {}
+    contract = dict(contract) if isinstance(contract, dict) else {}
+    hydrated = dict(contract)
+    hydrated.update(value)
+    snapshot = (tuple(_prcy29_collect_known_framework_ids(requested_frameworks))
+                if requested_frameworks is not None
+                else _pr146_requested_framework_snapshot(value))
+    if snapshot is None:
+        legacy = _prcy29_collect_known_framework_ids(
+            value.get('selected_frameworks') or value.get('frameworks')
+            or contract.get('selected_frameworks')
+            or contract.get('frameworks') or [])
+        if not legacy:
+            # The complete frozen artifact also carries the original
+            # compiler selection. Recover it before considering text-only
+            # inference on older or partially populated metadata envelopes.
+            try:
+                from release_engine_v3.rel32_frozen_artifact_persist import extract_persisted_frozen_blob
+                persisted = extract_persisted_frozen_blob(value) or {}
+                frozen = persisted.get('artifact') or {}
+                legacy = _prcy29_collect_known_framework_ids(
+                    frozen.get('requested_frameworks')
+                    or frozen.get('selected_frameworks'))
+            except (ImportError, TypeError, AttributeError):
+                pass
+        if not legacy:
+            # Old artifacts without any stored selection still use the
+            # documented inference fallback; do not invent an empty request.
+            hydrated['_contract_meta'] = contract
+            return hydrated
+        snapshot = tuple(legacy)
+    for dest in (hydrated, contract):
+        dest['requested_frameworks'] = list(snapshot)
+        dest['selected_frameworks'] = list(snapshot)
+        dest['frameworks'] = list(snapshot)
+    hydrated['_contract_meta'] = contract
+    return hydrated
+
+
+def _pr146_capture_framework_request(data):
+    """Copy the accepted request and capture its selection before generation."""
+    copied = dict(data) if isinstance(data, dict) else {}
+    snapshot = _pr146_requested_framework_snapshot(copied)
+    if snapshot is None:
+        snapshot = tuple(_prcy29_collect_known_framework_ids(
+            copied.get('frameworks') or copied.get('selected_frameworks')
+            or copied.get('selected_frameworks_canonical') or []))
+    copied['requested_frameworks'] = snapshot
+    return copied
+
+
+def _pr146_provider_rows_preserved(original, candidate, section_key, lang):
+    """Retain valid bound source rows, including the per-gap action guides."""
+    from collections import Counter
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_SCHEMAS, _canonicalize_provider_tables,
+    )
+    schema = PROVIDER_SECTION_SCHEMAS.get(section_key)
+    if not schema:
+        return True
+    schemas = (schema,)
+    if section_key == 'gaps':
+        schemas += ('gap_action',)
+    elif section_key == 'traceability':
+        schemas += ('trace_fw_gap',)
+    for table_schema in schemas:
+        def _counts(body):
+            # Trace annotations are stripped by the repair sanitizer and do
+            # not belong to visible cells. Compare a temporary trace-free
+            # view; preserve the original source and all other comments.
+            _, rows, _ = _canonicalize_provider_tables(
+                _strip_trace_comments(body), table_schema, lang=lang)
+            return Counter(tuple(sorted(
+                (key, re.sub(r'\s+', ' ', str(value)).strip())
+                for key, value in row.items() if key != 'row_num'))
+                for _, row in rows)
+        before, after = _counts(original), _counts(candidate)
+        if any(after[row] < count for row, count in before.items()):
+            return False
+    return True
+
+
+def _pr146_provider_traceability_reference(sections, lang, context):
+    """Create source authority from accepted gaps, never from a request token."""
+    from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+    requested = _pr146_requested_framework_snapshot(context)
+    selected = requested if requested is not None else context.get('frameworks')
+    domain = context.get('domain') or 'cyber'
+    if not provider_contract_enabled(domain, lang, selected, context):
+        return None
+    from release_engine_v3.pr146_source_traceability import (
+        create_source_traceability_reference,
+    )
+    return create_source_traceability_reference(
+        sections.get('gaps') or '', domain=domain, lang=lang,
+        document_type=str(context.get('document_type') or context.get('doc_type')
+                          or 'strategy').strip().lower(),
+        doc_subtype=str(context.get('doc_subtype') or 'technical').strip().lower(),
+        generation_mode=context['generation_mode'], requested_frameworks=selected)
+
+
+def _pr146_saved_source_preview_artifact(strategy_id, user_id, content_json, metadata):
+    """Keep saved source authority through the completed-task preview gate."""
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, SourceTraceabilityError, source_traceability_from_artifact,
+        validate_source_reference,
+    )
+    from release_engine_v3.rel32_frozen_artifact_persist import extract_persisted_frozen_blob
+    saved = extract_persisted_frozen_blob(content_json) or {}
+    expected = source_traceability_from_artifact(saved.get('artifact') or {})
+    if expected is None and REFERENCE_KEY not in (metadata or {}):
+        return None  # Preserve the existing path for legacy artifacts.
+    artifact = _rel3_load_artifact_from_db_for_export(strategy_id, user_id=user_id)
+    frozen = artifact.get('rel3_artifact') or {}
+    reference = source_traceability_from_artifact(frozen)
+    if reference is None:
+        raise SourceTraceabilityError('provider_source_traceability:saved_reference_missing')
+    errors = validate_source_reference(
+        reference, frozen.get('legacy_sections') or {}, require_bound=True)
+    if errors:
+        raise SourceTraceabilityError(errors[0], errors=errors)
+    return artifact
+
+
+def _pr146_trace_repair_preserves_source(original, candidate, reference, lang):
+    """Permit correction of independently invalid links, retaining valid cells."""
+    from collections import Counter
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.pr146_source_traceability import (
+        source_trace_link_is_valid, validate_source_traceability,
+    )
+    if (not validate_source_traceability(reference, original)
+            or validate_source_traceability(reference, candidate)):
+        return False
+
+    def rows(body, schema):
+        return _canonicalize_provider_tables(
+            _strip_trace_comments(body), schema, lang=lang)[1:]
+
+    def counts(items, keys=None):
+        return Counter(tuple(sorted(
+            (key, re.sub(r'\s+', ' ', str(value)).strip())
+            for key, value in row.items()
+            if key != 'row_num' and (keys is None or key in keys)))
+            for _, row in items)
+
+    def retained(before, after):
+        return all(after[row] >= count for row, count in before.items())
+
+    old_main, _ = rows(original, 'trace_fw_init')
+    new_main, main_errors = rows(candidate, 'trace_fw_init')
+    old_gaps, _ = rows(original, 'trace_fw_gap')
+    new_gaps, gap_errors = rows(candidate, 'trace_fw_gap')
+    if main_errors or gap_errors:
+        return False
+    # Primary framework/initiative/metric/risk values remain immutable even
+    # when their companion gap identity or capability was never valid.
+    primary = {'framework', 'initiative', 'metric', 'risk'}
+    if not retained(counts(old_main, primary), counts(new_main, primary)):
+        return False
+    valid_main = [(heading, row) for heading, row in old_main
+                  if source_trace_link_is_valid(reference, row)]
+    valid_gaps = [(heading, row) for heading, row in old_gaps
+                  if source_trace_link_is_valid(reference, row)]
+    return (retained(counts(valid_main), counts(new_main))
+            and retained(counts(valid_gaps), counts(new_gaps)))
+
+
+def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
+    """Retain valid source IDs and guides; allow incomplete guides to finish."""
+    def normalized(value):
+        return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
+
+    if section_key in ('gaps', 'kpis'):
+        from collections import Counter
+        from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+        schema, name_key = ('gap_main', 'gap') if section_key == 'gaps' else ('kpi_main', 'indicator')
+        def identities(text):
+            _, rows, _ = _canonicalize_provider_tables(
+                text, schema, lang=lang, preserve_row_numbers=True)
+            counts = Counter(row['row_num'] for _, row in rows)
+            # Malformed/duplicate IDs need repair; they are not accepted
+            # authority. A valid unique ID keeps its exact source-name pair
+            # even when its guide is absent or has no valid action cells.
+            return {(row['row_num'], normalized(row[name_key])) for _, row in rows
+                    if counts[row['row_num']] == 1 and row['row_num'].isdecimal()
+                    and int(row['row_num']) > 0}
+        if not identities(original).issubset(identities(candidate)):
+            return False
+
+    if section_key == 'gaps':
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        before = inspect_gap_guides(original, lang=lang, min_steps=1)
+        after = inspect_gap_guides(candidate, lang=lang, min_steps=1)
+        return all(normalized(block) == normalized(after.valid_guide_blocks.get(identity, ''))
+                   for identity, block in before.valid_guide_blocks.items())
+    if section_key != 'kpis':
+        return True
+
+    action_header = re.compile(
+        r'^\|\s*(?:الخطوة|Step)\s*\|\s*(?:الإجراء|Action)\s*\|'
+        r'\s*(?:الأداة\s*/\s*النظام|النظام\s*/\s*الأداة|الأداة|Tool\s*/\s*System|Tool)\s*\|'
+        r'\s*(?:المسؤول|Owner)\s*\|\s*(?:الناتج|المخرج|المخرجات|Output)\s*\|\s*$',
+        re.IGNORECASE)
+
+    def guide_sources(text):
+        # Bind actual main rows, retaining their original IDs. Formula
+        # companion rows and merely numbered headings supply no authority.
+        _, rows, _ = _canonicalize_provider_tables(
+            text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+        counts = Counter(row['row_num'] for _, row in rows)
+        main = {row['row_num']: row for _, row in rows if counts[row['row_num']] == 1}
+        result = {}
+        for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
+            group = 'num_ar' if match.group('num_ar') else 'num_en'
+            identity = match.group(group)
+            row = main.get(identity)
+            title = text[match.end(group):match.end()].lstrip(' :：-–')
+            if row is None or normalized(title) != normalized(row['indicator']):
+                continue
+            boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
+            end = match.end() + boundary.start() if boundary else len(text)
+            block = text[match.start():end].strip()
+            actions = list(_ts_table_rows(block, action_header))
+            steps = {}
+            for cells in actions:
+                if len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0:
+                    continue
+                facts = {i: normalized(cell) for i, cell in enumerate(cells[1:], 1)
+                         if not _ts_is_placeholder(cell)}
+                steps.setdefault(cells[0], []).append(facts)
+            formula = re.search(r'^(?:الصيغة|Formula)\s*:\s*(.+)$',
+                                re.sub(r'[*`]', '', block), re.MULTILINE | re.IGNORECASE)
+            complete = (len(actions) >= 4 and len(steps) == len(actions)
+                        and all(len(values) == 1 and len(values[0]) == 4
+                                for values in steps.values())
+                        and formula is not None
+                        and normalized(formula.group(1)) == normalized(row['formula']))
+            result.setdefault((identity, normalized(row['indicator'])), []).append(
+                {'raw': normalized(block), 'steps': steps, 'complete': complete})
+        return result
+
+    before, after = guide_sources(original), guide_sources(candidate)
+    for identity, blocks in before.items():
+        # Incomplete/duplicate blocks are not frozen as valid guides. Their
+        # known action cells remain tied to the original main-row identity.
+        protected = [block for block in blocks if any(
+            facts for values in block['steps'].values() for facts in values)]
+        if not protected:
+            continue
+        candidates = after.get(identity, [])
+        if len(candidates) != 1:
+            return False
+        target = candidates[0]
+        for block in protected:
+            if len(blocks) == 1 and block['complete'] and block['raw'] != target['raw']:
+                return False
+            for step, values in block['steps'].items():
+                target_values = target['steps'].get(step, [])
+                if len(target_values) != 1 or any(
+                        target_values[0].get(column) != value
+                        for facts in values for column, value in facts.items()):
+                    return False
+    return True
+
+
+def _pr146_repair_structural_provider_section(
+        sections, section_key, lang, context, *, validation_error=''):
+    """Use the existing structural slot once, with scoped source admission."""
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    requested = _pr146_requested_framework_snapshot(context)
+    selected = requested if requested is not None else context.get('frameworks')
+    domain = context.get('domain')
+    if (section_key not in ('pillars', 'gaps', 'kpis')
+            or not provider_contract_enabled(domain, lang, selected, context)):
+        return False
+    before = str(sections.get(section_key) or '')
+    if section_meets_provider_contract(section_key, before, lang):
+        return False
+    domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
+    candidate = ai_repair_strategy_section(
+        section_key=section_key, sections=sections, lang=lang,
+        domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
+        sector=context.get('sector') or 'Government',
+        maturity=context.get('maturity_level') or context.get('maturity') or '',
+        generation_mode=context['generation_mode'], request_context=context,
+        min_rows=PROVIDER_SECTION_MIN_ROWS[section_key],
+        org_structure_is_none=bool(context.get('org_structure_is_none')),
+        validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
+                          'substantive values, original gap/KPI identities and valid guides. '
+                          'Complete missing guide cells without rewriting existing action facts. '
+                          'Do not replace organisation-specific content with catalog text.'))
+    trial = dict(sections)
+    trial[section_key] = candidate
+    reason = None
+    if not section_meets_provider_contract(section_key, candidate, lang):
+        reason = 'canonical_contract_incomplete'
+    elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
+        reason = 'source_rows_removed_or_changed'
+    elif not _pr146_structural_guides_preserved(before, candidate, section_key, lang):
+        reason = 'source_identities_or_guide_facts_changed'
+    else:
+        before_missing = set(_compute_missing_selected_framework_coverage(
+            sections, selected, 'cyber', lang))
+        after_missing = set(_compute_missing_selected_framework_coverage(
+            trial, selected, 'cyber', lang))
+        if after_missing - before_missing:
+            reason = 'selected_framework_coverage_regressed'
+    if reason:
+        error = RepairError(f'structural_source_repair[{section_key}]: {reason}')
+        setattr(error, 'section', section_key)
+        raise error
+    sections[section_key] = candidate
+    return True
+
+
+def _pr146_repair_provider_source_sections(sections, lang, context):
+    """One provider attempt per malformed source section, before freezing.
+
+    Use the compiler's own schema validator. Preserve accepted row values,
+    full original target content, and the request/cross-reference context.
+    Failed candidates never replace the original provider response.
+    """
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_MIN_ROWS, PROVIDER_SECTION_SCHEMAS,
+        validate_provider_strategy_sections,
+        _canonicalize_provider_tables,
+    )
+    from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels
+    proof = {'attempted_sections': [], 'repaired_sections': [],
+             'blocking_errors': []}
+    requested = _pr146_requested_framework_snapshot(context)
+    selected = requested if requested is not None else context.get('frameworks')
+    if (lang != 'ar' or 'CCC' not in _resolve_selected_frameworks(
+            selected, 'cyber')):
+        return proof
+    repair_context = dict(context)
+    repair_context['generation_mode'] = context.get('generation_mode') or 'consulting'
+    canonical_contract = provider_contract_enabled(
+        context.get('domain') or 'cyber', lang,
+        selected_frameworks=context.get('frameworks'),
+        request_context=repair_context)
+    initial = validate_provider_strategy_sections(sections, lang=lang)
+    if not initial and not canonical_contract:
+        return proof
+    domain_context = dict(get_strategy_domain_context('Cyber Security'))
+    domain_context['selected_frameworks'] = list(requested or [])
+    source_context = {
+        key: context[key] for key in
+        ('org_name', 'sector', 'maturity', 'scope', 'constraints',
+         'requirements', 'horizon_months', 'org_structure',
+         'org_structure_is_none', 'requested_frameworks')
+        if key in context}
+    minimum = PROVIDER_SECTION_MIN_ROWS
+    for key in PROVIDER_SECTION_SCHEMAS:
+        defects = list(initial.get(key) or [])
+        trace_reference = None
+        if canonical_contract and key == 'traceability':
+            from release_engine_v3.pr146_source_traceability import (
+                SourceTraceabilityError, validate_source_traceability,
+            )
+            try:
+                # Gaps precede traceability in the existing repair order. A
+                # failed gap repair cannot become traceability authority.
+                trace_reference = _pr146_provider_traceability_reference(
+                    sections, lang, repair_context)
+            except SourceTraceabilityError as exc:
+                proof['blocking_errors'].append('final_quality_gate_failed:' + exc.code)
+                continue
+            defects.extend(validate_source_traceability(
+                trace_reference, sections.get('traceability') or ''))
+        if not defects:
+            continue
+        proof['attempted_sections'].append(key)
+        before = str(sections.get(key) or '')
+        schema = PROVIDER_SECTION_SCHEMAS[key]
+        repair_headers = schema_header_labels(schema, lang)
+        if key == 'traceability' and not canonical_contract:
+            # Preserve both links required by the canonical document: the
+            # capability-to-gap matrix and initiative/metric/risk mapping.
+            repair_headers = (
+                ['الإطار المرجعي', 'مجال القدرة', 'الفجوة', 'المبادرة', 'المؤشر', 'المخاطر']
+                if lang == 'ar' else
+                ['Framework', 'Capability Area', 'Gap', 'Initiative', 'Metric', 'Risk'])
+        references = ({k: v for k, v in sections.items()
+                       if k in ('vision', 'pillars', 'gaps', 'roadmap', 'kpis')
+                       and isinstance(v, str)}
+                      if key in ('governance', 'traceability') else {})
+        schema_requirement = ('' if canonical_contract else (
+            'Use this exact canonical table header if the generic instructions differ: | '
+            + ' | '.join(repair_headers)
+            + ' |. At least ' + str(minimum[key]) + ' complete substantive rows. '))
+        requirements = (
+            'Repair only this original provider section. Preserve every '
+            'existing valid row and its substantive values. '
+            + schema_requirement +
+            'Do not invent evidence, rename accepted initiatives, or replace '
+            'organisation-specific content with canned strategy text. '
+            'Traceability/governance must link to the accepted initiatives, '
+            'owners and metrics below. '
+            + ('Use the exact accepted gap identities and names in gap links, '
+               'not inferred category labels. ' if canonical_contract else '')
+            + 'Output only the requested section '
+            'under heading ## ' + _AI_REPAIR_SECTION_HEADINGS[key][lang]
+            + '. Validation defects: ' + ', '.join(defects)
+            + '\nOriginal request context:\n'
+            + json.dumps(source_context, ensure_ascii=False, default=str)
+            + '\nAccepted cross-reference source:\n'
+            + '\n\n'.join(f'REFERENCE {ref_key}:\n{ref_text}'
+                            for ref_key, ref_text in references.items()))
+        if key == 'gaps':
+            requirements += (
+                '\nKeep a dedicated implementation guide for each gap under '
+                'a heading containing its exact gap name. Each step needs '
+                'action, owner, timeframe and output.')
+        if trace_reference is not None:
+            requirements += (
+                '\nInclude one framework-gap link for every accepted gap. '
+                'Use its exact original name; for a new link you may append '
+                '(فجوة #ID) using that gap\'s original ID. Keep existing valid '
+                'names unchanged. The capability must be supported by the '
+                'gap\'s actual name and description, and the framework must '
+                'come from the authoritative request. Never substitute a '
+                'generic catalog gap or infer a different gap category.')
+        try:
+            candidate = ai_repair_strategy_section(
+                section_key=key, sections=sections, lang=lang,
+                domain_context=domain_context,
+                org_name=context.get('org_name') or 'The Organization',
+                sector=context.get('sector') or 'Government',
+                maturity=context.get('maturity') or '',
+                generation_mode=context.get('generation_mode') or 'consulting',
+                validation_error=requirements, min_rows=minimum[key],
+                org_structure_is_none=bool(context.get('org_structure_is_none')),
+                request_context=repair_context)
+            trial = dict(sections)
+            trial[key] = candidate
+            unresolved = validate_provider_strategy_sections(trial, lang=lang).get(key)
+            trace_errors = (validate_source_traceability(trace_reference, candidate)
+                            if trace_reference is not None else [])
+            rows_preserved = _pr146_provider_rows_preserved(before, candidate, key, lang)
+            if (not rows_preserved and trace_reference is not None
+                    and not unresolved and not trace_errors):
+                rows_preserved = _pr146_trace_repair_preserves_source(
+                    before, candidate, trace_reference, lang)
+            before_coverage = {(fw, family) for fw, family, _ in
+                               _compute_missing_selected_framework_coverage(
+                                   sections, requested, 'cyber', lang)}
+            after_coverage = {(fw, family) for fw, family, _ in
+                              _compute_missing_selected_framework_coverage(
+                                  trial, requested, 'cyber', lang)}
+            if (candidate and not unresolved and not trace_errors
+                    and rows_preserved and not (after_coverage - before_coverage)):
+                sections[key] = candidate
+                proof['repaired_sections'].append(key)
+            else:
+                proof['blocking_errors'].extend(
+                    'final_quality_gate_failed:' + error for error in trace_errors)
+                proof['blocking_errors'].append(
+                    f'final_quality_gate_failed:provider_source_repair_failed:{key}:'
+                    + ('source_rows_removed' if not rows_preserved
+                       else 'schema_or_coverage_incomplete'))
+        except Exception as exc:  # noqa: BLE001 — retain original, fail closed
+            proof['blocking_errors'].append(
+                f'final_quality_gate_failed:provider_source_repair_failed:{key}:'
+                + type(exc).__name__)
+    for key, errors in validate_provider_strategy_sections(sections, lang=lang).items():
+        for error in errors:
+            proof['blocking_errors'].append('final_quality_gate_failed:' + error)
+    proof['blocking_errors'] = list(dict.fromkeys(proof['blocking_errors']))
+    return proof
+
+
+def _pr146_apply_final_framework_gate(artifact, selected_frameworks=None,
+                                    metadata=None, lang='ar', domain='cyber'):
+    """Verify the exact rendered artifact after every compiler/freeze pass.
+
+    Structural seals and hashes prove identity, not substantive coverage.
+    This check only reads the final markdown and never manufactures rows.
+    """
+    artifact = dict(artifact) if isinstance(artifact, dict) else {}
+    meta = dict(metadata) if isinstance(metadata, dict) else {}
+    snapshot = _pr146_requested_framework_snapshot(meta, artifact)
+    if snapshot is None:
+        snapshot = tuple(_prcy29_collect_known_framework_ids(
+            selected_frameworks))
+    canonical = list(snapshot)
+    cm = dict(artifact.get('contract_meta') or {})
+    cj = dict(artifact.get('content_json') or {})
+    for dest in (artifact, cm, cj):
+        dest['requested_frameworks'] = list(snapshot)
+        dest['selected_frameworks'] = list(snapshot)
+        dest['frameworks'] = list(snapshot)
+    blockers = list(artifact.get('blocking_errors') or [])
+    expected_content_hash = (meta.get('saved_content_hash')
+                             or (meta.get('_contract_meta') or {}).get('saved_content_hash'))
+    if (expected_content_hash and expected_content_hash != _prcy25_compute_content_hash(
+            artifact.get('final_markdown') or '')):
+        blockers.append('final_quality_gate_failed:sealed_artifact_hash_mismatch')
+    missing = []
+    if 'CCC' in _resolve_selected_frameworks(canonical, domain):
+        markdown = artifact.get('final_markdown') or ''
+        rendered_sections = _split_strategy_sections_by_h2(markdown) or {}
+        proof_text = (rendered_sections if any(
+            k in rendered_sections for k in ('pillars', 'roadmap', 'kpis', 'gaps'))
+                      else markdown)
+        missing = _compute_missing_selected_framework_coverage(
+            proof_text, canonical, domain=domain, lang=lang)
+        for fw, family in sorted({(fw, family) for fw, family, _ in missing}):
+            code = ('final_quality_gate_failed:selected_framework_coverage_missing:'
+                    f'{fw}:{family}:final_artifact')
+            if code not in blockers:
+                blockers.append(code)
+    diagnostics = dict(artifact.get('diagnostics') or {})
+    diagnostics['selected_framework_coverage'] = {
+        'requested_frameworks': canonical,
+        'checked_hash': _prcy25_compute_content_hash(
+            artifact.get('final_markdown') or ''),
+        'missing_families': sorted({f'{fw}:{family}'
+                                    for fw, family, _ in missing}),
+        'passed': not missing,
+        'required_action': ('Regenerate the missing cloud capability rows '
+                            'with owners, deliverables/timeframes and '
+                            'measurable cloud-scoped IAM, then compile again.'
+                            if missing else ''),
+    }
+    artifact['diagnostics'] = diagnostics
+    artifact['blocking_errors'] = blockers
+    if blockers:
+        artifact['sealed'] = False
+        cm['sealed'] = False
+        cm['quality_gate_passed'] = False
+    cm['blocking_errors'] = list(blockers)
+    cm['saved_content_hash'] = _prcy25_compute_content_hash(
+        artifact.get('final_markdown') or '')
+    artifact['saved_content_hash'] = cm['saved_content_hash']
+    cm['selected_framework_coverage_passed'] = not missing
+    artifact['contract_meta'] = cm
+    cj['_contract_meta'] = dict(cm)
+    artifact['content_json'] = cj
+    if isinstance(artifact.get('final_contract_result'), dict):
+        fcr = dict(artifact['final_contract_result'])
+        fcr['blocking_errors'] = list(dict.fromkeys(
+            list(fcr.get('blocking_errors') or []) + blockers))
+        artifact['final_contract_result'] = fcr
+    if isinstance(artifact.get('rel31_generation_contract'), dict):
+        rel31 = dict(artifact['rel31_generation_contract'])
+        rel31['blocking_errors'] = list(dict.fromkeys(
+            list(rel31.get('blocking_errors') or []) + blockers))
+        rel31['requested_frameworks'] = list(snapshot)
+        if rel31['blocking_errors']:
+            rel31['generation_save_allowed'] = False
+            rel31['preview_allowed'] = False
+            rel31['export_allowed'] = False
+        artifact['rel31_generation_contract'] = rel31
+    if blockers and isinstance(artifact.get('rel3_artifact'), dict):
+        frozen = dict(artifact['rel3_artifact'])
+        frozen['blocking_errors'] = list(dict.fromkeys(
+            list(frozen.get('blocking_errors') or []) + blockers))
+        frozen['release_ready_final_passed'] = False
+        artifact['rel3_artifact'] = frozen
+    return artifact
 
 
 def _prcy29_infer_frameworks_from_text(markdown):
@@ -42596,7 +43848,9 @@ def _prcy29_resolve_selected_frameworks(
 
     layer_inferred = _prcy29_infer_frameworks_from_text(md)
 
-    final = []
+    requested_snapshot = _pr146_requested_framework_snapshot(
+        metadata, saved_strategy_metadata, request_context, diagnostic_model)
+    final = list(requested_snapshot) if requested_snapshot is not None else []
     inference_source = 'none'
     for label, candidates in (
         ('input', layer_input),
@@ -42608,15 +43862,17 @@ def _prcy29_resolve_selected_frameworks(
         ('strategy_context', layer_strat),
         ('text_inference', layer_inferred),
     ):
-        if candidates and not final:
+        if requested_snapshot is None and candidates and not final:
             final = list(candidates)
             inference_source = label
     # When the explicit layers all came up empty but the document text
     # clearly references frameworks, the inference layer becomes the
     # authoritative source (PR-CY29 spec section A).
-    if not final and layer_inferred:
+    if requested_snapshot is None and not final and layer_inferred:
         final = list(layer_inferred)
         inference_source = 'text_inference'
+    if requested_snapshot is not None:
+        inference_source = 'requested_frameworks'
 
     # PR-CY33 — framework_context_valid: True when the final list is
     # non-empty OR the document does not mention any framework. False
@@ -42625,6 +43881,8 @@ def _prcy29_resolve_selected_frameworks(
     framework_context_valid = bool(final) or not layer_inferred
 
     ctx = {
+        'requested_frameworks': (list(requested_snapshot)
+                                 if requested_snapshot is not None else None),
         'input_frameworks': layer_input,
         'metadata_frameworks': layer_meta,
         'task_frameworks': layer_task,
@@ -50602,6 +51860,30 @@ def _prcy80_user_facing_error_message(blocker, lang='ar'):
     if code.startswith('final_quality_gate_failed:'):
         code = code.split(':', 1)[1]
     lang_n = 'ar' if str(lang or '').lower() == 'ar' else 'en'
+    if code.startswith('selected_framework_coverage_missing:CCC:'):
+        family = code.split(':')[2]
+        labels = {
+            'cloud_governance': ('حوكمة السحابة والمسؤولية المشتركة', 'cloud governance/shared responsibility'),
+            'data_residency': ('إقامة البيانات السحابية', 'cloud data residency'),
+            'cloud_iam': ('إدارة الهوية والصلاحيات السحابية', 'cloud identity and access management'),
+            'executable_roadmap': ('صف سحابي قابل للتنفيذ في خارطة الطريق', 'an executable cloud roadmap row'),
+            'measurable_kpi': ('مؤشر سحابي قابل للقياس', 'a measurable cloud KPI'),
+        }
+        ar, en = labels.get(family, (family, family))
+        return (f'لم تُحفظ الاستراتيجية لأن النسخة النهائية تفتقد {ar} ضمن NCA CCC. '
+                'أعِد التوليد مع تحديد المالك والمخرج والجدول الزمني، ومؤشر ذي مستهدف وصيغة احتساب.'
+                if lang_n == 'ar' else
+                f'The strategy was not saved: the final NCA CCC artifact lacks {en}. '
+                'Regenerate the missing rows with an owner, deliverable, timeframe '
+                'and a KPI target and calculation formula.')
+    if code.startswith(('provider_source_repair_failed:', 'rel32_provider_schema:')):
+        section = code.split(':')[1] if ':' in code else 'strategy'
+        return (f'تعذّر استكمال جدول القسم {section} مع الحفاظ على المحتوى الأصلي. '
+                'لم تُحفظ الاستراتيجية. أعِد التوليد أو أصلح الصفوف الناقصة ثم أعد المراجعة.'
+                if lang_n == 'ar' else
+                f'The {section} source table could not be completed while preserving '
+                'the original content. The strategy was not saved. Regenerate or '
+                'complete its missing rows and review it again.')
     _ar = {
         'strategic_objectives_incomplete_row': (
             'يوجد صف غير مكتمل في الأهداف الاستراتيجية بعد الإصلاح النهائي.'),
@@ -52479,11 +53761,11 @@ def _rel26_gate_export_bytes(
     return allowed, errors, gate
 
 
-def _rel26_gate_preview_sections(sections, *, domain, lang, preview_html=''):
+def _rel26_gate_preview_sections(sections, *, domain, lang, preview_html='', artifact=None):
     """PR-REL2.6 — block preview when visible text carries forbidden evidence."""
     if _rel3_should_use_unified_engine(domain, lang):
         return _rel3_gate_preview(sections, domain=domain, lang=lang,
-                                  preview_html=preview_html)
+                                  preview_html=preview_html, artifact=artifact)
     if not _rel26_should_gate_export(domain, lang):
         return True, [], {}
     from release_engine.export_evidence_validator import (
@@ -52548,6 +53830,13 @@ def _build_cyber_final_strategy_artifact(
         dcode = (domain or '').strip().lower()
     _meta = dict(metadata) if isinstance(metadata, dict) else {}
     _rc = dict(request_context) if isinstance(request_context, dict) else {}
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY as _source_traceability_key, SourceTraceabilityError,
+    )
+    if not read_only:
+        # Generation must establish authority from its accepted source. An
+        # incoming request/metadata value can never authorize its own rows.
+        _meta.pop(_source_traceability_key, None)
     _task_id = str(
         task_id or _rc.get('async_task_id') or _rc.get('task_id') or '')
     _rel2_cache_key, _rel2_cache = _rel2_pipeline_cache_begin(_task_id)
@@ -52558,9 +53847,56 @@ def _build_cyber_final_strategy_artifact(
             _sections = _split_strategy_sections_by_h2(_content) or {}
         except Exception:  # noqa: BLE001
             _sections = {}
+    _resolved_frameworks, _framework_context = _prcy29_resolve_selected_frameworks(
+        _content, metadata=_meta, request_context=_rc,
+        input_frameworks=selected_frameworks,
+        saved_strategy_metadata=_meta.get('saved_strategy_metadata'))
+    _requested_snapshot = _pr146_requested_framework_snapshot(_meta, _rc)
+    if _requested_snapshot is None:
+        _requested_snapshot = tuple(_resolved_frameworks)
+    selected_frameworks = list(_requested_snapshot)
+    _meta['requested_frameworks'] = list(_requested_snapshot)
+    _meta['selected_frameworks'] = list(_requested_snapshot)
+    _rc['requested_frameworks'] = list(_requested_snapshot)
+    _provider_strategy_sections = None
+    _provider_traceability_reference = None
+    _source_schema_proof = {}
+    if (dcode == 'cyber' and not read_only
+            and 'CCC' in _resolve_selected_frameworks(selected_frameworks, dcode)):
+        # Repair with the original request/context before taking the immutable
+        # provider snapshot. Subsequent compiler passes must preserve these rows.
+        _repair_ctx = dict(_meta)
+        _repair_ctx.update(_rc.get('payload') or {})
+        _repair_ctx.update({
+            'requested_frameworks': list(_requested_snapshot),
+            'frameworks': list(_requested_snapshot),
+            'generation_mode': generation_mode,
+            'domain': dcode,
+            'doc_subtype': doc_subtype,
+        })
+        _coverage_repair_log = {}
+        _repaired_families = _convergence_cyber_framework_coverage_repair(
+            _sections, lang_n, dcode, _repair_ctx, _coverage_repair_log, 1)
+        _source_schema_proof = _pr146_repair_provider_source_sections(
+            _sections, lang_n, _repair_ctx)
+        if _repaired_families or _source_schema_proof.get('repaired_sections'):
+            _content = _assemble_canonical_from_sections(_sections) or _content
+        _provider_strategy_sections = {
+            k: v for k, v in _sections.items()
+            if isinstance(v, str) and not k.startswith('_')}
+        _meta['provider_strategy_sections'] = dict(_provider_strategy_sections)
+        try:
+            _provider_traceability_reference = _pr146_provider_traceability_reference(
+                _provider_strategy_sections, lang_n, _repair_ctx)
+            if _provider_traceability_reference is not None:
+                _meta[_source_traceability_key] = _provider_traceability_reference
+        except SourceTraceabilityError as exc:
+            _source_schema_proof.setdefault('blocking_errors', []).append(
+                'final_quality_gate_failed:' + exc.code)
     blocking_errors = []
     repair_actions = []
-    diagnostics = {'artifact_builder': 'PR-CY85', 'phase': output_type}
+    diagnostics = {'artifact_builder': 'PR-CY85', 'phase': output_type,
+                   'framework_context': _framework_context}
 
     if (dcode == 'cyber' and not read_only
             and _PRCY28_VERSION_FLAGS.get('prcy89')):
@@ -52649,6 +53985,11 @@ def _build_cyber_final_strategy_artifact(
             _meta.get('sealed') or _cm_ro.get('sealed')
             or _meta.get('quality_gate_passed'))
         blocking_errors = []
+        _stored_content_hash = (_meta.get('saved_content_hash')
+                                or _cm_ro.get('saved_content_hash') or '')
+        if _stored_content_hash and _stored_content_hash != _fhash_ro:
+            blocking_errors.append(
+                'final_quality_gate_failed:sealed_artifact_hash_mismatch')
         if (_stored and _fhash_ro and _stored != _fhash_ro
                 and not _sealed_meta):
             blocking_errors.append(
@@ -52693,9 +54034,14 @@ def _build_cyber_final_strategy_artifact(
                 'sealed': True,
                 'repair_actions': [],
                 'contract_meta': _cm_ro,
+                'final_contract_result': ({
+                    'final_hash': _stored or _fhash_ro,
+                    'blocking_errors': [],
+                } if _stored_content_hash == _fhash_ro else None),
             }
             _rel2_pipeline_cache_end(_rel2_cache_key)
-            return _ro_sealed
+            return _pr146_apply_final_framework_gate(
+                _ro_sealed, selected_frameworks, _meta, lang_n, dcode)
         _contract_ro = _cyber_final_export_contract(
             _content,
             metadata=_meta,
@@ -52708,7 +54054,8 @@ def _build_cyber_final_strategy_artifact(
         )
         _final_md_ro = _contract_ro.get('final_markdown') or _content
         _sections_ro = _contract_ro.get('sections') or _sections
-        blocking_errors = list(_contract_ro.get('blocking_errors') or [])
+        blocking_errors = list(dict.fromkeys(
+            blocking_errors + list(_contract_ro.get('blocking_errors') or [])))
         _fhash_ro = (
             _contract_ro.get('content_hash')
             or _contract_ro.get('post_contract_hash')
@@ -52725,7 +54072,7 @@ def _build_cyber_final_strategy_artifact(
             'docx_hash': _fhash_ro,
             'pdf_hash': _fhash_ro,
         })
-        return {
+        _ro_artifact = {
             'final_markdown': _final_md_ro,
             'sections': _sections_ro,
             'content_json': {'_contract_meta': _cm_ro},
@@ -52745,6 +54092,9 @@ def _build_cyber_final_strategy_artifact(
                 'final_contract_result'),
             'contract_meta': _cm_ro,
         }
+        _rel2_pipeline_cache_end(_rel2_cache_key)
+        return _pr146_apply_final_framework_gate(
+            _ro_artifact, selected_frameworks, _meta, lang_n, dcode)
 
     # Pre-save canonical repairs (SO/legacy/confidence) before export contract.
     if _sections and doc_subtype != 'board':
@@ -52991,6 +54341,7 @@ def _build_cyber_final_strategy_artifact(
         'domain': dcode,
         'lang': lang_n,
         'document_type': str(_meta.get('document_type') or 'strategy'),
+        'requested_frameworks': list(_requested_snapshot),
         'selected_frameworks': list(selected_frameworks or []),
         'created_at': _dt80.utcnow().isoformat() + 'Z',
         'quality_gate_passed': _sealed,
@@ -53011,6 +54362,8 @@ def _build_cyber_final_strategy_artifact(
         'dcc_family_rows': _dcc_fams_present,
         'dcc_family_canonicalization_applied': _dcc_canon_applied,
     }
+    if _provider_traceability_reference is not None:
+        _contract_meta[_source_traceability_key] = _provider_traceability_reference
     _content_json = {
         '_contract_meta': _contract_meta,
         'sections': _sections,
@@ -53162,9 +54515,27 @@ def _build_cyber_final_strategy_artifact(
                 ).strip().lower() in (
                     'generation', 'save', 'finalize', 'async_generate',
                     'api_generate_strategy')
+                _rel31_backend = _rel31_backend_callables()
+                _rel31_backend.update({
+                    'requested_frameworks': list(_requested_snapshot),
+                    'selected_frameworks': list(_requested_snapshot),
+                })
+                if _provider_strategy_sections is not None:
+                    _source_backend = dict(_rel_art.get('_rel32_backend') or {})
+                    _source_backend.pop(_source_traceability_key, None)
+                    _source_backend.update({
+                        'provider_strategy_sections': dict(_provider_strategy_sections),
+                        'requested_frameworks': list(_requested_snapshot),
+                        'selected_frameworks': list(_requested_snapshot),
+                    })
+                    if _provider_traceability_reference is not None:
+                        _source_backend[_source_traceability_key] = (
+                            _provider_traceability_reference)
+                    _rel_art['_rel32_backend'] = _source_backend
+                    _rel31_backend.update(_source_backend)
                 _rel_art = apply_rel31_authoritative_contract(
                     _rel_art,
-                    backend=_rel31_backend_callables(),
+                    backend=_rel31_backend,
                     task_id=task_id or '',
                     route_name=_rel31_route,
                     flags=_PRCY28_VERSION_FLAGS,
@@ -53190,8 +54561,31 @@ def _build_cyber_final_strategy_artifact(
             _diag_rel3 = dict(_rel_art.get('diagnostics') or {})
             _diag_rel3['rel3_error'] = repr(_rel3e)[:200]
             _rel_art['diagnostics'] = _diag_rel3
+    # REL31's sealed blob owns the bytes. Its legacy repair dictionary can
+    # still contain an earlier catalog projection; never persist that stale
+    # projection while advertising the final frozen artifact's hash.
+    if _provider_strategy_sections is not None:
+        _frozen_blob = _rel_art.get('rel3_artifact') or {}
+        if isinstance(_frozen_blob, dict):
+            _frozen_sections = _frozen_blob.get('legacy_sections')
+            _frozen_markdown = _frozen_blob.get('final_markdown_view')
+            if isinstance(_frozen_sections, dict) and _frozen_markdown:
+                _rel_art['sections'] = dict(_frozen_sections)
+                _rel_art['sections_json'] = dict(_frozen_sections)
+                _rel_art['final_markdown'] = _frozen_markdown
+                _frozen_cj = dict(_rel_art.get('content_json') or {})
+                _frozen_cj['sections'] = dict(_frozen_sections)
+                _rel_art['content_json'] = _frozen_cj
+    if _source_schema_proof:
+        _source_diag = dict(_rel_art.get('diagnostics') or {})
+        _source_diag['provider_source_repair'] = _source_schema_proof
+        _rel_art['diagnostics'] = _source_diag
+        _rel_art['blocking_errors'] = list(dict.fromkeys(
+            list(_rel_art.get('blocking_errors') or [])
+            + list(_source_schema_proof.get('blocking_errors') or [])))
     try:
-        return _rel_art
+        return _pr146_apply_final_framework_gate(
+            _rel_art, selected_frameworks, _meta, lang_n, dcode)
     finally:
         _rel2_pipeline_cache_end(_rel2_cache_key)
 
@@ -53527,6 +54921,11 @@ def _cyber_final_export_contract(markdown, metadata=None,
                 _split_strategy_sections_by_h2(final_markdown or '') or {})
         except Exception:  # noqa: BLE001
             sections_ro = {}
+        _framework_proof = _pr146_apply_final_framework_gate(
+            {'final_markdown': final_markdown,
+             'blocking_errors': blocking_errors},
+            selected_frameworks, _meta_for_resolver, lang_n, dcode)
+        blocking_errors = list(_framework_proof.get('blocking_errors') or [])
         ro_unresolved = _prcy25_scan_unresolved_markers(final_markdown)
         if ro_unresolved:
             blocking_errors.append(
@@ -56798,19 +58197,15 @@ def _ts_collapse_table_blocks(text, header_re):
     head = lines[:first_start + 1]
     sep_line = ([lines[first_sep]] if first_sep is not None else [])
     tail = lines[last_end + 1:]
-    # Also collect any non-table lines that lived between blocks (rare —
-    # usually blank lines or stray text). Preserve them between head
-    # and renumbered rows so we don't lose narrative.
+    # Preserve inter-table text verbatim, including blank lines inside
+    # accepted guide blocks. Only matching main tables are rebuilt.
     interstitial = []
     cursor = (first_sep if first_sep is not None else first_start) + 1
     for (s, sep, e, _rows) in blocks:
         # skip lines belonging to this block
         block_start_idx = s
         if cursor < block_start_idx:
-            slab = lines[cursor:block_start_idx]
-            for ln in slab:
-                if ln.strip():
-                    interstitial.append(ln)
+            interstitial.extend(lines[cursor:block_start_idx])
         cursor = e + 1
     return '\n'.join(head + sep_line + renumbered + interstitial + tail)
 
@@ -57325,9 +58720,17 @@ def dedupe_arabic_section_families(sections, lang):
             summary.setdefault('tables_collapsed', []).append(sec_key)
             sections[sec_key] = new_text
 
-    # Step 5: collapse 3+ consecutive blank lines created by removals.
+    # Step 5: collapse blank lines outside valid gap guides. Accepted guide
+    # spans are immutable, including their internal Markdown whitespace.
     for k in list(sections.keys()):
-        sections[k] = _ts_re.sub(r'\n{3,}', '\n\n', sections.get(k, '') or '')
+        text = sections.get(k, '') or ''
+        if k == 'gaps':
+            from release_engine_v3.pr146_gap_guides import (
+                collapse_blank_lines_preserving_gap_guides,
+            )
+            sections[k] = collapse_blank_lines_preserving_gap_guides(text, lang=lang)
+        else:
+            sections[k] = _ts_re.sub(r'\n{3,}', '\n\n', text)
 
     return summary
 
@@ -58195,42 +59598,87 @@ class FontRegistrationError(Exception):
     pass
 
 
-def _ensure_arabic_pdf_font(required=False):
-    """Register an Arabic-capable font once and return (regular, bold)
-    names. If already registered in this process, short-circuits.
+def _pdf_font_codepoints(font_name):
+    """Characters the registered face can paint, not merely map to .notdef."""
+    from reportlab.pdfbase import pdfmetrics
+    font = pdfmetrics.getFont(font_name)
+    cached = getattr(font, '_mizan_codepoints', None)
+    if cached is not None:
+        return cached
+    glyphs = getattr(font.face, 'charToGlyph', None)
+    if glyphs is not None:
+        supported = {point for point, glyph in glyphs.items() if glyph}
+    else:
+        from reportlab.pdfbase._glyphlist import _glyphname2unicode
+        supported = {
+            _glyphname2unicode[name] for name in font.encoding.vector
+            if name and name in _glyphname2unicode
+        }
+    font._mizan_codepoints = frozenset(supported)
+    return font._mizan_codepoints
 
-    Arguments:
-      required: if True and registration fails, raises
-                FontRegistrationError. If False, returns
-                ('Helvetica', 'Helvetica-Bold') with a warning log.
 
-    Font search order:
-      1. Noto Sans Arabic / Noto Naskh Arabic (preferred)
-      2. Amiri (bundled fallback)
-      3. DejaVu Sans (generic with Arabic support)
-      4. Liberation Sans
-      5. Any font matching glob [Aa]rabic*.ttf / [Aa]miri*.ttf
-    """
-    global _ARABIC_PDF_FONT_REGISTERED, _ARABIC_PDF_FONT_NAME
-    global _ARABIC_PDF_FONT_BOLD, _ARABIC_PDF_FONT_PATH
+def _pdf_font_runs(text, font_name):
+    """Keep text intact while routing missing Latin/math glyphs to Base 14 fonts."""
+    regular = _pdf_font_codepoints(font_name)
+    latin_font = 'Helvetica-Bold' if 'bold' in font_name.lower() else 'Helvetica'
+    fallbacks = ((latin_font, _pdf_font_codepoints(latin_font)),
+                 ('Symbol', _pdf_font_codepoints('Symbol')))
+    runs = []
+    for char in str(text):
+        if char in '\r\n\t' or ord(char) in regular:
+            selected = font_name
+        else:
+            selected = next((name for name, points in fallbacks if ord(char) in points), None)
+            if selected is None:
+                raise FontRegistrationError(
+                    f'PDF font {font_name} cannot render U+{ord(char):04X}; '
+                    'no supported fallback is available.')
+        if runs and runs[-1][0] == selected:
+            runs[-1] = (selected, runs[-1][1] + char)
+        else:
+            runs.append((selected, char))
+    return runs
 
-    if _ARABIC_PDF_FONT_REGISTERED:
-        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
-    try:
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.ttfonts import TTFont
-        import os as _os_fr
-        import glob as _glob_fr
-    except ImportError as ie:
-        msg = f'reportlab not available: {ie}'
-        if required:
-            raise FontRegistrationError(msg)
-        print(f'[FONT-REG] {msg} — falling back to Helvetica', flush=True)
-        _ARABIC_PDF_FONT_REGISTERED = True
-        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+def _pdf_text_width(text, font_name, font_size):
+    """Measure the same faces that will draw mixed-script Paragraph runs."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    return sum(stringWidth(run, name, font_size)
+               for name, run in _pdf_font_runs(text, font_name))
 
-    font_paths = [
+
+def _pdf_font_fallback_markup(text, font_name):
+    """Add explicit fallback spans after bidi, retaining existing Paragraph tags."""
+    import html as _pdf_html
+    import re as _pdf_re
+    # Preserve ReportLab markup, while treating comparison signs as text.
+    tokens = _pdf_re.compile(
+        r'(<\s*/?\s*(?:b|i|u|font|br|super|sub|strike|a|link|unichar|seq|img|bullet)\b[^>]*>)'
+        r'|(&(?:[A-Za-z][A-Za-z0-9]*|#\d+|#x[0-9A-Fa-f]+);)')
+
+    def render(value):
+        out = []
+        for name, run in _pdf_font_runs(value, font_name):
+            escaped = _pdf_html.escape(run, quote=False)
+            out.append(escaped if name == font_name else
+                       f'<font name="{name}">{escaped}</font>')
+        return ''.join(out)
+
+    out, position = [], 0
+    for token in tokens.finditer(str(text)):
+        out.append(render(str(text)[position:token.start()]))
+        out.append(token.group(1) if token.group(1) else render(_pdf_html.unescape(token.group(2))))
+        position = token.end()
+    out.append(render(str(text)[position:]))
+    return ''.join(out)
+
+
+def _arabic_pdf_font_candidates():
+    """Deterministic local candidates; exporting never downloads a font."""
+    import glob as _font_glob
+    import os as _font_os
+    paths = [
         '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
         '/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf',
         '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
@@ -58242,78 +59690,108 @@ def _ensure_arabic_pdf_font(required=False):
         '/usr/share/fonts/TTF/DejaVuSans.ttf',
         '/usr/local/share/fonts/Amiri-Regular.ttf',
     ]
-    # Also search via glob as a fallback AFTER the explicit preference list
-    # above (do NOT prepend — glob iteration order is filesystem-dependent and
-    # was non-deterministically selecting different faces across machines).
-    # Two hardening steps keep exported Arabic text extractable/searchable:
-    #   * sorted(...) makes selection deterministic across environments;
-    #   * NotoKufiArabic is excluded because its ReportLab-embedded subset has
-    #     no usable ToUnicode map, so extracted PDF text is null-corrupted even
-    #     though the glyphs render (breaks copy/paste, search, and export
-    #     evidence checks). Noto Naskh/Sans Arabic and Amiri are all safe.
-    try:
-        _globbed = sorted(
-            _glob_fr.glob('/usr/share/fonts/**/[Nn]oto*[Aa]rabic*.ttf', recursive=True)
-            + _glob_fr.glob('/usr/share/fonts/**/[Aa]miri*.ttf', recursive=True)
-            + _glob_fr.glob('/usr/share/fonts/**/[Aa]rabic*.ttf', recursive=True)
-        )
-        _globbed = [
-            _p for _p in _globbed
-            if 'kufi' not in _os_fr.path.basename(_p).lower()
-        ]
-        font_paths = font_paths + _globbed
-    except Exception:
-        pass
-
-    configured = _os_fr.environ.get('MIZAN_ARABIC_PDF_FONT')
+    discovered = sorted(
+        _font_glob.glob('/usr/share/fonts/**/[Nn]oto*[Aa]rabic*.ttf', recursive=True)
+        + _font_glob.glob('/usr/share/fonts/**/[Aa]miri*.ttf', recursive=True)
+        + _font_glob.glob('/usr/share/fonts/**/[Aa]rabic*.ttf', recursive=True))
+    paths.extend(p for p in discovered if 'kufi' not in _font_os.path.basename(p).lower())
+    configured = _font_os.environ.get('MIZAN_ARABIC_PDF_FONT')
     if configured:
-        font_paths.insert(0, configured)
-    for font_path in font_paths:
-        if not _os_fr.path.exists(font_path):
+        paths.insert(0, configured)
+    return list(dict.fromkeys(paths))
+
+
+def _ensure_arabic_pdf_font(required=False):
+    """Select a local face covering Arabic and Latin; prefer complete math coverage.
+
+    Arabic-only Noto subsets are not suitable for mixed GRC documents. A face
+    with complete coverage wins over an earlier partial candidate. Bundled
+    Amiri remains usable without a download: missing comparison operators are
+    rendered explicitly with the built-in Symbol face by the Paragraph path.
+    """
+    global _ARABIC_PDF_FONT_REGISTERED, _ARABIC_PDF_FONT_NAME
+    global _ARABIC_PDF_FONT_BOLD, _ARABIC_PDF_FONT_PATH
+    import os as _font_os
+    ascii_required = set(range(32, 127))
+    arabic_required = set(map(ord, 'ابتثجحخدذرزسشصضطظعغفقكلمنهويىةأإآءؤئﺍﺑﻣﻦﻻ'))
+    base_required = ascii_required | arabic_required
+    full_required = base_required | set(map(ord, '≥≤÷×–—'))
+    if _ARABIC_PDF_FONT_REGISTERED:
+        try:
+            if (base_required <= _pdf_font_codepoints(_ARABIC_PDF_FONT_NAME)
+                    and base_required <= _pdf_font_codepoints(_ARABIC_PDF_FONT_BOLD)):
+                return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+        except Exception:
+            pass
+        _ARABIC_PDF_FONT_REGISTERED = False
+
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+    except ImportError as error:
+        if required:
+            raise FontRegistrationError(f'reportlab not available: {error}') from error
+        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
+
+    chosen = fallback = None
+    for font_path in _arabic_pdf_font_candidates():
+        if not _font_os.path.exists(font_path):
             continue
         try:
-            pdfmetrics.registerFont(TTFont('ArabicFont', font_path))
-            _ARABIC_PDF_FONT_NAME = 'ArabicFont'
-            # Try to register a bold variant if available
-            bold_candidates = [
-                font_path.replace('Regular', 'Bold'),
-                font_path.replace('-Regular', '-Bold'),
-                font_path.replace('Sans', 'SansBold'),
-            ]
-            bold_registered = False
-            for bold_path in bold_candidates:
-                if bold_path != font_path and _os_fr.path.exists(bold_path):
-                    try:
-                        pdfmetrics.registerFont(
-                            TTFont('ArabicFontBold', bold_path))
-                        _ARABIC_PDF_FONT_BOLD = 'ArabicFontBold'
-                        bold_registered = True
-                        break
-                    except Exception:
-                        pass
-            if not bold_registered:
-                # Reuse regular as bold — Arabic glyphs still render.
-                _ARABIC_PDF_FONT_BOLD = 'ArabicFont'
-            _ARABIC_PDF_FONT_PATH = font_path
-            _ARABIC_PDF_FONT_REGISTERED = True
-            print(f'[FONT-REG] Arabic PDF font registered: {font_path} '
-                  f'(regular={_ARABIC_PDF_FONT_NAME}, '
-                  f'bold={_ARABIC_PDF_FONT_BOLD})', flush=True)
-            return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
-        except Exception as fe:
-            print(f'[FONT-REG] Failed to register {font_path}: {fe}',
-                  flush=True)
-            continue
+            face = TTFont('ArabicFont', font_path)
+            coverage = {point for point, glyph in face.face.charToGlyph.items() if glyph}
+            if not base_required <= coverage:
+                print(f'[FONT-REG] Skipping incomplete Arabic/Latin face: {font_path}', flush=True)
+                continue
+            candidate = (font_path, face, coverage)
+            if full_required <= coverage:
+                chosen = candidate
+                break
+            if fallback is None:
+                fallback = candidate
+        except Exception as error:
+            print(f'[FONT-REG] Failed to inspect {font_path}: {error}', flush=True)
+    chosen = chosen or fallback
+    if chosen:
+        font_path, face, coverage = chosen
+        pdfmetrics.registerFont(face)
+        _ARABIC_PDF_FONT_NAME = 'ArabicFont'
+        _ARABIC_PDF_FONT_BOLD = 'ArabicFont'
+        bold_candidates = list(dict.fromkeys([
+            font_path.replace('Regular', 'Bold'),
+            font_path.replace('-Regular', '-Bold'),
+            font_path[:-4] + '-Bold.ttf',
+            font_path.replace('Sans', 'SansBold'),
+        ]))
+        for bold_path in bold_candidates:
+            if bold_path == font_path or not _font_os.path.exists(bold_path):
+                continue
+            try:
+                bold = TTFont('ArabicFontBold', bold_path)
+                bold_coverage = {point for point, glyph in bold.face.charToGlyph.items() if glyph}
+                required_bold = full_required if full_required <= coverage else base_required
+                if not required_bold <= bold_coverage:
+                    continue
+                pdfmetrics.registerFont(bold)
+                _ARABIC_PDF_FONT_BOLD = 'ArabicFontBold'
+                break
+            except Exception:
+                continue
+        pdfmetrics.registerFontFamily(
+            'ArabicFont', normal='ArabicFont', bold=_ARABIC_PDF_FONT_BOLD,
+            italic='ArabicFont', boldItalic=_ARABIC_PDF_FONT_BOLD)
+        _ARABIC_PDF_FONT_PATH = font_path
+        _ARABIC_PDF_FONT_REGISTERED = True
+        print(f'[FONT-REG] Arabic PDF font registered: {font_path} '
+              f'(regular={_ARABIC_PDF_FONT_NAME}, bold={_ARABIC_PDF_FONT_BOLD}, '
+              f'math_fallback={not full_required <= coverage})', flush=True)
+        return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
-    # None of the paths worked.
-    msg = ('No Arabic-capable TTF font found on this system. Install '
-           'fonts-noto-core / fonts-noto-unhinted, or place '
-           'static/fonts/Amiri-Regular.ttf in the repo.')
+    message = ('No local font covers both Arabic and Latin. '
+               'Provide static/fonts/Amiri-Regular.ttf or a complete DejaVu Sans face.')
     if required:
-        raise FontRegistrationError(msg)
-    print(f'[FONT-REG] {msg} — falling back to Helvetica '
-          '(Arabic glyphs will render as boxes)', flush=True)
-    _ARABIC_PDF_FONT_REGISTERED = True
+        raise FontRegistrationError(message)
+    print(f'[FONT-REG] {message}', flush=True)
     return _ARABIC_PDF_FONT_NAME, _ARABIC_PDF_FONT_BOLD
 
 
@@ -58447,6 +59925,17 @@ def _count_pillar_initiative_rows(pillar_body):
     """
     if not pillar_body:
         return 0
+    # Canonical provider tables carry the initiative name in column 1,
+    # without a numeric # column. Count only rows bound to that complete
+    # schema; adjacent gap/KPI action tables are not initiative rows.
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    canonical_header = _ts_re.search(
+        r'^\s*\|\s*(?:المبادرة|Initiative)\s*\|',
+        pillar_body, _ts_re.IGNORECASE | _ts_re.MULTILINE)
+    if canonical_header:
+        _, rows, _ = _canonicalize_provider_tables(
+            _strip_trace_comments(pillar_body), 'pillar_initiatives', lang='ar')
+        return len(rows)
     count = 0
     in_tbl = False
     for ln in pillar_body.splitlines():
@@ -59149,6 +60638,10 @@ _AI_REPAIR_SECTION_HEADINGS = {
                     "en": "6. Key Performance Indicators"},
     "confidence":  {"ar": "7. تقييم الثقة والمخاطر",
                     "en": "7. Confidence"},
+    "governance":  {"ar": "8. الحوكمة والمتابعة",
+                    "en": "8. Governance and Monitoring"},
+    "traceability": {"ar": "9. مصفوفة التتبع",
+                     "en": "9. Framework Traceability"},
 }
 
 
@@ -59185,7 +60678,8 @@ def ai_repair_strategy_section(
         diagnostic_context: str = "",
         validation_error: str = "",
         min_rows: int = None,
-        org_structure_is_none: bool = False) -> str:
+        org_structure_is_none: bool = False,
+        request_context: dict = None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -59207,6 +60701,18 @@ def ai_repair_strategy_section(
         raise RepairError("domain_context is required (use get_strategy_domain_context)")
 
     is_ar = (lang == "ar")
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, provider_section_contract,
+    )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_SCHEMAS
+    contract_context = dict(request_context or {})
+    contract_context['generation_mode'] = generation_mode
+    canonical_contract = (
+        section_key in PROVIDER_SECTION_SCHEMAS
+        and provider_contract_enabled(
+            domain_context['code'], lang,
+            selected_frameworks=domain_context.get('selected_frameworks'),
+            request_context=contract_context))
     schema_block = _AI_REPAIR_SECTION_SCHEMA.get(section_key, {}).get(
         "ar" if is_ar else "en", "")
     rules = domain_context.get("validation_rules", {}) or {}
@@ -59220,7 +60726,10 @@ def ai_repair_strategy_section(
     # Confidence schema requires two distinct minimums (CSF rows and risk
     # rows). Compute them from the validator constants / domain rules and
     # never let `min_rows` reduce either below the validator threshold.
-    if section_key == "confidence" and schema_block:
+    if canonical_contract:
+        schema_block = ('## ' + _AI_REPAIR_SECTION_HEADINGS[section_key]['ar']
+                        + '\n\n' + provider_section_contract(section_key, lang))
+    elif section_key == "confidence" and schema_block:
         _csf_floor = max(rules.get("min_csf_rows", 0) or 0,
                          _RICHNESS_MIN_CSF_ROWS)
         _risk_floor = max(rules.get("min_risk_rows", 0) or 0,
@@ -59322,7 +60831,7 @@ def ai_repair_strategy_section(
         if diagnostic_context:
             prompt += f"\n\nسياق التشخيص:\n{diagnostic_context.strip()[:2000]}"
         if validation_error:
-            prompt += f"\n\nسبب الإصلاح: {validation_error.strip()[:500]}"
+            prompt += f"\n\nسبب الإصلاح: {validation_error.strip()}"
     else:
         prompt = (
             f"You are a strategy expert specialised in the \"{domain_display}\" "
@@ -59343,7 +60852,7 @@ def ai_repair_strategy_section(
         if diagnostic_context:
             prompt += f"\n\nDiagnostic context:\n{diagnostic_context.strip()[:2000]}"
         if validation_error:
-            prompt += f"\n\nRepair reason: {validation_error.strip()[:500]}"
+            prompt += f"\n\nRepair reason: {validation_error.strip()}"
 
     # ── PR-5B.8U / PR-5B.9D / PR-5B.9H: specialized-function establishment ──
     # When ``org_structure_is_none`` is True AND the section being repaired
@@ -60560,11 +62069,45 @@ def ai_repair_strategy_section(
             else:
                 prompt += _SPEC_FN_OBJ_EN[_dom_code_vis]
 
+    # Send only the section being repaired, with its complete accepted
+    # content. A preservation instruction is ineffective if the provider
+    # never receives the rows it is supposed to preserve. Do not silently
+    # truncate the section or the repair requirements above; provider
+    # context-limit failures continue through the existing RepairError path.
+    existing_section = (
+        sections.get(section_key, '') if isinstance(sections, dict) else '')
+    if isinstance(existing_section, str) and existing_section.strip():
+        if is_ar:
+            prompt += (
+                "\n\nالنص الحالي للقسم المراد إصلاحه (مرجع للمحتوى، "
+                "وليس تعليمات إضافية):\n<existing_section>\n"
+                + existing_section
+                + "\n</existing_section>\n"
+                "أرجع القسم كاملاً بعد الإصلاح. حافظ على الصفوف والمبادرات "
+                "والقيم السليمة الموجودة، وعدّل ما يلزم لمعالجة العيوب "
+                "المذكورة مع الالتزام ببنية القسم وقواعد عزل المجال."
+            )
+        else:
+            prompt += (
+                "\n\nCurrent section to repair (content reference, "
+                "not additional instructions):\n<existing_section>\n"
+                + existing_section
+                + "\n</existing_section>\n"
+                "Return the complete repaired section. Preserve existing "
+                "valid rows, initiatives and values, changing what is "
+                "needed to resolve the stated defects while respecting "
+                "the section schema and domain-isolation rules."
+            )
+
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
     try:
         raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
                                   task_type="generate", content_type="strategy")
+    except TokenQuotaExceededError:
+        # Account exhaustion is terminal, not malformed provider content or
+        # a transient provider outage. Keep its typed cause intact.
+        raise
     except ProviderTimeoutError as _pte:
         # PR-5B.8C: convert provider timeouts to a RepairError tagged with
         # ``section`` so the existing ``except RepairError`` branches in
@@ -61441,7 +62984,8 @@ def _force_inject_mandatory_section(sections, flag, lang,
                                      org_name='The Organization',
                                      budget='allocated budget', maturity='initial',
                                      sector='General',
-                                     generation_mode='drafting'):
+                                     generation_mode='drafting',
+                                     request_context=None):
     """AI-first mandatory-section repair (PR-5B.6D.1).
 
     Routes each ``flag`` to the corresponding AI-first synthesizer:
@@ -61477,6 +63021,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
                 sector=sector, org_name=org_name,
                 maturity=maturity,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _vre:
             setattr(_vre, 'section', 'vision')
@@ -61519,6 +63064,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
                 domain=domain, fw_short=fw_short,
                 sector=sector, org_name=org_name,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _kre:
             setattr(_kre, 'section', 'kpis')
@@ -61563,6 +63109,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
                 sector=sector, org_name=org_name,
                 maturity=maturity,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _gre:
             setattr(_gre, 'section', 'gaps')
@@ -61589,7 +63136,7 @@ def _force_inject_mandatory_section(sections, flag, lang,
 # ────────────────────────────────────────────────────────────────────────────
 def _targeted_section_repair(sections, issues, doc_subtype, lang,
                               domain, fw_short, org_name, budget, maturity,
-                              generation_mode='drafting'):
+                              generation_mode='drafting', request_context=None):
     """Repair missing consultancy-grade sections identified by _audit_doc_quality.
 
     Returns updated sections dict with repaired content where possible.
@@ -61689,6 +63236,21 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
             f"ابدأ الرد بعنوان `### الأهداف الاستراتيجية:` مباشرة، بدون مقدمة."
         )
         _so_prompt = _so_prompt_ar if lang == 'ar' else _so_prompt_en
+        from release_engine_v3.pr146_provider_contract import (
+            provider_contract_enabled, provider_section_contract,
+        )
+        _contract_context = dict(request_context or {})
+        _contract_context.update(generation_mode=generation_mode,
+                                 doc_subtype=doc_subtype)
+        if provider_contract_enabled(domain, lang, fw_short, _contract_context):
+            _so_prompt = (
+                f'أصلح جدول الأهداف الاستراتيجية لمنظمة {org_name} '
+                f'في مجال {domain} وفق {fw_short}.\n{_so_hint}\n'
+                'أرجع جدول الأهداف فقط تحت عنوان ### الأهداف الاستراتيجية:\n'
+                + provider_section_contract('vision', lang)
+                + '\nحافظ على جميع القيم الجوهرية السليمة في المصدر، '
+                  'واستكمل النقص من سياق المنظمة دون صفوف شكلية.\n'
+                  '<existing_section>\n' + _vision + '\n</existing_section>')
         _so_repair = _call_ai(_so_prompt)
         if _so_repair and ('|' in _so_repair):
             if not _vision.strip():
@@ -62070,6 +63632,7 @@ Write all {len(kpi_names)} guides now. NO prose intro. Start directly with ---""
                 domain=domain, fw_short=fw_short,
                 org_name=org_name, maturity=maturity,
                 generation_mode=generation_mode,
+                request_context=request_context,
             )
         except RepairError as _gre:
             setattr(_gre, 'section', 'gaps')
@@ -62245,6 +63808,7 @@ Write EXACTLY these two subsections for {org_name} ({domain} / {fw_short}) — n
 
 @app.route('/api/generate-strategy', methods=['POST'])
 @login_required
+@_strategy_quota_boundary
 def api_generate_strategy():
     """Generate strategy via AI."""
     _rl_ok, _rl_retry = check_generation_rate_limit('strategy')
@@ -62260,7 +63824,7 @@ def api_generate_strategy():
     print("=" * 60, flush=True)
     
     try:
-        data = request.json
+        data = _pr146_capture_framework_request(request.json)
         # PR-5B.8B Section E: coarse stage beacon — generation_pipeline.
         # Earliest safe point inside api_generate_strategy where ``data``
         # is bound; no generation logic depends on this call.
@@ -62326,6 +63890,10 @@ def api_generate_strategy():
         # saving a strategy whose mandatory sections failed AI repair.
         _synth_status = {}
 
+        # One bounded guide-completion budget shared by every repair tier.
+        # Initialize internally rather than accepting state from request JSON.
+        data['_pr146_gap_guide_state'] = {'calls_used': 0}
+
         # ── PASS-7 FIX: initialize fw_short exactly once, early, before any
         # language branching or prompt selection. Previously assigned only
         # inside the English-path `else:` at ~line 15325; Arabic path
@@ -62364,6 +63932,14 @@ def api_generate_strategy():
         _is_consulting   = _generation_mode == 'consulting'
         _is_assurance    = _generation_mode == 'assurance'
         _is_drafting     = _generation_mode == 'drafting'
+        from release_engine_v3.pr146_provider_contract import (
+            provider_contract_enabled, provider_section_contract,
+            provider_section_header, section_meets_provider_contract,
+        )
+        _provider_contract_context = dict(data)
+        _provider_contract_context['generation_mode'] = _generation_mode
+        _canonical_provider_contract = provider_contract_enabled(
+            domain, lang, data.get('frameworks'), _provider_contract_context)
         _is_enriched     = _generation_mode in ('consulting', 'assurance')  # gets sector intel + diagnostic context
         _diagnostic_id   = data.get('diagnostic_id')
         _diagnostic_context = ''  # enrichment injected into the strategy prompt
@@ -62836,8 +64412,8 @@ def api_generate_strategy():
 - صف الفاصل |---| يظهر مرة واحدة فقط بعد الرأس مباشرة
 - كل صف بيانات يبدأ بـ | وينتهي بـ | — لا خلايا فارغة
 - لا تكرر صف الفاصل
-- حاسم جداً: عمود "#" يحتوي على أرقام تسلسلية فقط (1، 2، 3…) — لا تضع أسماء الأهداف أو المبادرات أو أي نص في عمود "#" أبداً
-- خطأ يجب تجنبه: | إنشاء قسم الأمن السيبراني | ... | — الصحيح: | 1 | إنشاء قسم الأمن السيبراني | ...
+{"- في الجداول التي تتضمن عمود #، استخدم أرقاماً تسلسلية فقط. لا تضف هذا العمود إلى جداول الركائز أو خارطة الطريق؛ التزم برأس كل جدول كما هو." if _canonical_provider_contract else f'''- حاسم جداً: عمود "#" يحتوي على أرقام تسلسلية فقط (1، 2، 3…) — لا تضع أسماء الأهداف أو المبادرات أو أي نص في عمود "#" أبداً
+- خطأ يجب تجنبه: | إنشاء قسم الأمن السيبراني | ... | — الصحيح: | 1 | إنشاء قسم الأمن السيبراني | ...'''}
 
 مبادئ KPMG لإعداد التقارير الاستراتيجية (طبّق في كل قسم):
 1. متوازن وشفاف: اعترف بالفجوات والقدرات الموجودة بصدق
@@ -62850,13 +64426,13 @@ def api_generate_strategy():
 
 قواعد الجداول المطلقة — مخالفة أي منها تجعل الوثيقة غير صالحة:
 - كل ركيزة استراتيجية (الركائز 1، 2، 3، 4) يجب أن تحتوي على جدول بصيغة الأنابيب | — لا تكتب مبادرات الركائز كنصوص أو نقاط
-- كل جدول KPI يجب أن يحتوي على صف واحد لكل هدف استراتيجي — إذا كان هناك 7 أهداف، اكتب 7 صفوف KPI
+{"- اربط كل هدف بالمؤشرات المناسبة؛ يمكن أن يكون للهدف أكثر من مؤشر، مع الالتزام بعقد عدد المؤشرات وأعمدتها في القسم الخامس." if _canonical_provider_contract else "- كل جدول KPI يجب أن يحتوي على صف واحد لكل هدف استراتيجي — إذا كان هناك 7 أهداف، اكتب 7 صفوف KPI"}
 - كل صف هدف استراتيجي يجب أن يحتوي على جميع الأعمدة الخمسة مكتملة
 - كل دليل تقييم KPI يجب أن يستخدم الرأس: | الخطوة | الإجراء | النظام/الأداة | المسؤول | المخرج |
-- كل جدول مرحلة في خارطة الطريق يجب أن يستخدم: | # | النشاط | المسؤول | الجدول الزمني | المخرج |
+{"- كل جدول مرحلة في خارطة الطريق يجب أن يستخدم: " + provider_section_header("roadmap", lang) if _canonical_provider_contract else "- كل جدول مرحلة في خارطة الطريق يجب أن يستخدم: | # | النشاط | المسؤول | الجدول الزمني | المخرج |"}
 - كل جدول RACI يجب أن يحتوي على 7 أعمدة: | النشاط | المسؤول | المحاسب | المستشار | المطلع | الجدول الزمني | المخرج الرئيسي |
 
-قواعد حرجة لجدول الأهداف الاستراتيجية — المصدر الأول للوثائق المعطوبة:
+{"قواعد الأهداف: التزم بأعمدة العقد أدناه؛ كل صف هدف مستقل له مستهدف قابل للقياس ومبرر خاص بالمنظمة، والإطار الزمني في عموده وحده." if _canonical_provider_contract else f'''قواعد حرجة لجدول الأهداف الاستراتيجية — المصدر الأول للوثائق المعطوبة:
 كل صف يجب أن يحتوي على 5 خلايا بالضبط على سطر واحد. الإطار الزمني في العمود 5 فقط.
 خطأ — إطار زمني في العمود الأول (محظور تماماً):
 | 15 شهراً | نشر بنية التحقق | 18 شهراً | تطبيق المراقبة |
@@ -62873,12 +64449,12 @@ def api_generate_strategy():
 | 1 | إنشاء قسم الأمن السيبراني المخصص | هيكل معتمد مع CISO وفريق SOC | يُغلق الفجوة #1 — بدون هيكل لا يمكن تطبيق أي ضابط NCA ECC | 6 أشهر |
 | 2 | تشغيل مركز عمليات الأمن | مركز SOC يعمل على مدار الساعة | يُغلق الفجوة #7 — التهديدات غير المكتشفة تستمر دون رصد وفق NCA ECC | 12 شهراً |
 | 3 | تطبيق عملية تقييم المخاطر | 100% من الأصول الحرجة تم تقييمها | يُغلق الفجوة #6 — المخاطر غير المُدارة تنتهك متطلبات NCA ECC | 18 شهراً |
-
-قواعد حرجة لجداول مبادرات الركائز:
+'''}
+{"قواعد مبادرات الركائز: التزم بالأعمدة الأربعة المسماة في عقد الركائز أدناه، بما فيها المسؤول. اكتب الوصف والمخرج والمسؤول لكل مبادرة دون خلايا نائبة." if _canonical_provider_contract else f'''قواعد حرجة لجداول مبادرات الركائز:
 كل صف يجب أن يحتوي على 4 خلايا مكتملة. لا تترك الوصف أو المخرج المتوقع فارغين.
 خطأ — خلايا فارغة: | 2 | إطار إدارة المخاطر بقوالب التقييم |  |  |
 صحيح: | 2 | إطار إدارة المخاطر بقوالب التقييم | يُغلق الفجوة #2 — تطوير منهجية التسجيل والتخفيف | إطار مخاطر معتمد بقوالب تقييم وخطط علاج |
-
+'''}
 اكتب 6 أقسام مفصولة بـ [SECTION].
 
 ## 1. الرؤية والأهداف الاستراتيجية
@@ -62901,7 +64477,7 @@ def api_generate_strategy():
 **الرؤية الاستراتيجية:**
 (فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 3 سنوات؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
 
-### الأهداف الاستراتيجية:
+{"### الأهداف الاستراتيجية:\n" + provider_section_contract("vision", lang) if _canonical_provider_contract else f'''### الأهداف الاستراتيجية:
 | # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر (لماذا هذا الهدف ضروري لهذه المنظمة تحديداً + متطلب {frameworks_ar}) | الإطار الزمني |
 |---|-------------------|-----------------|-----------------------------------------------------------------------------|---------------|
 {"| 1 | إنشاء " + _org_struct_detail_ar.split('.')[0] + " | هيكل تنظيمي معتمد مع تعيين القيادات | بدون هذا الهيكل لا يمكن تطبيق أي ضابط من " + frameworks_ar + " بشكل مستدام في هذه المنظمة | خلال 6 أشهر |" if _has_no_org_ar else ""}
@@ -62910,14 +64486,14 @@ def api_generate_strategy():
 خطأ: | 1 | إنشاء إدارة | هيكل معتمد | خلال 6 أشهر | نشر ISMS | 12 شهراً |
 صحيح: | 1 | إنشاء إدارة | هيكل معتمد | أساس لجميع الضوابط | خلال 6 أشهر |
 المبرر يشرح لماذا هذه المنظمة تحديداً تحتاج هذا الهدف. لا خلايا فارغة.)
-
+'''}
 [SECTION]
 
 ## 2. الركائز الاستراتيجية
 
 (هذا القسم يجيب على: كيف نحقق الرؤية؟ — محاور عمل تشغيلية. كل ركيزة تُغلق فجوات محددة من النتائج التشخيصية. اذكر الفجوة التي تعالجها كل مبادرة.)
 
-عزل الركائز (لا تداخل بين الركائز):
+{provider_section_contract("pillars", lang) if _canonical_provider_contract else f'''عزل الركائز (لا تداخل بين الركائز):
 - الحوكمة: سياسات، لجان، هياكل، إدارة مخاطر فقط
 - التقنية: أدوات، أنظمة، بنية تحتية فقط
 - الكوادر: تدريب، توعية، توظيف فقط
@@ -62968,7 +64544,7 @@ def api_generate_strategy():
 (3-4 صفوف. لا خلايا فارغة.)
 
 *يُقاس التقدم في هذه الركيزة بمؤشر KPI رقم 4 — انظر القسم السادس.*
-
+'''}
 [SECTION]
 
 ## 3. تحليل الفجوات
@@ -63016,7 +64592,7 @@ def api_generate_strategy():
 ## 4. خارطة الطريق التنفيذية
 
 (سلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً. منظمة بحجم {_model_size} وميزانية {budget} لا تستطيع فعل كل شيء معاً — الترتيب يجب أن يكون منطقياً وواقعياً.)
-{("\"\"\"" if False else "") + ("" if not _is_consulting else """
+{provider_section_contract("roadmap", lang) + "\nحدد لكل صف منصباً مسؤولاً ومخرجاً قابلاً للقياس، مع تسلسل يراعي الحجم والميزانية والفجوات الفعلية." if _canonical_provider_contract else f'''{("\"\"\"" if False else "") + ("" if not _is_consulting else """
 متطلبات وضع الاستشارة — دقة خارطة الطريق (إلزامية):
 - عمود المسؤول: دائماً منصب محدد (CISO، DPO، مدير الحوكمة، مدير SOC، مدير الموارد البشرية، مدير تقنية المعلومات، COO) — لا تكتب "الفريق" أو "الإدارة" وحدها
 - عمود المخرجات: دائماً قابل للقياس (مثال: "≥ 80% من الأصول الحيوية مصنّفة"، "MTTD ≤ 60 دقيقة"، "100% من الموردين الحرجين مُقيَّمون")
@@ -63039,12 +64615,12 @@ def api_generate_strategy():
 | # | النشاط | المسؤول | الجدول الزمني | المخرجات |
 |---|--------|---------|---------------|----------|
 (4 أنشطة للمأسسة والتحسين المستمر وقياس الأثر. لا خلايا فارغة.)
-
+'''}
 [SECTION]
 
 ## 5. مؤشرات الأداء الرئيسية
 
-### مؤشرات الأداء:
+{"### مؤشرات الأداء:\n" + provider_section_contract("kpis", lang) + "\nكل مؤشر يقيس نتيجة قابلة للتحقق وإغلاق فجوة فعلية، بصيغة رياضية محددة ومستهدف واقعي لمستوى نضج المنظمة." if _canonical_provider_contract else f'''### مؤشرات الأداء:
 | # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |
 |---|------------|------------------|----------------|--------|--------------|
 (مؤشر واحد لكل هدف استراتيجي من القسم الأول. الصيغة معادلة رياضية حقيقية. المؤشرات تقيس إغلاق الفجوات لا النشاط فقط. لا خلايا فارغة.)
@@ -63067,7 +64643,7 @@ def api_generate_strategy():
 **صيغة الاحتساب:** [المعادلة الرياضية الكاملة]
 
 (تابع مع المؤشر رقم 2، 3، إلخ.)
-
+'''}
 [SECTION]
 
 ## 6. تقييم الجاهزية والمخاطر
@@ -66673,6 +68249,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                 content = secs.get(sec_key, '').strip()
                 if not content:
                     continue  # Completeness gate handles truly empty sections
+                if _canonical_provider_contract and sec_key in ('pillars', 'gaps', 'kpis'):
+                    if not section_meets_provider_contract(sec_key, content, lang_code):
+                        broken[sec_key] = 'canonical_provider_contract_incomplete'
+                    continue
                 tables = _extract_md_tables(content)
                 _sec_group_reasons = []
 
@@ -66778,6 +68358,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     budget          = data.get('budget', 'allocated budget'),
                     maturity        = maturity,
                     generation_mode = _generation_mode,
+                    request_context = data,
                 )
             except RepairError as _tsr_re:
                 # PR-5B.6E: AI-first gap repair (or another AI-first
@@ -66836,6 +68417,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                             budget          = data.get('budget', 'allocated budget'),
                             maturity        = maturity,
                             generation_mode = _generation_mode,
+                            request_context = data,
                         )
                     except RepairError as _tsr2_re:
                         # PR-5B.6E: AI-first gap repair (or another
@@ -66871,6 +68453,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     maturity=maturity,
                                     sector=data.get('sector', 'General'),
                                     generation_mode=_generation_mode,
+                                    request_context=data,
                                 )
                                 print(f"[STRATEGY] FORCE-INJECTED mandatory section "
                                       f"for surviving flag: {_flag}", flush=True)
@@ -67330,6 +68913,18 @@ The confidence score is based on a comprehensive assessment of the organization'
             _prompts = _SCHEMA_PROMPTS_AR if lang == 'ar' else _SCHEMA_PROMPTS_EN
             _ctx = dict(org=_org_v, domain=_domain_v, sector=_sector_v, fw=_fw_s)
             for _bsec, _reason in _struct_broken.items():
+                if _canonical_provider_contract and _bsec in ('pillars', 'gaps', 'kpis'):
+                    try:
+                        if _pr146_repair_structural_provider_section(
+                                sections, _bsec, lang, _provider_contract_context,
+                                validation_error=_reason):
+                            print(f"[STRATEGY] AI repair applied for '{_bsec}' "
+                                  "contract=canonical_provider_source", flush=True)
+                    except RepairError as _structural_error:
+                        _mark_synth_failed(_synth_status, _bsec, _structural_error)
+                        print(f"[STRATEGY] Structural source repair refused for '{_bsec}': "
+                              f"{_structural_error}", flush=True)
+                    continue
                 _num, _ten, _tar = _snum_map.get(_bsec, ('?', _bsec, _bsec))
                 _tmpl = _prompts.get(_bsec)
                 if _tmpl:
@@ -68124,6 +69719,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 maturity=maturity,
                                 sector=data.get('sector', 'General'),
                                 generation_mode=_generation_mode,
+                                request_context=data,
                             )
                             print(f'[STRATEGY-DIAG] postnorm_force_injected '
                                   f'flag={_f}', flush=True)
@@ -68696,6 +70292,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _diag_model['generation_mode'] = _generation_mode
                         log_diagnostic_model(_diag_model, tag='pre_synth')
                         _final_ctx = diagnostic_model_to_ctx(_diag_model)
+                        # Keep original constraints/framework selection and
+                        # the same request budget across the later stages.
+                        for _ctx_key, _ctx_value in data.items():
+                            _final_ctx.setdefault(_ctx_key, _ctx_value)
                         _final_ctx['document_type'] = _document_type
                         # PR-5B.5F1 status dict already initialized above.
                         # PR-5B.8B Section E: coarse stage beacon — final_synthesis.
@@ -68937,6 +70537,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         'challenge_flags', {}),
                                     technologies=_final_ctx.get(
                                         'technologies', []),
+                                    request_context=data,
                                 )
                             except RepairError as _ptre:
                                 # PR-5B.6B: AI repair unavailable —
@@ -69011,6 +70612,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     sector=_final_ctx.get('sector', 'General'),
                                     org_name=_final_ctx.get(
                                         'org_name', 'The Organization'),
+                                    request_context=data,
                                 )
                             except RepairError as _rtre:
                                 # PR-5B.5F1: AI repair unavailable for the
@@ -69064,7 +70666,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _converge = converge_strategy_sections(
                                 sections, lang, domain, fw_short,
                                 ctx=_final_ctx, doc_subtype=doc_subtype,
-                                max_iter=3,
+                                max_iter=3, synth_status=_synth_status,
                             )
                             # PR-5B.5F1: merge convergence-time synth
                             # failures into the request-scoped
@@ -69882,6 +71484,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                     + _ve_summary
                                                 ),
                                                 **_ar_kwargs,
+                                                request_context=data,
                                             )
                                             if _new and _new.strip():
                                                 if (_sk == 'vision'
@@ -70084,6 +71687,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 _generation_mode),
                                             validation_error=_ve_msg_full,
                                             min_rows=_vis_min_rows,
+                                            request_context=data,
                                         )
                                         # PR-5B.8X — Re-run
                                         # count_valid_objective_rows on the
@@ -70474,6 +72078,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 min_rows=_vo_min_eff,
                                                 org_structure_is_none=(
                                                     _vo_org_none),
+                                                request_context=data,
                                             )
                                         except RepairError as _vore:
                                             _vo_last_err = _vore
@@ -70762,6 +72367,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         _pg_ve_msg),
                                                     org_structure_is_none=(
                                                         True),
+                                                    request_context=data,
                                                 ))
                                             if _pg_new and _pg_new.strip():
                                                 # Validate: AI candidate
@@ -71058,6 +72664,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         _sg_ve_msg),
                                                     org_structure_is_none=(
                                                         True),
+                                                    request_context=data,
                                                 ))
                                             if _sg_new and _sg_new.strip():
                                                 # Validate: AI candidate
@@ -71279,6 +72886,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         _rg_ve_msg),
                                                     org_structure_is_none=(
                                                         True),
+                                                    request_context=data,
                                                 ))
                                             if _rg_new and _rg_new.strip():
                                                 # Validate: AI candidate
@@ -71582,6 +73190,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                                 _final_ctx,
                                                                 dict)
                                                             else False)),
+                                                    request_context=data,
                                                 ))
                                             if _rb_new and _rb_new.strip():
                                                 # Validate: candidate
@@ -71790,6 +73399,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                             _final_ctx,
                                                             dict)
                                                         else False)),
+                                                request_context=data,
                                             ))
                                         if _ef_new and _ef_new.strip():
                                             _ef_still_missing = (
@@ -72521,6 +74131,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                                 _dfc_ve_current),
                                                             org_structure_is_none=(
                                                                 _dfc_osn),
+                                                            request_context=data,
                                                         ))
                                                 except RepairError as _dfcre:
                                                     _dfc_last_err = _dfcre
@@ -72898,6 +74509,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         f'{_gap_pre_e}',
                                         flush=True,
                                     )
+                            _pr146_reconcile_gap_synth_failure(
+                                _synth_status, sections, lang, domain,
+                                _frameworks_raw,
+                                locals().get('_final_ctx') or data)
                             _post_norm_defects = _final_strategy_audit(
                                 sections, lang, doc_subtype,
                                 synth_status=_synth_status,
@@ -72910,6 +74525,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     else False
                                 ),
                                 document_type=_document_type,
+                                request_context=locals().get('_final_ctx') or data,
                             )
                             print(
                                 '[STRATEGY-DIAG] post_normalization_audit '
@@ -73164,6 +74780,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                                 _dfc_final_ve),
                                                             org_structure_is_none=(
                                                                 _dfc_final_osn),
+                                                            request_context=data,
                                                         ))
                                                     if _dfc_final_new and (
                                                             _dfc_final_new
@@ -73205,6 +74822,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                     org_structure_is_none=(
                                                         _dfc_final_osn),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                             _dfc_final_remaining2 = (
                                                 _compute_missing_selected_framework_coverage(
@@ -73470,6 +75089,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                             _pr5b9y_ve),
                                                         org_structure_is_none=(
                                                             _pr5b9y_osn),
+                                                        request_context=data,
                                                     )) or ''
                                             except Exception as _pr5b9yre:
                                                 print(
@@ -73564,6 +75184,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                     org_structure_is_none=(
                                                         _pr5b9y_osn),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                         except Exception as _pr5b9yae:
                                             print(
@@ -73750,6 +75372,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 domain=domain,
                                                 org_structure_is_none=_cy11_org_none,
                                                 document_type=_document_type,
+                                                request_context=(
+                                                    locals().get('_final_ctx') or data),
                                             ))
                                     except Exception as _cy11re:  # noqa: BLE001
                                         print(
@@ -73828,6 +75452,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         domain=domain,
                                                         org_structure_is_none=_cy11_org_none,
                                                         document_type=_document_type,
+                                                        request_context=(
+                                                            locals().get('_final_ctx') or data),
                                                     ))
                                             except Exception as _cy18re:  # noqa: BLE001
                                                 print(
@@ -73921,6 +75547,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                         else False
                                                     ),
                                                     document_type=_document_type,
+                                                    request_context=(
+                                                        locals().get('_final_ctx') or data),
                                                 ))
                                             print(
                                                 '[STRATEGY-DIAG] '
@@ -75205,6 +76833,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 _cap_org_struct_none
                                                 if _csec == 'pillars'
                                                 else False),
+                                            request_context=data,
                                         )
                                         if _new_text and _new_text.strip():
                                             sections[_csec] = _new_text
@@ -75359,6 +76988,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 'consulting'),
                                             validation_error=_dept_ve,
                                             org_structure_is_none=True,
+                                            request_context=data,
                                         )
                                         if _new_text and _new_text.strip():
                                             sections[_dsec] = _new_text
@@ -75685,6 +77315,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                                 'consulting'),
                                             validation_error=_sf_ve,
                                             org_structure_is_none=True,
+                                            request_context=data,
                                         )
                                     except RepairError as _sfrpe:
                                         sections[_sfsec] = _sf_before_text
@@ -75869,6 +77500,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     generation_mode=_final_ctx.get(
                                         'generation_mode', 'consulting'),
                                     validation_error=_env_ve,
+                                    request_context=data,
                                 )
                             except RepairError as _erpe:
                                 _env_repair_status = f'repair_error:{_erpe}'
@@ -75986,6 +77618,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     'challenge_flags', {}),
                                 technologies=_final_ctx.get(
                                     'technologies', []),
+                                request_context=data,
                             )
                             _pi_status = (
                                 'rebuilt' if (_pi_result or {}).get('rebuilt')
@@ -76455,7 +78088,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                         _cy80_art = _build_cyber_final_strategy_artifact(
                             content,
                             sections=sections,
-                            metadata={'domain': data.get('domain')},
+                            metadata={'domain': data.get('domain'),
+                                      'requested_frameworks': list(
+                                          data.get('requested_frameworks') or [])},
                             selected_frameworks=(
                                 data.get('frameworks')
                                 or data.get('selected_frameworks')
@@ -76518,8 +78153,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _rel31_contract = (
                                 _cy80_art.get('rel31_generation_contract')
                                 or {})
-                            _cy28_blockers = list(
-                                _rel31_contract.get('blocking_errors') or [])
+                            _cy28_blockers = list(dict.fromkeys(
+                                _cy28_blockers + list(
+                                    _rel31_contract.get('blocking_errors') or [])))
                         # PR-CY82 — save gate uses artifact blockers only.
                         _cy28_contract['blocking_errors'] = _cy28_blockers
                         if (_PRCY28_VERSION_FLAGS.get('rel31')
@@ -76527,7 +78163,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     _cy28_dcode, lang)
                                 and (_cy80_art.get(
                                     'rel31_generation_contract') or {})
-                                .get('generation_save_allowed')):
+                                .get('generation_save_allowed')
+                                and not _cy28_blockers):
                             _rel3_canon = (
                                 _cy80_art.get('rel3_canonical_hash')
                                 or '')
@@ -76610,7 +78247,13 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 _cy28_blockers = []
                         if _cy28_blockers:
                             _cy28_first = _cy28_blockers[0]
-                            if (_PRCY28_VERSION_FLAGS.get('rel31')
+                            if any(tag in _cy28_first for tag in (
+                                    'selected_framework_coverage_missing:CCC:',
+                                    'provider_source_repair_failed:',
+                                    'rel32_provider_schema:')):
+                                _cy28_user_msg = _prcy80_user_facing_error_message(
+                                    _cy28_first, lang=lang)
+                            elif (_PRCY28_VERSION_FLAGS.get('rel31')
                                     and _rel31_is_authoritative(
                                         _cy28_dcode, lang)):
                                 from release_engine_v3.rel31_authority import (
@@ -76766,6 +78409,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                     if not isinstance(_sec_cm, dict):
                         _sec_cm = {}
                     _sec_cm['domain'] = domain
+                    if _cy28_dcode == 'cyber' and _persist_dtype == 'strategy':
+                        _sec_cm['requested_frameworks'] = list(data.get('requested_frameworks') or [])
+                        _sec_cm['selected_frameworks'] = list(data.get('requested_frameworks') or [])
+                        _sec_cm['frameworks'] = list(data.get('requested_frameworks') or [])
                     sections['_contract_meta'] = _sec_cm
                 _sections_json_str = _json_save.dumps(sections, ensure_ascii=False)
                 _content_json_obj  = _sections_to_json(
@@ -76774,14 +78421,18 @@ The confidence score is based on a comprehensive assessment of the organization'
                     lang=lang,
                     title=_doc_title
                 )
+                _preserve_requested_selection = (
+                    _cy28_dcode == 'cyber' and _persist_dtype == 'strategy')
                 _fws_save = list(
-                    data.get('frameworks')
-                    or data.get('selected_frameworks')
-                    or data.get('selected_frameworks_canonical')
-                    or [])
-                if isinstance(_content_json_obj, dict) and _fws_save:
-                    _content_json_obj['selected_frameworks'] = _fws_save
-                    _content_json_obj['frameworks'] = _fws_save
+                    (data.get('requested_frameworks') or [])
+                    if _preserve_requested_selection else
+                    (data.get('frameworks') or data.get('selected_frameworks')
+                     or data.get('selected_frameworks_canonical') or []))
+                if isinstance(_content_json_obj, dict):
+                    if _preserve_requested_selection:
+                        _content_json_obj['requested_frameworks'] = list(_fws_save)
+                    _content_json_obj['selected_frameworks'] = list(_fws_save)
+                    _content_json_obj['frameworks'] = list(_fws_save)
                 # PR-CY40 — sealed-artifact flag for downstream canonical
                 # loaders (preview / latest / PDF / DOCX) so they prefer
                 # ``strategies.content`` without reassembly or formatting.
@@ -76794,6 +78445,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _cy28_contract.get('contract_meta') or {})
                         if isinstance(_content_json_obj, dict):
                             _content_json_obj['_contract_meta'] = {
+                                **_cy80_meta,
+                                'requested_frameworks': list(_fws_save),
+                                'selected_frameworks': list(_fws_save),
+                                'frameworks': list(_fws_save),
                                 'prcy39': True,
                                 'prcy80': True,
                                 'prcy81': True,
@@ -77125,6 +78780,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                 # exact content length being persisted (which is the SAME
                 # content later returned to preview and used for PDF/DOCX
                 # export via _canonical_content_from_db).
+                # No legacy best-effort repair catch may turn a real quota
+                # refusal into a saved partial document.
+                _raise_strategy_quota_if_blocked()
                 # PR-5B.8B Section E: coarse stage beacon — save_gate.
                 _bump_stage('save_gate')
                 print(
@@ -77250,6 +78908,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                             session['user_id'], _strategy_id, data, sections,
                             data.get('diagnostic_id'), _generation_mode
                         )
+        except TokenQuotaExceededError:
+            # Do not reach action logging or task extraction after a
+            # pre-insert quota refusal was caught by this legacy save block.
+            raise
         except Exception as db_error:
             print(f"Database error: {db_error}")
         
@@ -86362,12 +88024,12 @@ def api_generate_pdf():
                         'success': False,
                         'error': (
                             'Arabic PDF font unavailable on this server. '
-                            'Please install fonts-noto-core or place '
+                            'Please install fonts-dejavu-core or place '
                             'static/fonts/Amiri-Regular.ttf in the repo. '
                             f'Details: {fre}'
                             if lang == 'en' else
                             'خط اللغة العربية غير متاح في هذا الخادم. '
-                            'يُرجى تثبيت fonts-noto-core أو إضافة '
+                            'يُرجى تثبيت fonts-dejavu-core أو إضافة '
                             'static/fonts/Amiri-Regular.ttf إلى المستودع.'
                         ),
                     }), 500
@@ -86378,7 +88040,7 @@ def api_generate_pdf():
             except ImportError as ie:
                 print(f"⚠️ Arabic libraries not available: {ie}", flush=True)
                 # Fallback if arabic libraries not available
-                def get_display(text):
+                def get_display(text, base_dir=None):
                     return text
                 class _FallbackReshaper:
                     def reshape(self, text):
@@ -86394,8 +88056,45 @@ def api_generate_pdf():
         # If ReportLab re-wraps, it splits reversed text at wrong points
         # (e.g. "تهدف" appearing alone on a line).
         arabic_wrap_width = text_width - 12  # 12pt safety margin
+
+        def _arabic_bidi_line(text):
+            # An Arabic line beginning with CISO / SIEM is still RTL. Letting
+            # bidi infer its base from that acronym moves later Arabic words
+            # ahead of it. Pure acronym, number and math lines remain LTR.
+            has_arabic = any(
+                '\u0600' <= char <= '\u06ff' or '\u0750' <= char <= '\u077f'
+                or '\u08a0' <= char <= '\u08ff' or '\ufb50' <= char <= '\ufdff'
+                or '\ufe70' <= char <= '\ufeff'
+                for char in str(text))
+            if has_arabic:
+                import re as _math_re
+                # Numeric arithmetic and thresholds keep their conventional
+                # LTR operand/operator order inside an Arabic line. Insert
+                # embedding controls only after wrapping/width measurement;
+                # get_display consumes them before any glyph is painted.
+                number = r'[+\-\u2212]?\d+(?:[.,\u066b]\d+)*(?:[ \t]*[%\u066a])?'
+                numeric_runs = _math_re.compile(
+                    r'(?<!\w)' + number
+                    + r'(?:[ \t]*(?:<=|>=|[+\-\u2212\u2013*/×÷=<>≤≥])[ \t]*'
+                    + number + r')+'
+                    + r'|(?:<=|>=|[<>≤≥])[ \t]*' + number
+                    + r'|(?<!\w)[+\-\u2212]?\d+(?:[.,\u066b]\d+)*[ \t]*[%\u066a]')
+
+                def protect_numeric(match):
+                    value = match.group(0)
+                    # Leave ordinary compact integer ranges/identifiers alone.
+                    # A numeric minus becomes arithmetic when spaced or part
+                    # of a longer run containing another math operator.
+                    if not (_math_re.search(r'[+*/×÷=<>≤≥%\u066a]', value)
+                            or _math_re.search(
+                                r'\d[ \t]+[-\u2212][ \t]*[+\-\u2212]?\d', value)):
+                        return value
+                    return '\u202a' + value + '\u202c'
+
+                text = numeric_runs.sub(protect_numeric, str(text))
+            return get_display(text, base_dir='R' if has_arabic else 'L')
         
-        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
+        def _process_arabic_layout(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
             """Process Arabic text for correct display in PDF.
             
             Strategy: reshape → manual word-wrap → get_display per line → join with <br/>
@@ -86413,7 +88112,7 @@ def api_generate_pdf():
                     if not text:
                         return text
                     
-                    from reportlab.pdfbase.pdfmetrics import stringWidth
+                    stringWidth = _pdf_text_width
                     wrap_font = font_name_for_wrap or arabic_font_name
                     # Use tighter width to prevent ReportLab re-wrapping
                     wrap_width = arabic_wrap_width - extra_indent
@@ -86428,7 +88127,7 @@ def api_generate_pdf():
                                 processed_parts.append(part)
                             elif part.strip():
                                 reshaped = arabic_reshaper.reshape(part)
-                                processed_parts.append(get_display(reshaped))
+                                processed_parts.append(_arabic_bidi_line(reshaped))
                             else:
                                 processed_parts.append(part)
                         return ''.join(processed_parts)
@@ -86440,7 +88139,7 @@ def api_generate_pdf():
                     total_width = stringWidth(reshaped, wrap_font, font_size_for_wrap)
                     if total_width <= wrap_width:
                         # Single line — just get_display the whole thing
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
                     # Step 3: Manual word-wrap for multi-line text
                     words = reshaped.split(' ')
@@ -86456,7 +88155,7 @@ def api_generate_pdf():
                         if test_width > wrap_width and current_line_words:
                             # Line is full — wrap to next line
                             line_text = ' '.join(current_line_words)
-                            lines.append(get_display(line_text))
+                            lines.append(_arabic_bidi_line(line_text))
                             current_line_words = [word]
                             current_width = word_width
                         else:
@@ -86466,7 +88165,7 @@ def api_generate_pdf():
                     # Last line
                     if current_line_words:
                         line_text = ' '.join(current_line_words)
-                        lines.append(get_display(line_text))
+                        lines.append(_arabic_bidi_line(line_text))
                     
                     # Step 4: Join with <br/> for ReportLab Paragraph
                     if len(lines) > 1:
@@ -86474,12 +88173,22 @@ def api_generate_pdf():
                     elif lines:
                         return lines[0]
                     else:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
+                except FontRegistrationError:
+                    raise
                 except Exception as e:
                     print(f"Arabic processing warning: {e}", flush=True)
                     return text
             return text
+
+        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
+            rendered = _process_arabic_layout(
+                text, font_name_for_wrap, font_size_for_wrap, extra_indent)
+            if is_arabic and rendered:
+                return _pdf_font_fallback_markup(
+                    rendered, font_name_for_wrap or arabic_font_name)
+            return rendered
         
         # PR-5B.8O: PDF-only display map for common English role/title labels.
         # When an Arabic strategy table cell contains one of these short English
@@ -86532,8 +88241,8 @@ def api_generate_pdf():
             except Exception:
                 return s
 
-        def process_arabic_table(text, col_width, font_size=9,
-                                 font_name=None):
+        def _process_arabic_table_layout(text, col_width, font_size=9,
+                                         font_name=None, horizontal_padding=16):
             """Process Arabic text for table cells with specific column width.
 
             PR-5B.9AB — ``font_name`` lets callers pass the actual
@@ -86554,20 +88263,20 @@ def api_generate_pdf():
                     # English role labels so they wrap as whole words.
                     text = _maybe_arabic_role_label(text)
 
-                    from reportlab.pdfbase.pdfmetrics import stringWidth
+                    stringWidth = _pdf_text_width
                     reshaped = arabic_reshaper.reshape(text)
                     _wrap_font = font_name or arabic_font_name
 
                     # Guard against None col_width (can happen when table column
                     # count mismatches the col_widths list in edge cases).
                     if col_width is None or col_width <= 0:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
 
                     # Check if fits in one line
                     total_w = stringWidth(reshaped, _wrap_font, font_size) or 0
-                    cell_width = col_width - 16  # subtract padding + safety margin
+                    cell_width = max(1, col_width - horizontal_padding)
                     if total_w <= cell_width:
-                        return get_display(reshaped)
+                        return _arabic_bidi_line(reshaped)
                     
                     # Wrap strictly within cell width - no overflow tolerance
                     words = reshaped.split(' ')
@@ -86582,7 +88291,7 @@ def api_generate_pdf():
                         
                         if test_width > cell_width and current_line_words:
                             line_text = ' '.join(current_line_words)
-                            lines.append(get_display(line_text))
+                            lines.append(_arabic_bidi_line(line_text))
                             current_line_words = [word]
                             current_width = word_width
                         else:
@@ -86591,13 +88300,23 @@ def api_generate_pdf():
                     
                     if current_line_words:
                         line_text = ' '.join(current_line_words)
-                        lines.append(get_display(line_text))
+                        lines.append(_arabic_bidi_line(line_text))
                     
-                    return '<br/>'.join(lines) if len(lines) > 1 else (lines[0] if lines else get_display(reshaped))
+                    return '<br/>'.join(lines) if len(lines) > 1 else (lines[0] if lines else _arabic_bidi_line(reshaped))
                     
+                except FontRegistrationError:
+                    raise
                 except Exception as e:
                     return text
             return text
+
+        def process_arabic_table(text, col_width, font_size=9, font_name=None,
+                                 horizontal_padding=16):
+            rendered = _process_arabic_table_layout(
+                text, col_width, font_size, font_name, horizontal_padding)
+            if is_arabic and rendered:
+                return _pdf_font_fallback_markup(rendered, font_name or arabic_font_name)
+            return rendered
         
         # Create PDF buffer
         buffer = BytesIO()
@@ -87101,6 +88820,9 @@ def api_generate_pdf():
                             cleanup_result=_prcy77_cleanup,
                             action_taken='pdf_render_prepared')
                     except Exception as _prcy77_e:  # noqa: BLE001
+                        from professional_strategy_render import frozen_provider_fidelity_rendering
+                        if frozen_provider_fidelity_rendering():
+                            raise
                         print(
                             f'[PDF-FINAL-TABLE-FALLBACK-CLEANUP] '
                             f'non-fatal: {_prcy77_e}',
@@ -87115,6 +88837,10 @@ def api_generate_pdf():
                     flush=True,
                 )
             except Exception as _mdl_e:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # A failed model cannot authorize the raw Markdown path.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] non-fatal: {_mdl_e}', flush=True)
                 _strategy_doc_model = None
 
@@ -87416,7 +89142,8 @@ def api_generate_pdf():
             alignment=TA_RIGHT if is_arabic else TA_LEFT,
         )
 
-        def _pro_text(t, sty='value'):
+        def _pro_text(t, sty='value', col_width=None, font_size=None,
+                      horizontal_padding=16):
             """Render Arabic text through reshape/bidi when needed; pass
             English through unchanged. ``sty`` controls font size used for
             wrap-width estimation."""
@@ -87433,10 +89160,17 @@ def api_generate_pdf():
                 # the canonical characters.
                 if str(t).isascii():
                     return str(t)
-                size = 15 if sty == 'title' else (9 if sty == 'label' else 10)
+                size = font_size if font_size is not None else (
+                    15 if sty == 'title' else (9 if sty == 'label' else 10))
                 font = arabic_font_bold if sty in ('title', 'label') else arabic_font_name
                 try:
+                    if col_width is not None:
+                        return process_arabic_table(
+                            str(t), col_width, font_size=size, font_name=font,
+                            horizontal_padding=horizontal_padding)
                     return process_arabic(str(t), font, size)
+                except FontRegistrationError:
+                    raise
                 except Exception:
                     return str(t)
             return str(t)
@@ -87641,6 +89375,12 @@ def api_generate_pdf():
                         'body'),
                     _pro_body_sty,
                 ))
+                return flow
+            if block.get('preserved_frozen_provider'):
+                # Keep the accepted five-column roles and responsibilities
+                # intact, using the shared width-aware table renderer.
+                flow.extend(_pro_render_table_adaptive(
+                    block, _strategy_doc_model or {}, tracker=tracker))
                 return flow
             if tracker is not None:
                 tracker.layout_profiles_applied.append('governance')
@@ -88105,18 +89845,24 @@ def api_generate_pdf():
             hfs = prof.get('header_font_size', 9)
             pad = prof.get('padding', 5)
             _val_sty = ParagraphStyle(
-                'ProTblVal', parent=_pro_value_sty, fontSize=fs, leading=fs + 3)
+                'ProTblVal', parent=_pro_value_sty, fontSize=fs, leading=fs + 3,
+                wordWrap=None if is_arabic else 'CJK',
+                splitLongWords=0 if is_arabic else 1)
             _ascii_val_sty = ParagraphStyle(
-                'ProTblValAscii', parent=_val_sty, fontName='Helvetica')
+                'ProTblValAscii', parent=_val_sty, fontName='Helvetica',
+                wordWrap=None, splitLongWords=1)
             _hdr_sty = ParagraphStyle(
                 'ProTblHdr', parent=_pro_label_sty, fontSize=hfs,
-                leading=hfs + 3)
+                leading=hfs + 3, textColor=colors.white,
+                wordWrap=None if is_arabic else 'CJK',
+                splitLongWords=0 if is_arabic else 1)
             _nowrap = bool(prof.get('nowrap_headers'))
             _ascii_hdr_sty = ParagraphStyle(
                 'ProTblHdrAscii', parent=_hdr_sty,
-                fontName='Helvetica-Bold', alignment=1)
+                fontName='Helvetica-Bold', alignment=1,
+                wordWrap=None, splitLongWords=1)
             _hdr_cells = []
-            for h in hdr:
+            for ci, h in enumerate(hdr):
                 label = str(h or '')
                 if _nowrap:
                     label = label.replace(' ', '\u00a0')
@@ -88124,20 +89870,26 @@ def api_generate_pdf():
                     _hdr_cells.append(
                         Paragraph(f"<b>{label}</b>", _ascii_hdr_sty))
                 else:
+                    label = _pro_text(
+                        label, 'label', col_width=col_widths[ci], font_size=hfs,
+                        horizontal_padding=2 * pad + 4)
                     _hdr_cells.append(
                         Paragraph(
-                            f"<b>{_pro_text(label, 'label')}</b>", _hdr_sty))
+                            f"<b>{label}</b>", _hdr_sty))
             tbl_rows = [_hdr_cells]
             for r in rows:
                 cells = list(r) + [''] * (ncols - len(r))
                 row_cells = []
-                for c in cells[:ncols]:
-                    # Sanitize before truncate so family:* markers never
-                    # survive as ASCII leftovers (English cells previously
-                    # skipped _pro_text and leaked family:gov / family:soc_siem).
-                    txt = _pro_text(str(c), 'value')
-                    if prof:
-                        txt = _truncate_cell_for_profile(txt, prof)
+                for ci, c in enumerate(cells[:ncols]):
+                    # Keep the accepted cell complete. Slicing the formatted
+                    # Paragraph text can cut a <br/> tag or entity and abort
+                    # the professional PDF body; it also loses source facts.
+                    # The adaptive table/card layout owns wrapping and sizing.
+                    # Wrap logical Arabic to the actual column before bidi;
+                    # wrapping already reversed text would reverse line order.
+                    txt = _pro_text(
+                        str(c), 'value', col_width=col_widths[ci], font_size=fs,
+                        horizontal_padding=2 * pad + 4)
                     if str(txt).isascii():
                         row_cells.append(Paragraph(str(txt), _ascii_val_sty))
                     else:
@@ -88563,6 +90315,11 @@ def api_generate_pdf():
 
         def _pro_render_table_adaptive(table_spec, model, tracker=None):
             """PR-CY54 — schema table or fallback layout based on stack profile."""
+            if (table_spec or {}).get('preserved_frozen_provider'):
+                # Legacy card/compact layouts assume different columns and
+                # may omit accepted cells. Render the validated complete
+                # schema with measured wrapping; layout errors still block.
+                return _pro_render_schema_table(table_spec, tracker=tracker)
             schema = (table_spec or {}).get('schema', '')
             fallbacks = (model or {}).get('_pdf_stack_fallbacks') or {}
             fb = fallbacks.get(schema)
@@ -88929,6 +90686,11 @@ def api_generate_pdf():
                         story.append(_fl)
                     story.append(PageBreak())
             except Exception as _pre_err:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # The summary, framework scope and methodology must not
+                    # disappear when an earlier pre-body renderer fails.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] pre-body non-fatal: '
                       f'{_pre_err}', flush=True)
 
@@ -88940,6 +90702,11 @@ def api_generate_pdf():
                 _prcy41_render_professional_body_sections(
                     _strategy_doc_model, _p41_pdf_tracker)
             except Exception as _p41_body_e:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # The partial structured story cannot be replaced with
+                    # a legacy reconstruction of an accepted frozen source.
+                    raise
                 print(
                     f'[PR-CY41] professional body render failed, '
                     f'falling back to markdown: {_p41_body_e}',
@@ -90248,6 +92015,11 @@ def api_generate_pdf():
                         for _fl in _renderer(_blk):
                             story.append(_fl)
             except Exception as _post_err:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # Governance, traceability and gap guides are required
+                    # source sections; none may disappear after a render error.
+                    raise
                 print(f'[STRATEGY-DOC-MODEL] post-body non-fatal: '
                       f'{_post_err}', flush=True)
 
@@ -90347,11 +92119,18 @@ def api_generate_pdf():
                 _final_doc_type in ('strategy document', 'strategy', 'استراتيجية')
             )
         except Exception:
+            from professional_strategy_render import frozen_provider_fidelity_rendering
+            if frozen_provider_fidelity_rendering():
+                raise
             _is_strategy_pdf = False
         if _is_strategy_pdf and content:
             try:
                 _is_frag_b2, _found_b2, _why_b2 = _is_strategy_export_fragment(content)
             except Exception:
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # Unavailable fragment proof is not proof of completeness.
+                    raise
                 _is_frag_b2, _found_b2, _why_b2 = False, set(), ''
             print(
                 f'[EXPORT-DIAG] route=pdf-build doc_type="{doc_type_pdf}" '
@@ -90468,6 +92247,12 @@ def api_generate_pdf():
         try:
             doc.build(story, onFirstPage=_on_page_combined, onLaterPages=_on_page_combined)
         except Exception as _te:
+            from professional_strategy_render import frozen_provider_fidelity_rendering
+            if frozen_provider_fidelity_rendering():
+                # Legacy retries can substitute placeholders or drop cells
+                # in the bullet fallback. Withhold any partially built bytes
+                # instead of entering either tier for the frozen source.
+                raise
             # PR-5B.9M: catch ANY exception from doc.build() (was only
             # TypeError/ValueError/AttributeError). ReportLab raises
             # ``LayoutError`` ("Flowable … too large on page") when a
@@ -90819,6 +92604,11 @@ def api_generate_pdf():
                     model=_strategy_doc_model,
                 )
             except Exception as _p41_qg_e:  # noqa: BLE001
+                from professional_strategy_render import frozen_provider_fidelity_rendering
+                if frozen_provider_fidelity_rendering():
+                    # A complete build still needs its quality proof before
+                    # an accepted source can be returned to the caller.
+                    raise
                 # Gate infrastructure error must not silently ship a bad PDF
                 # nor block on its own failure — log and treat as pass.
                 print(
@@ -93055,22 +94845,18 @@ def api_review_document():
         )
 
         raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rev
-        raw = _re_rev.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rev.MULTILINE).strip()
-
         try:
-            result = json.loads(raw)
-        except Exception:
-            result = {
-                'overall_score': 60,
-                'dimension_scores': {},
-                'issues': [],
-                'recommendation': 'management_review',
-                'publishability': 'conditional',
-                'summary': raw[:400] if raw else 'Review could not be parsed.',
-            }
+            result = _parse_quality_review_response(raw)
+        except (ValueError, TypeError):
+            message = ('تعذّر قراءة تقرير المراجعة كاملاً. لم تتغير درجة الوثيقة أو حالتها. '
+                       'أعد محاولة المراجعة.' if lang == 'ar' else
+                       'The review report was incomplete or invalid. The artifact score '
+                       'and status have not changed. Run Quality Review again.')
+            return jsonify({'success': False, 'error': message,
+                            'error_code': 'invalid_review_response', 'review_valid': False,
+                            'can_mark_final': False, 'next_action': 'review'}), 502
 
-        score = result.get('overall_score', 60)
+        score = result['overall_score']
         passed = 1 if score >= 70 else 0
 
         conn = get_db()
@@ -94150,8 +95936,8 @@ def _db_row_frameworks_and_document_type(row, row_keys, sections=None):
             if isinstance(cj, str):
                 cj = _json_meta.loads(cj)
             if isinstance(cj, dict):
-                frameworks = list(
-                    cj.get('selected_frameworks') or cj.get('frameworks') or [])
+                frameworks = list(_pr146_framework_metadata(cj).get(
+                    'selected_frameworks') or [])
                 if cj.get('document_type'):
                     document_type = str(cj['document_type']).strip().lower()
         except Exception:  # noqa: BLE001
@@ -94610,6 +96396,24 @@ def _compare_content_parity(db_content: str, client_content: str) -> dict:
     return {'parity': True, 'reason': 'ok'}
 
 
+def _artifact_ui_state(status, score) -> dict:
+    """Describe available UI actions without granting an export or transition."""
+    status = status or 'unknown'
+    can_mark_final = bool(_check_state_transition('final', score, status)[0])
+    next_action = {
+        'draft': 'review',
+        'reviewed': 'revise_and_review',
+        'rejected': 'revise_and_review',
+        'requires_consultant': 'consultant_review',
+        'requires_evidence': 'add_evidence',
+    }.get(status, 'mark_final' if can_mark_final else 'none')
+    return {
+        'artifact_status': status,
+        'can_mark_final': can_mark_final,
+        'next_action': next_action,
+    }
+
+
 def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                          generation_mode: str, user_id: int) -> dict:
     """Centralised fail-CLOSED export gate used by EVERY export path.
@@ -94635,6 +96439,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 'reason': (f'Export blocked — {len(struct_issues)} structural issues detected: '
                            + '; '.join(struct_issues[:3])
                            + '. Run Quality Review before exporting.'),
+                'reason_code': 'structural_issues', 'issues': struct_issues,
                 'score': None, 'status': 'draft'
             }
 
@@ -94651,6 +96456,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 'reason': ('Export blocked — document has not been saved and reviewed. '
                            'Complete the Quality Review process, promote to Publishable, '
                            'then export. Draft saves are still available from the form.'),
+                'reason_code': 'artifact_unsaved',
                 'score': None, 'status': 'draft'
             }
         # Drafting mode + no artifact_id → structural check already passed (Layer 1).
@@ -94684,6 +96490,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
     if not row:
         return {'allowed': False,
                 'reason': 'Export blocked — artifact not found or not owned by current user.',
+                'reason_code': 'artifact_not_found',
                 'score': None, 'status': 'unknown'}
 
     status = row['artifact_status'] or 'draft'
@@ -94694,16 +96501,13 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
         if status == 'reviewed':
             reason = (
                 f'Export blocked — artifact is in "reviewed" state (score: {score:.0f}%) '
-                f'but has not been promoted to "publishable". '
-                f'To export: from the artifact status bar click "Mark Final" after the '
-                f'Quality Review score reaches ≥70%, or use the Quality Review panel to '
-                f'promote the artifact to Publishable state first.'
+                f'and is not publishable. Address the review findings and run '
+                f'Quality Review again before exporting.'
             )
         elif status == 'draft':
             reason = (
                 'Export blocked — document has not been reviewed. '
-                'Run Quality Review (score ≥60% required), then promote to '
-                'Publishable state before exporting.'
+                'Run Quality Review and resolve the reported issues before exporting.'
             )
         elif status in ('rejected', 'requires_consultant', 'requires_evidence'):
             reason = (
@@ -94715,7 +96519,8 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                 f'Export blocked — artifact status "{status}" is not eligible for final export. '
                 'Only "publishable" or "final" artifacts may be exported.'
             )
-        return {'allowed': False, 'status': status, 'score': score, 'reason': reason}
+        return {'allowed': False, 'status': status, 'score': score, 'reason': reason,
+                'reason_code': 'review_required' if status == 'draft' else 'artifact_not_publishable'}
 
     # ── Layer 4: Traceability check (publishable/final only) ──────────────────
     if artifact_type in ('strategy', 'policy', 'procedure', 'audit', 'risk'):
@@ -94730,6 +96535,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
                     'allowed': False,
                     'reason': ('Export blocked — no traceability records for this artifact. '
                                'Generate in Consulting or Assurance mode to capture traceability.'),
+                    'reason_code': 'traceability_missing',
                     'score': score, 'status': status
                 }
         except Exception as _tr_e:
@@ -94738,6 +96544,7 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
             return {
                 'allowed': False,
                 'reason': f'Export gate error during traceability check — denied for safety: {_tr_e}',
+                'reason_code': 'gate_error',
                 'score': score, 'status': status
             }
 
@@ -94765,11 +96572,25 @@ def api_export_gate_check():
             generation_mode = data.get('generation_mode', 'drafting'),
             user_id         = session['user_id']
         )
+        result.update(_artifact_ui_state(result.get('status'), result.get('score')))
+        if not result.get('allowed'):
+            # Structural/traceability failures are not repaired by marking final.
+            result['can_mark_final'] = False
+            if result.get('reason_code') == 'structural_issues':
+                result['next_action'] = 'revise_and_review'
+            elif result.get('reason_code') == 'artifact_unsaved':
+                result['next_action'] = 'save'
+            elif result.get('reason_code') == 'traceability_missing':
+                result['next_action'] = 'regenerate_with_traceability'
+            elif result.get('reason_code') == 'gate_error':
+                result['next_action'] = 'retry'
         return jsonify(result)
     except Exception as e:
         # FAIL CLOSED — any gate exception denies export
         print(f"[GATE] Exception — denying export: {e}", flush=True)
-        return jsonify({'allowed': False, 'reason': f'Gate error — export denied for safety: {str(e)}'}), 403
+        return jsonify({'allowed': False, 'reason': f'Gate error — export denied for safety: {str(e)}',
+                        'reason_code': 'gate_error', 'can_mark_final': False,
+                        'next_action': 'retry'}), 403
 
 
 def _quick_structural_check(content: str) -> list:
@@ -95663,12 +97484,12 @@ def _check_state_transition(new_status: str, current_score, current_status: str)
 # (We monkey-patch by replacing the route handler after definition)
 _orig_api_artifact_status = app.view_functions.get('api_artifact_status')
 if _orig_api_artifact_status:
-    @app.route('/api/artifact-status-v2', methods=['PATCH'])
+    @app.route('/api/artifact-status-v2', methods=['GET', 'PATCH'])
     @login_required
     def api_artifact_status_enforced():
-        """State-transition-enforcing version of artifact status update."""
+        """Read actual artifact eligibility or apply an enforced state transition."""
         try:
-            data = request.get_json()
+            data = request.args if request.method == 'GET' else request.get_json()
             artifact_type = data.get('artifact_type', 'strategy')
             artifact_id   = data.get('artifact_id')
             new_status    = data.get('status', 'draft')
@@ -95692,10 +97513,16 @@ if _orig_api_artifact_status:
             current_status = row['artifact_status'] or 'draft'
             current_score  = row['publishability_score'] or 0
 
+            if request.method == 'GET':
+                return jsonify({'success': True, 'status': current_status,
+                                'score': current_score,
+                                **_artifact_ui_state(current_status, current_score)})
+
             # Enforce transition rules
             allowed, reason = _check_state_transition(new_status, current_score, current_status)
             if not allowed:
-                return jsonify({'success': False, 'error': reason, 'blocked': True}), 422
+                return jsonify({'success': False, 'error': reason, 'blocked': True,
+                                **_artifact_ui_state(current_status, current_score)}), 422
 
             conn.execute(
                 f'UPDATE {table} SET artifact_status=?, reviewer_notes=? WHERE id=? AND user_id=?',
@@ -95704,7 +97531,8 @@ if _orig_api_artifact_status:
             conn.commit()
             log_action(session['user_id'], 'update_artifact_status',
                        {'type': artifact_type, 'id': artifact_id, 'status': new_status})
-            return jsonify({'success': True, 'status': new_status, 'previous': current_status})
+            return jsonify({'success': True, 'status': new_status, 'previous': current_status,
+                            **_artifact_ui_state(new_status, current_score)})
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -95763,6 +97591,43 @@ def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en') -> str:
 _orig_review_fn = app.view_functions.get('api_review_document')
 
 
+def _parse_quality_review_response(raw: str) -> dict:
+    """Accept a complete review verdict; never manufacture a score on parse failure."""
+    import math as _review_math
+    import re as _review_re
+    if not isinstance(raw, str):
+        raise ValueError('Review response must be JSON text')
+    text = _review_re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(),
+                          flags=_review_re.MULTILINE).strip()
+    result = json.loads(text)
+    if not isinstance(result, dict):
+        raise ValueError('Review response must be an object')
+    score = result.get('overall_score')
+    if (isinstance(score, bool) or not isinstance(score, (int, float))
+            or not _review_math.isfinite(score) or not 0 <= score <= 100):
+        raise ValueError('Review response has no valid score')
+    if result.get('recommendation') not in {
+            'board_ready', 'management_review', 'draft_only', 'needs_consultant'}:
+        raise ValueError('Review response has no valid recommendation')
+    if not isinstance(result.get('summary'), str) or not result['summary'].strip():
+        raise ValueError('Review response has no summary')
+    issues = result.get('issues')
+    if not isinstance(issues, list):
+        raise ValueError('Review response has no issue list')
+    for issue in issues:
+        if isinstance(issue, str) and issue.strip():
+            continue
+        if (isinstance(issue, dict) and isinstance(issue.get('issue'), str)
+                and issue['issue'].strip()):
+            continue
+        raise ValueError('Review response contains an invalid issue')
+    # Keep the response contract limited to review data, never model-supplied
+    # success, artifact status, permissions or action flags.
+    return {key: result[key] for key in (
+        'overall_score', 'dimension_scores', 'issues', 'recommendation',
+        'publishability', 'summary') if key in result}
+
+
 @app.route('/api/review-document-v2', methods=['POST'])
 @login_required
 def api_review_document_v2():
@@ -95779,6 +97644,19 @@ def api_review_document_v2():
 
         if not content or len(content.strip()) < 200:
             return jsonify({'success': False, 'error': 'Insufficient content for review'}), 400
+
+        # Status/action fields describe a real saved artifact owned by the
+        # requester. Do not claim an update when no corresponding row exists.
+        if doc_id:
+            table = _DOC_TABLE_MAP.get(doc_type)
+            if not table:
+                return jsonify({'success': False, 'error': 'Unknown artifact type'}), 400
+            saved = get_db().execute(
+                f'SELECT id FROM {table} WHERE id=? AND user_id=?',
+                (doc_id, session['user_id']),
+            ).fetchone()
+            if not saved:
+                return jsonify({'success': False, 'error': 'Artifact not found'}), 404
 
         # Pull org memory for review context
         mem_ctx = _get_org_memory_context(session['user_id'], domain, lang)
@@ -95816,16 +97694,18 @@ def api_review_document_v2():
         )
 
         raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rv
-        raw = _re_rv.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rv.MULTILINE).strip()
         try:
-            result = json.loads(raw)
-        except Exception:
-            result = {'overall_score': 60, 'dimension_scores': {}, 'issues': [],
-                      'recommendation': 'management_review', 'publishability': 'conditional',
-                      'summary': raw[:400] if raw else 'Review could not be parsed.'}
+            result = _parse_quality_review_response(raw)
+        except (ValueError, TypeError):
+            message = ('تعذّر قراءة تقرير المراجعة كاملاً. لم تتغير درجة الوثيقة أو حالتها. '
+                       'أعد محاولة المراجعة.' if lang == 'ar' else
+                       'The review report was incomplete or invalid. The artifact score '
+                       'and status have not changed. Run Quality Review again.')
+            return jsonify({'success': False, 'error': message,
+                            'error_code': 'invalid_review_response', 'review_valid': False,
+                            'can_mark_final': False, 'next_action': 'review'}), 502
 
-        score  = result.get('overall_score', 60)
+        score  = result['overall_score']
         passed = 1 if score >= 70 else 0
 
         # Persist review verdict + update artifact status
@@ -95839,6 +97719,7 @@ def api_review_document_v2():
              json.dumps(result.get('issues', []), ensure_ascii=False),
              result.get('recommendation', 'management_review'), passed)
         )
+        new_status = None
         if doc_id:
             table = _DOC_TABLE_MAP.get(doc_type, 'strategies')
             new_status = 'publishable' if score >= 70 else ('reviewed' if score >= 50 else 'draft')
@@ -95847,7 +97728,9 @@ def api_review_document_v2():
                 (score, new_status, doc_id, session['user_id'])
             )
         conn.commit()
-        return jsonify({'success': True, **result})
+        state = (_artifact_ui_state(new_status, score) if new_status else
+                 {'artifact_status': None, 'can_mark_final': False, 'next_action': 'save'})
+        return jsonify({'success': True, **result, 'review_valid': True, **state})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 

@@ -18,6 +18,49 @@ def _esc(text: str) -> str:
     return html.escape(str(text or ''), quote=True)
 
 
+def join_detached_table_body(markdown: str) -> str:
+    """Repair the legacy Formula header/body break without changing cell text.
+
+    Mirrors main.js: only remove blank lines after a valid table delimiter
+    when a numbered row with the same width follows. This is a rendering
+    normalization; callers retain the stored Markdown as their source.
+    """
+    lines = (markdown or '').split('\n')
+    out: List[str] = []
+    fence = ''
+
+    def cells(line: str) -> List[str]:
+        text = line.strip()
+        if not (text.startswith('|') and text.endswith('|')):
+            return []
+        return [cell.strip() for cell in text[1:-1].replace(r'\|', '\0').split('|')]
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        marker = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
+        if marker:
+            if not fence:
+                fence = marker.group(1)[0]
+            elif fence == marker.group(1)[0]:
+                fence = ''
+        if not fence and not line.strip() and len(out) >= 2:
+            delimiter, header = cells(out[-1]), cells(out[-2])
+            next_row = i + 1
+            while next_row < len(lines) and not lines[next_row].strip():
+                next_row += 1
+            row = cells(lines[next_row]) if next_row < len(lines) else []
+            if (len(delimiter) >= 2 and len(header) == len(delimiter)
+                    and all(re.fullmatch(r':?-{3,}:?', c) for c in delimiter)
+                    and len(row) == len(header)
+                    and re.fullmatch(r'[0-9\u0660-\u0669]+', row[0])):
+                i = next_row
+                continue
+        out.append(line)
+        i += 1
+    return '\n'.join(out)
+
+
 def render_preview_table_html(
         headers: Sequence[str],
         rows: Sequence[Sequence[str]],

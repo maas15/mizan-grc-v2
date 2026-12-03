@@ -1,0 +1,855 @@
+"""PR146: selected cloud controls survive the real saved-artifact lifecycle.
+
+Only the provider and database connection boundary are isolated. Compilation,
+freezing, JSON persistence, the database loader, and all three renderers are the
+application implementations, so a late catalog rewrite cannot pass this suite.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+from collections import Counter
+from io import BytesIO
+import inspect
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+import unicodedata
+
+import pytest
+import fitz
+from bidi.algorithm import get_display
+from docx import Document
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+_DB_DIR = tempfile.TemporaryDirectory(prefix="mizan-pr146-acceptance-")
+os.environ.setdefault("PYTHON_DOTENV_DISABLED", "1")
+os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password")
+os.environ.setdefault("SECRET_KEY", "test-secret-key")
+os.environ.setdefault("DATABASE_URL", "sqlite:///" + str(Path(_DB_DIR.name) / "app.db"))
+os.environ.setdefault("OPENAI_API_KEY", "")
+os.environ.setdefault("ANTHROPIC_API_KEY", "")
+os.environ.setdefault("GOOGLE_API_KEY", "")
+os.environ.setdefault("REL2_SKIP_EXPORT_EVIDENCE", "1")
+
+import app as application  # noqa: E402
+from release_engine_v3.canonical_document import clear_artifact_registry  # noqa: E402
+from release_engine_v3.evidence.docx_text_extractor import extract_docx_visible_text  # noqa: E402
+from release_engine_v3.evidence.pdf_text_extractor import extract_pdf_visible_text  # noqa: E402
+from release_engine_v3.orchestrator import clear_rel3_caches  # noqa: E402
+from release_engine_v3.rel32_compiler import (  # noqa: E402
+    PROVIDER_SECTION_SCHEMAS, _canonicalize_provider_tables,
+)
+from release_engine_v3.rel32_table_schema_binding import (  # noqa: E402
+    REL32_TABLE_SCHEMAS, schema_header_labels,
+)
+from release_engine_v3.rel31_authority import (  # noqa: E402
+    clear_rel3_route_artifact_hashes,
+    rel3_export_authoritative,
+)
+from release_engine_v3.rel32_frozen_artifact_persist import (  # noqa: E402
+    build_persist_blob_from_generation_art,
+    clear_rel32_db_load_diag,
+    REL32_FROZEN_DB_KEY,
+)
+from release_engine_v3.rel32_frozen_export_lock import clear_rel32_frozen_export_lock  # noqa: E402
+from tests.fixtures.pr146_provider_strategy import (  # noqa: E402
+    PROVIDER_MARKER,
+    SELECTED_FRAMEWORKS,
+    provider_sections,
+)
+
+
+CANONICAL_FRAMEWORKS = ["nca_ecc", "nca_dcc", "nca_ccc"]
+OPERATIONAL_SECTIONS = ("pillars", "gaps", "roadmap", "kpis")
+
+
+def _clear_saved_artifact_caches():
+    clear_rel3_caches()
+    clear_rel3_route_artifact_hashes()
+    clear_rel32_frozen_export_lock()
+    clear_rel32_db_load_diag()
+    clear_artifact_registry()
+
+
+def _cloud_rows(markdown):
+    return [
+        line for line in str(markdown or "").splitlines()
+        if line.lstrip().startswith("|")
+        and re.search(r"\bCCC\b|السحاب|السحابة|cloud", line, re.I)
+    ]
+
+
+def _expected_roadmap_rows(markdown):
+    _, parsed, errors = _canonicalize_provider_tables(markdown, "roadmap", lang="ar")
+    assert not errors, errors
+    keys = ("phase", "period", "initiative", "owner", "deliverable", "framework")
+    return [[row[key] for key in keys] for _, row in parsed]
+
+
+def _pdf_logical_cell(value):
+    # PyMuPDF table extraction returns positioned Arabic glyphs in visual
+    # order. Reorder each physical line before expanding presentation-form
+    # ligatures; doing NFKC first would reverse the letters inside lam-alef.
+    raw = str(value or "")
+    decoded = []
+    for line in raw.splitlines():
+        if re.search(r"[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufeff]", line):
+            # Threshold glyphs are painted in conventional LTR order. Keep
+            # their actual comparator; an inverse bidi pass must not turn a
+            # correctly painted ≤ into ≥ (or hide an incorrect comparator).
+            line = re.sub(r'(?:<=|>=|[<>≤≥])\s*[+\-]?\d+(?:[.,]\d+)*(?:\s*%)?',
+                          lambda match: '\u202a' + match[0] + '\u202c', line)
+            line = get_display(line, base_dir='R')
+        decoded.append(line)
+    raw = ' '.join(decoded)
+    return unicodedata.normalize("NFKC", raw)
+
+
+def _pdf_cell_key(value):
+    # Shaping omits Arabic vowel marks, and PDF wrapping adds whitespace.
+    # Keep all actual letters, words, numbers and punctuation in their order.
+    value = unicodedata.normalize("NFKC", str(value or ""))
+    return "".join(character for character in value
+                   if not character.isspace()
+                   and unicodedata.category(character) not in ("Mn", "Cf"))
+
+
+def _actual_pdf_provider_tables(pdf_bytes, schemas):
+    header_schemas = {
+        tuple(_pdf_cell_key(value) for value in schema_header_labels(schema, 'ar')): schema
+        for schema in schemas
+    }
+    extracted = {schema: [] for schema in schemas}
+    # These are bordered tables: inspect their actual vector grid. PyMuPDF 2.x
+    # otherwise gates line candidates through layout analysis, which can drop
+    # a valid header-plus-one-row continuation at the top of a page.
+    # Page.find_tables is a **kwargs wrapper in 2.x; inspect its implementation
+    # to retain compatibility with 1.x, where use_layout is not available.
+    finder_options = {'strategy': 'lines'}
+    if 'use_layout' in inspect.signature(fitz.table.find_tables).parameters:
+        finder_options['use_layout'] = False
+    with fitz.open(stream=pdf_bytes, filetype='pdf') as pdf:
+        for page in pdf:
+            for table in page.find_tables(**finder_options).tables:
+                rows = table.extract()
+                if not rows:
+                    continue
+                schema = header_schemas.get(tuple(
+                    _pdf_cell_key(_pdf_logical_cell(value)) for value in rows[0]))
+                if schema:
+                    extracted[schema].extend([[_pdf_logical_cell(value) for value in row]
+                                              for row in rows[1:]])
+    return extracted
+
+
+def _assert_actual_roadmap_cells(routes, source_roadmap, pdf_rows):
+    expected = _expected_roadmap_rows(source_roadmap)
+    headers = schema_header_labels("roadmap", "ar")
+    # Compare the actual Word table, not a pre-export model or occurrences
+    # elsewhere in the document. Long owners, outputs and CCC associations
+    # must survive in the exact corresponding roadmap cells.
+    word = Document(BytesIO(routes["docx"].docx_bytes))
+    word_tables = [table for table in word.tables
+                   if [cell.text for cell in table.rows[0].cells] == headers]
+    assert len(word_tables) == 1
+    word_rows = [[cell.text for cell in row.cells]
+                 for row in word_tables[0].rows[1:]]
+    assert word_rows == expected
+
+    # Locate the visible PDF table by its rendered header and geometry. This
+    # catches truncation, swapped phases, missing cells, and reversed wrapping
+    # order even if all provider words occur elsewhere in the PDF.
+    assert len(pdf_rows) == len(expected)
+    for row_number, (actual_row, expected_row) in enumerate(zip(pdf_rows, expected), 1):
+        assert len(actual_row) == len(expected_row)
+        for column, (actual, wanted) in enumerate(zip(actual_row, expected_row), 1):
+            assert _pdf_cell_key(actual) == _pdf_cell_key(wanted), {
+                "row": row_number, "column": column,
+                "actual": actual, "expected": wanted,
+            }
+
+
+def _expected_provider_tables(sections):
+    schemas = {**PROVIDER_SECTION_SCHEMAS,
+               'gap_actions': 'gap_action', 'trace_gaps': 'trace_fw_gap'}
+    expected = {}
+    for section, schema in schemas.items():
+        source_section = {'gap_actions': 'gaps', 'trace_gaps': 'traceability'}.get(section, section)
+        _, parsed, errors = _canonicalize_provider_tables(sections[source_section], schema, lang='ar')
+        assert not errors and parsed, (schema, errors)
+        keys = [column['key'] for column in REL32_TABLE_SCHEMAS[schema]['columns']]
+        expected[schema] = [[row[key] for key in keys] for _, row in parsed]
+    expected['kpi_formula'] = [[row[index] for index in (0, 1, 4, 5)]
+                               for row in expected['kpi_main']]
+    return expected
+
+
+def _assert_actual_provider_tables(routes, sections):
+    expected_tables = _expected_provider_tables(sections)
+    document = Document(BytesIO(routes['docx'].docx_bytes))
+    for schema, wanted in expected_tables.items():
+        header = schema_header_labels(schema, 'ar')
+        actual = [[cell.text for cell in row.cells]
+                  for table in document.tables
+                  if [cell.text for cell in table.rows[0].cells] == header
+                  for row in table.rows[1:]]
+        assert actual == wanted, schema
+    pdf_tables = _actual_pdf_provider_tables(routes['pdf'].pdf_bytes, expected_tables)
+    for schema, wanted in expected_tables.items():
+        actual = pdf_tables[schema]
+        assert len(actual) == len(wanted), (schema, len(actual), len(wanted))
+        for row_number, (actual_row, wanted_row) in enumerate(zip(actual, wanted), 1):
+            assert len(actual_row) == len(wanted_row), (schema, row_number)
+            for column, (value, source) in enumerate(zip(actual_row, wanted_row), 1):
+                # Mixed math and bidi punctuation can reorder within a PDF
+                # extraction, but no source character may disappear or move
+                # into another cell. Roadmap below additionally checks order.
+                assert Counter(_pdf_cell_key(value)) == Counter(_pdf_cell_key(source)), {
+                    'schema': schema, 'row': row_number, 'column': column,
+                    'actual': value, 'expected': source,
+                }
+    _assert_actual_roadmap_cells(routes, sections['roadmap'], pdf_tables['roadmap'])
+
+
+def _build(sections, *, read_only=False, metadata=None):
+    return application._build_cyber_final_strategy_artifact(
+        application._prcy65_rebuild_content_from_sections(sections, None),
+        sections=copy.deepcopy(sections),
+        metadata=metadata or {
+            "domain": "cyber", "requested_frameworks": list(SELECTED_FRAMEWORKS),
+        },
+        selected_frameworks=list(SELECTED_FRAMEWORKS),
+        lang="ar", domain="cyber", output_type="generation",
+        task_id="pr146-final-artifact-acceptance",
+        request_context={"route_name": "generation"},
+        read_only=read_only, generation_mode="consulting",
+        doc_subtype="technical",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_provider(monkeypatch):
+    _clear_saved_artifact_caches()
+
+    def no_live_provider(*args, **kwargs):
+        raise RuntimeError("The PR146 acceptance fixture never calls a live provider")
+
+    monkeypatch.setattr(application, "generate_ai_content", no_live_provider)
+    yield
+    _clear_saved_artifact_caches()
+
+
+@pytest.mark.parametrize('noncatalog_source', (False, True), ids=('catalog', 'accepted-source-name'))
+def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
+        monkeypatch, tmp_path, noncatalog_source):
+    sections = provider_sections("ar")
+    if noncatalog_source:
+        catalog_name = 'غياب وظيفة CISO وهيكل حوكمة الأمن السيبراني'
+        accepted_name = 'غياب سياسة الأمن السيبراني الموحدة للجهة'
+        assert catalog_name in sections['gaps'] and catalog_name in sections['traceability']
+        for key in ('gaps', 'traceability'):
+            sections[key] = sections[key].replace(catalog_name, accepted_name)
+    artifact = _build(sections)
+    assert artifact.get("sealed"), artifact.get("blocking_errors")
+    assert not artifact.get("blocking_errors"), artifact.get("blocking_errors")
+    assert artifact["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
+    for section in OPERATIONAL_SECTIONS:
+        assert _cloud_rows(artifact["sections"][section]), section
+        assert any(PROVIDER_MARKER in row for row in _cloud_rows(artifact["sections"][section])), section
+
+    persisted = build_persist_blob_from_generation_art(artifact)
+    assert persisted and persisted["frozen_artifact_complete"]
+    assert persisted["artifact"]["final_markdown_view"] == artifact["final_markdown"]
+    if noncatalog_source:
+        from release_engine_v3.pr146_source_traceability import REFERENCE_KEY
+        saved_reference = persisted['artifact']['quality_results'][REFERENCE_KEY]
+        assert saved_reference['stage'] == 'bound'
+        assert any(row['gap_name'] == accepted_name
+                   and row['capability'] == 'حوكمة CISO والمسؤولية المشتركة في السحابة'
+                   for row in saved_reference['expected_rows'])
+        (tmp_path / 'source-trace-reference-persisted.json').write_text(
+            json.dumps(persisted, ensure_ascii=False), encoding='utf-8')
+    content_json = dict(artifact["content_json"])
+    content_json[REL32_FROZEN_DB_KEY] = persisted
+    # Deliberately use the existing content_json column, not an invented
+    # frameworks column. A real SQLite round trip prevents shared dicts from
+    # hiding missing persisted request context.
+    db = tmp_path / "saved_strategy.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE strategies (id INTEGER PRIMARY KEY, user_id INTEGER, "
+            "content TEXT, content_json TEXT, sections_json TEXT, language TEXT, domain TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO strategies VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (14601, 67, artifact["final_markdown"],
+             json.dumps(content_json, ensure_ascii=False),
+             json.dumps(artifact["sections"], ensure_ascii=False), "ar", "cyber"),
+        )
+
+    def connect():
+        connection = sqlite3.connect(db)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    monkeypatch.setattr(application, "get_db_direct", connect)
+    _clear_saved_artifact_caches()
+    reopened = application._rel3_load_artifact_from_db_for_export("14601", user_id=67)
+    assert reopened["_rel32_artifact_loaded_from"] == "db_complete_artifact"
+    assert reopened["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
+    assert reopened["rel3_canonical_hash"] == artifact["rel3_canonical_hash"]
+    assert reopened["final_markdown"] == artifact["final_markdown"]
+    if noncatalog_source:
+        from release_engine_v3.pr146_source_traceability import source_traceability_from_artifact
+        frozen = reopened.get('rel3_artifact')
+        assert frozen is not None
+        assert source_traceability_from_artifact(frozen) == saved_reference
+    for section in OPERATIONAL_SECTIONS:
+        assert _cloud_rows(reopened["sections"][section]), section
+        assert any(PROVIDER_MARKER in row for row in _cloud_rows(reopened["sections"][section])), section
+
+    # Exercise the async completion proof with the same stored bytes and
+    # framework metadata. A canonical semantic hash is not interchangeable
+    # with the SHA of the rendered Markdown.
+    readonly = application._build_cyber_final_strategy_artifact(
+        reopened["final_markdown"], sections=reopened["sections"],
+        metadata=json.loads(json.dumps(content_json)),
+        selected_frameworks=CANONICAL_FRAMEWORKS,
+        domain="cyber", lang="ar", output_type="task_completed_success",
+        read_only=True,
+    )
+    contract = application._prcy80_export_contract_adapter(readonly)
+    completed, blocker, proof = application._prcy43_task_completed_guard(
+        contract, "pr146-final-artifact-acceptance", 14601, 67, "cyber",
+    )
+    assert completed, {"blocker": blocker, "errors": proof.get("blocking_errors")}
+    assert proof["guard_passed"]
+
+    backend = application._rel31_backend_callables()
+    backend["_rel32_export_user_id"] = 67
+    import professional_strategy_render as renderer
+    original_fallbacks = renderer.compute_pdf_export_layout_fallbacks
+
+    def legacy_compact_fallback(model, lang='ar'):
+        fallbacks = original_fallbacks(model, lang)
+        if (model or {}).get('_frozen_provider_roadmap_rows'):
+            # This historical fallback dropped descriptions and assumed a
+            # leading numbered column. Accepted provider tables must keep
+            # their full schema even when that legacy fallback is selected.
+            fallbacks['pillar_initiatives'] = 'compact_3col'
+        return fallbacks
+
+    monkeypatch.setattr(renderer, 'compute_pdf_export_layout_fallbacks', legacy_compact_fallback)
+    routes = {}
+    for route in ("preview", "docx", "pdf"):
+        export, evidence = rel3_export_authoritative(
+            route, reopened, backend=backend,
+            flags={"rel3": True, "rel31": True, "rel32": True},
+            export_kwargs={
+                "filename": "pr146-provider-strategy.docx", "lang": "ar", "domain": "cyber",
+                "selected_frameworks": list(SELECTED_FRAMEWORKS),
+            },
+        )
+        assert evidence.export_return_allowed, (route, evidence.blocking_errors)
+        assert not evidence.blocking_errors, (route, evidence.blocking_errors)
+        assert export.canonical_hash == artifact["rel3_canonical_hash"], route
+        routes[route] = export
+    assert len({result.render_tree_hash for result in routes.values()}) == 1
+
+    visible = {
+        "preview": routes["preview"].preview_text or routes["preview"].preview_html,
+        "docx": extract_docx_visible_text(routes["docx"].docx_bytes),
+        "pdf": extract_pdf_visible_text(routes["pdf"].pdf_bytes),
+    }
+    (tmp_path / "provider-strategy.docx").write_bytes(routes["docx"].docx_bytes)
+    (tmp_path / "provider-strategy.pdf").write_bytes(routes["pdf"].pdf_bytes)
+    (tmp_path / "provider-strategy-pdf-text.txt").write_text(visible["pdf"], encoding="utf-8")
+    assert routes["docx"].docx_bytes.startswith(b"PK")
+    assert routes["pdf"].pdf_bytes.startswith(b"%PDF")
+    _assert_actual_provider_tables(routes, persisted['artifact']['legacy_sections'])
+    if noncatalog_source:
+        _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
+    for route, text in visible.items():
+        assert "CCC" in text, route
+        assert re.search(r"IAM|PAM", text), route
+        if route == "pdf":
+            # PDF extraction may emit the RTL Arabic/number boundary in visual
+            # order. Require the complete marker in either legitimate ordering;
+            # separate occurrences of its word and number are insufficient.
+            normalized = re.sub(
+                r"[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]", "",
+                unicodedata.normalize("NFKC", text),
+            )
+            assert PROVIDER_MARKER in normalized or "73-غيم" in normalized, route
+        else:
+            assert PROVIDER_MARKER in text, route
+
+
+def _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name):
+    from release_engine_v3.evidence.evidence_validator import validate_returned_export_bytes
+    from release_engine_v3.rel32_frozen_artifact_persist import final_document_artifact_from_dict
+    frozen = final_document_artifact_from_dict(reopened['rel3_artifact'])
+
+    def rejected(route, raw):
+        result = copy.deepcopy(routes[route])
+        result.bytes_data = raw
+        setattr(result, route + '_bytes', raw)
+        result.returned_bytes_sha256 = result.evidence_bytes_sha256 = hashlib.sha256(raw).hexdigest()
+        result.returned_equals_evidence_bytes = True
+        evidence = validate_returned_export_bytes(result, frozen, route=route)
+        assert not evidence.export_return_allowed
+        assert any('provider_source_traceability:' in error for error in evidence.blocking_errors), evidence.blocking_errors
+
+    # Keep every name in the Word document, but exchange its actual gap-cell
+    # association. A whole-document occurrence check would incorrectly pass.
+    word = Document(BytesIO(routes['docx'].docx_bytes))
+    trace = next(table for table in word.tables
+                 if [cell.text for cell in table.rows[0].cells] == schema_header_labels('trace_fw_gap', 'ar'))
+    governance = next(row for row in trace.rows[1:] if row.cells[2].text == accepted_name)
+    other = trace.rows[1]
+    governance.cells[2].text, other.cells[2].text = other.cells[2].text, governance.cells[2].text
+    altered = BytesIO()
+    word.save(altered)
+    rejected('docx', altered.getvalue())
+
+    # Remove only the actual PDF trace gap cell. The accepted source gap and
+    # its guide still contain the name, so they cannot satisfy this evidence.
+    finder_options = {'strategy': 'lines'}
+    if 'use_layout' in inspect.signature(fitz.table.find_tables).parameters:
+        finder_options['use_layout'] = False
+    changed = False
+    with fitz.open(stream=routes['pdf'].pdf_bytes, filetype='pdf') as pdf:
+        for page in pdf:
+            for table in page.find_tables(**finder_options).tables:
+                rows = table.extract()
+                if not rows or [_pdf_cell_key(_pdf_logical_cell(cell)) for cell in rows[0]] != [
+                        _pdf_cell_key(cell) for cell in schema_header_labels('trace_fw_gap', 'ar')]:
+                    continue
+                for index, row in enumerate(rows[1:], 1):
+                    if _pdf_cell_key(_pdf_logical_cell(row[2])) == _pdf_cell_key(accepted_name):
+                        rectangle = fitz.Rect(table.rows[index].cells[2])
+                        rectangle.x0 += 1
+                        rectangle.y0 += 1
+                        rectangle.x1 -= 1
+                        rectangle.y1 -= 1
+                        page.add_redact_annot(rectangle, fill=(1, 1, 1))
+                        changed = True
+            if changed:
+                page.apply_redactions(images=0, graphics=0)
+                break
+        assert changed
+        rejected('pdf', pdf.tobytes())
+
+
+@pytest.mark.parametrize("missing_section", ("roadmap", "kpis"))
+def test_seal_and_narrative_do_not_hide_missing_final_cloud_rows(missing_section):
+    sections = provider_sections("ar")
+    sections[missing_section] = "\n".join(
+        line for line in sections[missing_section].splitlines()
+        if line not in _cloud_rows(sections[missing_section])
+    )
+    # A stored seal must not override the missing semantic proof, even when
+    # the environment paragraph still names all three requested frameworks.
+    artifact = _build(sections, read_only=True, metadata={
+        "domain": "cyber", "sealed": True, "quality_gate_passed": True,
+        "requested_frameworks": list(SELECTED_FRAMEWORKS),
+        "selected_frameworks": ["NCA ECC", "NCA DCC"],
+    })
+    assert not artifact.get("sealed")
+    assert any("selected_framework_coverage_missing:CCC:" in blocker
+               for blocker in artifact.get("blocking_errors", []))
+    assert artifact["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
+
+
+# Source-specific traceability uses the same required CI module as the saved
+# artifact lifecycle checks. These compact facts reproduce the live naming
+# conflict without embedding the user's strategy or inventing registry rows.
+def _source_trace_case():
+    from release_engine_v3.pr146_source_traceability import create_source_traceability_reference
+    facts = [
+        ('غياب سياسة الأمن السيبراني الموحدة', 'سياسة أمن سيبراني غير معتمدة وفق NCA ECC', 'حوكمة الأمن السيبراني', 'NCA ECC'),
+        ('قصور في التحكم في الوصول المميز', 'مراجعات الصلاحيات والوصول المميز غير مكتملة وفق NCA ECC', 'التحكم في الوصول وإدارة الهوية', 'NCA ECC'),
+        ('ضعف آليات تصنيف البيانات', 'تصنيف البيانات الحساسة غير مكتمل وفق NCA DCC', 'تصنيف البيانات', 'NCA DCC'),
+        ('قصور ضوابط أمن الحوسبة السحابية', 'تقييم مزودي الخدمات السحابية غير مكتمل وفق NCA CCC', 'ضوابط أمن الحوسبة السحابية', 'NCA CCC'),
+        ('غياب برنامج إدارة الثغرات الأمنية', 'معالجة الثغرات والتحديثات الأمنية غير منظمة وفق NCA ECC', 'إدارة الثغرات الأمنية', 'NCA ECC'),
+        ('ضعف منع فقدان البيانات', 'أدوات منع تسرب البيانات غير مكتملة وفق NCA DCC', 'منع فقدان البيانات', 'NCA DCC'),
+        ('قصور في سجلات المراقبة والتدقيق', 'سجلات الأحداث الأمنية والمراقبة المركزية غير مكتملة وفق NCA ECC', 'المراقبة والتدقيق', 'NCA ECC'),
+        ('ضعف ضوابط أمن البيانات في البيئة السحابية', 'غياب آليات التشفير وإدارة المفاتيح وفق NCA CCC وNCA DCC', 'التشفير وإدارة المفاتيح', 'NCA CCC'),
+        ('غياب برنامج التوعية الأمنية', 'برنامج التوعية والتدريب الأمني غير مكتمل وفق NCA ECC', 'التوعية والتدريب الأمني', 'NCA ECC'),
+        ('قصور في خطة الاستجابة للحوادث', 'خطة الاستجابة للحوادث غير مختبرة وفق NCA ECC', 'الاستجابة للحوادث', 'NCA ECC'),
+    ]
+    sections = provider_sections()
+    gaps = ['## تحليل الفجوات', '', '| # | الفجوة | الوصف | الأولوية | الحالة |', '|---|---|---|---|---|']
+    gaps += [f'| {i} | {name} | {description} | عالية | مفتوحة |'
+             for i, (name, description, _, _) in enumerate(facts, 1)]
+    for i, (name, _, _, _) in enumerate(facts, 1):
+        gaps += ['', f'#### دليل تنفيذ الفجوة رقم {i}: {name}', '',
+                 '| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |',
+                 '|---|---|---|---|---|']
+        gaps += [f'| {step} | مراجعة أدلة المعالجة الخاصة بالفجوة واعتماد نتائج الاختبار {i}.{step} | مالك الضابط | الشهر {step} | محضر تحقق مستقل {i}.{step} |'
+                 for step in range(1, 5)]
+    sections['gaps'] = '\n'.join(gaps) + '\n'
+    _, initiatives, errors = _canonicalize_provider_tables(
+        sections['traceability'], 'trace_fw_init', lang='ar')
+    assert not errors
+    trace = ['## مصفوفة تتبع الأطر المرجعية', '',
+             '| الإطار | المبادرة | المؤشر | المخاطر |', '|---|---|---|---|']
+    trace += ['| ' + ' | '.join(row[key] for key in ('framework', 'initiative', 'metric', 'risk')) + ' |'
+              for _, row in initiatives]
+    trace += ['', '| الإطار المرجعي | مجال القدرة | الفجوة |', '|---|---|---|']
+    trace += [f'| {framework} | {capability} | {name} (فجوة #{i}) |'
+              for i, (name, _, capability, framework) in enumerate(facts, 1)]
+    sections['traceability'] = '\n'.join(trace) + '\n'
+    reference = create_source_traceability_reference(
+        sections['gaps'], domain='cyber', lang='ar', document_type='strategy',
+        doc_subtype='technical', generation_mode='consulting',
+        requested_frameworks=SELECTED_FRAMEWORKS)
+    return sections, reference
+
+
+def _source_trace_artifact(sections, reference):
+    from release_engine_v3.canonical_document import build_final_document_artifact, freeze_artifact
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY
+    return freeze_artifact(build_final_document_artifact({
+        'sections': copy.deepcopy(sections), 'domain': 'cyber', 'language': 'ar',
+        'contract_meta': {'domain': 'cyber', 'lang': 'ar', 'document_type': 'strategy',
+                          'doc_subtype': 'technical', 'selected_frameworks': SELECTED_FRAMEWORKS,
+                          REFERENCE_KEY: copy.deepcopy(reference)},
+        '_rel32_backend': {'domain': 'cyber', 'selected_frameworks': SELECTED_FRAMEWORKS,
+                           'provider_strategy_sections': copy.deepcopy(sections),
+                           REFERENCE_KEY: copy.deepcopy(reference)},
+    }, strategy_id='pr146-source-trace-reference'))
+
+
+def test_source_trace_reference_accepts_original_names_without_catalog_rewrite():
+    from release_engine_v3.pr146_source_traceability import (
+        bind_source_traceability_reference, validate_source_traceability,
+    )
+    from release_engine.rel31_content_substance_checks import check_traceability_bad_mappings
+    sections, reference = _source_trace_case()
+    before = copy.deepcopy(sections)
+    assert check_traceability_bad_mappings(sections['traceability'], domain='cyber')
+    assert validate_source_traceability(reference, sections['traceability']) == []
+    bound = bind_source_traceability_reference(reference, sections)
+    assert len(bound['expected_rows']) == 10
+    assert sections == before
+    # Accepted legacy cells need no new ID annotation; their exact unique name
+    # is bound internally to the immutable source identity.
+    without_ids = re.sub(r' \(فجوة #\d+\)', '', sections['traceability'])
+    assert validate_source_traceability(reference, without_ids) == []
+
+
+@pytest.mark.parametrize('before,after,code', [
+    ('غياب سياسة الأمن السيبراني الموحدة (فجوة #1)', 'ضعف آليات تصنيف البيانات (فجوة #3)', 'family_mismatch'),
+    ('ضعف آليات تصنيف البيانات (فجوة #3)', 'قصور في التحكم في الوصول المميز (فجوة #2)', 'family_mismatch'),
+    ('قصور في خطة الاستجابة للحوادث (فجوة #10)', 'قصور في سجلات المراقبة والتدقيق (فجوة #7)', 'family_mismatch'),
+    ('ضعف آليات تصنيف البيانات (فجوة #3)', 'ضعف آليات تصنيف البيانات (فجوة #2)', 'gap_identity_mismatch'),
+    ('قصور في خطة الاستجابة للحوادث (فجوة #10)', 'ضعف IAM السحابي وإقامة البيانات عبر البيئات السحابية', 'gap_identity_mismatch'),
+    ('| NCA DCC | تصنيف البيانات |', '| NCA CCC | تصنيف البيانات |', 'framework_mismatch'),
+    ('| تصنيف البيانات |', '| معالجة البيانات الحساسة |', 'family_mismatch'),
+    ('| تصنيف البيانات |', '| تصنيف البيانات والتشفير |', 'capability_ambiguous'),
+])
+def test_source_trace_reference_keeps_real_identity_family_framework_errors(before, after, code):
+    from release_engine_v3.pr146_source_traceability import validate_source_traceability
+    sections, reference = _source_trace_case()
+    assert before in sections['traceability']
+    bad = sections['traceability'].replace(before, after, 1)
+    assert any(code in error for error in validate_source_traceability(reference, bad))
+
+
+def test_source_trace_reference_rejects_duplicate_pairs_and_changed_source():
+    from release_engine_v3.pr146_source_traceability import (
+        SourceTraceabilityError, bind_source_traceability_reference,
+        validate_source_traceability, validate_source_reference,
+    )
+    sections, reference = _source_trace_case()
+    row = next(line for line in sections['traceability'].splitlines() if '(فجوة #1)' in line)
+    assert any('duplicate_or_conflicting_pair' in error for error in
+               validate_source_traceability(reference, sections['traceability'] + row + '\n'))
+    changed = {**sections, 'gaps': sections['gaps'].replace('عالية', 'منخفضة', 1)}
+    assert 'provider_source_traceability:accepted_source_changed' in validate_source_reference(reference, changed)
+    with pytest.raises(SourceTraceabilityError):
+        bind_source_traceability_reference(reference, changed)
+    corrupted = copy.deepcopy(reference)
+    corrupted['accepted_rows'][0]['name'] = 'اسم مخترع'
+    assert validate_source_reference(corrupted) == ['provider_source_traceability:reference_digest_mismatch']
+
+
+def test_source_trace_reference_requires_every_accepted_gap_without_merged_ids():
+    from release_engine_v3.pr146_source_traceability import validate_source_traceability
+    sections, reference = _source_trace_case()
+    dropped = '\n'.join(line for line in sections['traceability'].splitlines()
+                        if '(فجوة #10)' not in line)
+    assert any('accepted_gap_links_missing:10' in error
+               for error in validate_source_traceability(reference, dropped))
+    joined = sections['traceability'].replace('ضعف منع فقدان البيانات (فجوة #6)',
+        'ضعف منع فقدان البيانات وضعف ضوابط أمن البيانات في البيئة السحابية (فجوة #6 + #8)')
+    assert any('gap_identity_mismatch' in error for error in validate_source_traceability(reference, joined))
+
+
+def test_source_trace_reference_accepts_audit_log_phrase_with_independent_source_evidence():
+    from release_engine_v3.pr146_source_traceability import validate_source_traceability
+    sections, reference = _source_trace_case()
+    trace = sections['traceability'].replace('| المراقبة والتدقيق |', '| المراقبة وسجلات التدقيق |')
+    assert validate_source_traceability(reference, trace) == []
+    assert any('family_mismatch' in error for error in validate_source_traceability(
+        reference, trace.replace('قصور في سجلات المراقبة والتدقيق (فجوة #7)',
+                                 'غياب سياسة الأمن السيبراني الموحدة (فجوة #1)')))
+    assert any('capability_ambiguous' in error for error in validate_source_traceability(
+        reference, trace.replace('| المراقبة وسجلات التدقيق |', '| المراقبة |')))
+
+
+def test_source_trace_reference_requires_independent_cloud_sovereignty_evidence():
+    from release_engine_v3.pr146_source_traceability import create_source_traceability_reference, validate_source_traceability
+    sections, _ = _source_trace_case()
+    original = 'سياسة أمن سيبراني غير معتمدة وفق NCA ECC'
+    generic = 'لم تعتمد الجهة سياسة واضحة للأمن المؤسسي مع متابعة متطلبات NCA CCC العامة.'
+    sections['gaps'] = sections['gaps'].replace(original, generic)
+    def reference():
+        return create_source_traceability_reference(
+            sections['gaps'], domain='cyber', lang='ar', document_type='strategy',
+            doc_subtype='technical', generation_mode='consulting', requested_frameworks=SELECTED_FRAMEWORKS)
+    trace = sections['traceability'].replace('| NCA ECC | حوكمة الأمن السيبراني |',
+                                              '| NCA CCC | حوكمة السحابة وتوطين البيانات |')
+    assert any('capability_qualifier_unsupported' in error
+               for error in validate_source_traceability(reference(), trace))
+    ordinary = trace.replace('حوكمة السحابة وتوطين البيانات', 'حوكمة الأمن السيبراني')
+    assert validate_source_traceability(reference(), ordinary) == []
+    sections['gaps'] = sections['gaps'].replace(generic,
+        'لم تعتمد الجهة سياسة حوكمة السحابة وتوطين البيانات وإقامة النسخ داخل المنطقة المعتمدة وفق NCA CCC.')
+    assert validate_source_traceability(reference(), trace) == []
+
+
+def test_source_trace_reference_rejects_mixed_nonselected_framework_claims():
+    from release_engine_v3.pr146_source_traceability import validate_source_traceability
+    sections, reference = _source_trace_case()
+    for label in ('ISO 27001', 'NCA ECC / ISO 27001', 'NCA ECC / NIST CSF', 'NCA ECC / UNKNOWN STANDARD'):
+        trace = sections['traceability'].replace('| NCA ECC | حوكمة الأمن السيبراني |',
+                                                 f'| {label} | حوكمة الأمن السيبراني |')
+        assert any('framework_mismatch' in error for error in validate_source_traceability(reference, trace))
+    for label in ('NCA ECC (Essential Cybersecurity Controls)', 'NCA ECC (الضوابط الأساسية للأمن السيبراني)'):
+        trace = sections['traceability'].replace('| NCA ECC | حوكمة الأمن السيبراني |',
+                                                 f'| {label} | حوكمة الأمن السيبراني |')
+        assert validate_source_traceability(reference, trace) == []
+
+
+def test_source_trace_reference_resealed_incomplete_or_false_bound_rows_do_not_gain_authority():
+    from release_engine_v3.pr146_source_traceability import (
+        _seal, _sha, bind_source_traceability_reference, validate_source_reference,
+        evaluate_rendered_source_traceability,
+    )
+    sections, reference = _source_trace_case()
+    bound = bind_source_traceability_reference(reference, sections)
+    incomplete = copy.deepcopy(bound)
+    incomplete['expected_rows'] = incomplete['expected_rows'][:1]
+    only_one = '\n'.join(line for line in sections['traceability'].splitlines()
+                         if '(فجوة #' not in line or '(فجوة #1)' in line)
+    incomplete['frozen_trace_source_sha256'] = _sha(only_one)
+    incomplete = _seal(incomplete)
+    assert validate_source_reference(incomplete, {**sections, 'traceability': only_one}, require_bound=True)
+    assert evaluate_rendered_source_traceability(incomplete, only_one)
+    wrong = copy.deepcopy(bound)
+    wrong['expected_rows'][0]['gap_id'] = '3'
+    wrong['expected_rows'][0]['gap_name'] = reference['accepted_rows'][2]['name']
+    assert validate_source_reference(_seal(wrong), sections, require_bound=True)
+    # A re-sealed, semantically plausible capability rename still cannot
+    # override the separately retained frozen source tuple.
+    stale = copy.deepcopy(bound)
+    stale['expected_rows'][0]['capability'] = 'حوكمة السياسات'
+    assert any('frozen_trace_tuple_mismatch' in error
+               for error in validate_source_reference(_seal(stale), sections, require_bound=True))
+
+
+@pytest.mark.parametrize('field,value', [('lang', 'en'), ('domain', 'data'),
+                                      ('generation_mode', 'drafting'), ('doc_subtype', 'executive'),
+                                      ('requested_frameworks', ['NCA ECC', 'NCA DCC'])])
+def test_source_trace_reference_has_no_scope_defaults(field, value):
+    from release_engine_v3.pr146_source_traceability import (
+        SourceTraceabilityError, create_source_traceability_reference,
+    )
+    sections, _ = _source_trace_case()
+    kwargs = dict(domain='cyber', lang='ar', document_type='strategy', doc_subtype='technical',
+                  generation_mode='consulting', requested_frameworks=SELECTED_FRAMEWORKS)
+    kwargs[field] = value
+    with pytest.raises(SourceTraceabilityError, match='scope_invalid'):
+        create_source_traceability_reference(sections['gaps'], **kwargs)
+
+
+def test_source_trace_reference_reaches_real_compiler_and_canonical_dqs():
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, bind_source_traceability_reference
+    from release_engine_v3.rel32_compiler import compile_canonical_strategy_document
+    from release_engine_v3.document_quality_spec import evaluate_document_quality
+    sections, reference = _source_trace_case()
+    result = compile_canonical_strategy_document(sections, request_context={
+        'domain': 'cyber', 'lang': 'ar', 'backend': {
+            'selected_frameworks': SELECTED_FRAMEWORKS,
+            'provider_strategy_sections': copy.deepcopy(sections), REFERENCE_KEY: reference}})
+    assert not [error for error in result.blocking_errors if 'trace' in error], result.blocking_errors
+    bound = bind_source_traceability_reference(reference, sections)
+    report = evaluate_document_quality(canonical_artifact={
+        'sections': sections, 'quality_results': {REFERENCE_KEY: bound}}, domain='cyber')
+    assert report['section_results']['traceability']['passed'], report['blocking_errors']
+    assert sections['gaps'] == _source_trace_case()[0]['gaps']
+
+
+def test_source_trace_reference_survives_real_saved_artifact_round_trip():
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, source_traceability_from_artifact, validate_source_reference,
+    )
+    from release_engine_v3.rel32_frozen_artifact_persist import final_document_artifact_from_dict
+    sections, reference = _source_trace_case()
+    artifact = _source_trace_artifact(sections, reference)
+    assert artifact.frozen, artifact.blocking_errors
+    stored = json.loads(json.dumps(artifact.to_dict(), ensure_ascii=False))
+    assert stored['quality_results'][REFERENCE_KEY]['stage'] == 'bound'
+    restored = final_document_artifact_from_dict(stored)
+    bound = source_traceability_from_artifact(restored)
+    assert bound == source_traceability_from_artifact(artifact)
+    assert validate_source_reference(bound, restored.legacy_sections, require_bound=True) == []
+
+
+def test_source_trace_reference_owned_rehydrate_rejects_stripped_authority():
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, SourceTraceabilityError
+    from release_engine_v3.rel32_frozen_artifact_persist import (
+        rehydrate_artifact_dict_from_persisted, rehydrate_frozen_from_persisted_dict,
+    )
+    sections, reference = _source_trace_case()
+    artifact = _source_trace_artifact(sections, reference)
+    stored = json.loads(json.dumps(artifact.to_dict(), ensure_ascii=False))
+    owned_metadata = {REFERENCE_KEY: copy.deepcopy(reference)}
+    blob = {'artifact': stored}
+    reopened = rehydrate_artifact_dict_from_persisted(blob, contract_meta=owned_metadata)
+    assert rehydrate_frozen_from_persisted_dict(reopened).frozen
+    for kind in ('reference_only', 'whole_quality', 'authority_substitution'):
+        tampered = copy.deepcopy(blob)
+        if kind == 'reference_only':
+            tampered['artifact']['quality_results'].pop(REFERENCE_KEY)
+        elif kind == 'whole_quality':
+            tampered['artifact']['quality_results'] = {}
+        else:
+            tampered['artifact']['legacy_sections']['gaps'] = sections['gaps'].replace('عالية', 'منخفضة', 1)
+        with pytest.raises(SourceTraceabilityError):
+            rehydrate_artifact_dict_from_persisted(tampered, contract_meta=owned_metadata)
+        direct = {**reopened, 'rel3_artifact': tampered['artifact']}
+        with pytest.raises(SourceTraceabilityError):
+            rehydrate_frozen_from_persisted_dict(direct)
+    # An old artifact with neither source reference nor its owned declaration
+    # retains its existing saved-artifact behavior.
+    legacy = copy.deepcopy(blob)
+    legacy['artifact']['quality_results'] = {}
+    assert rehydrate_artifact_dict_from_persisted(legacy)['sealed']
+
+
+def test_source_trace_reference_rendered_scope_and_blank_presentation_lines():
+    from release_engine_v3.pr146_source_traceability import (
+        bind_source_traceability_reference, evaluate_rendered_source_traceability,
+        source_trace_link_is_valid,
+    )
+    sections, reference = _source_trace_case()
+    bound = bind_source_traceability_reference(reference, sections)
+    trace = sections['traceability']
+    assert evaluate_rendered_source_traceability(bound, trace.replace('\n', '\n\n')) == []
+    unrelated = trace.replace('## مصفوفة تتبع الأطر المرجعية', '## جدول آخر')
+    assert evaluate_rendered_source_traceability(bound, unrelated)
+    assert evaluate_rendered_source_traceability(bound,
+        '## مصفوفة تتبع الأطر المرجعية\nلا يوجد جدول\n## الملاحق\n' + unrelated)
+    link = {'framework': 'NCA ECC', 'capability': 'حوكمة الأمن السيبراني',
+            'gap': 'غياب سياسة الأمن السيبراني الموحدة (فجوة #1)'}
+    assert source_trace_link_is_valid(reference, link)
+    assert not source_trace_link_is_valid({}, link)
+    assert not source_trace_link_is_valid(reference, {**link, 'gap': 'فجوة مخترعة'})
+
+
+def test_source_trace_reference_preserves_nonconsecutive_ids_through_compiler_formatting():
+    from release_engine_v3.pr146_source_traceability import (
+        create_source_traceability_reference, source_traceability_from_artifact,
+    )
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    sections, _ = _source_trace_case()
+    main, guides = sections['gaps'].split('####', 1)
+    main = re.sub(r'(?m)^\| (\d+) \|', lambda m: f'| {int(m[1]) * 7} |', main)
+    guides = re.sub(r'دليل تنفيذ الفجوة رقم (\d+):',
+                    lambda m: f'دليل تنفيذ الفجوة رقم {int(m[1]) * 7}:', '####' + guides)
+    sections['gaps'] = (main + guides).replace('|---|---|---|---|---|', '| --- | --- | --- | --- | --- |')
+    sections['traceability'] = re.sub(r'فجوة #(\d+)', lambda m: f'فجوة #{int(m[1]) * 7}', sections['traceability'])
+    reference = create_source_traceability_reference(
+        sections['gaps'], domain='cyber', lang='ar', document_type='strategy',
+        doc_subtype='technical', generation_mode='consulting', requested_frameworks=SELECTED_FRAMEWORKS)
+    artifact = _source_trace_artifact(sections, reference)
+    assert artifact.frozen, artifact.blocking_errors
+    assert inspect_gap_guides(artifact.legacy_sections['gaps']).gap_ids == tuple(str(i * 7) for i in range(1, 11))
+    assert {row['gap_id'] for row in source_traceability_from_artifact(artifact)['expected_rows']} == {
+        str(i * 7) for i in range(1, 11)}
+
+
+def test_source_trace_reference_missing_or_stale_reference_blocks_before_export_cache(monkeypatch):
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, REFERENCE_REQUIRED_KEY
+    from release_engine_v3.orchestrator import rel3_export_with_evidence
+    import release_engine_v3.orchestrator as orchestrator
+    sections, reference = _source_trace_case()
+    artifact = _source_trace_artifact(sections, reference)
+    assert artifact.frozen, artifact.blocking_errors
+    assert artifact.quality_results[REFERENCE_REQUIRED_KEY]
+    def unexpected_render(*args, **kwargs):
+        raise AssertionError('A stale or missing source reference must stop before render/cache')
+    monkeypatch.setattr(orchestrator, 'rel3_build_render_tree', unexpected_render)
+    for kind in ('missing', 'stale_source', 'stale_trace', 'tampered'):
+        invalid = copy.deepcopy(artifact)
+        if kind == 'missing':
+            invalid.quality_results.pop(REFERENCE_KEY)
+        elif kind == 'stale_source':
+            invalid.legacy_sections['gaps'] = invalid.legacy_sections['gaps'].replace('عالية', 'منخفضة', 1)
+        elif kind == 'stale_trace':
+            invalid.legacy_sections['traceability'] += '\nتغيير لاحق'
+        else:
+            invalid.quality_results[REFERENCE_KEY]['expected_rows'][0]['gap_id'] = '999'
+        _, evidence = rel3_export_with_evidence('preview', invalid, backend={})
+        assert not evidence.export_return_allowed
+        assert any('provider_source_traceability:' in error for error in evidence.blocking_errors)
+
+
+@pytest.mark.parametrize('route', ['preview', 'docx', 'pdf'])
+def test_source_trace_reference_checks_actual_returned_route_boundary(route, monkeypatch):
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, bind_source_traceability_reference
+    from release_engine_v3.contracts import ExportResult, FinalDocumentArtifact, ExportManifest
+    from release_engine_v3.evidence.evidence_validator import validate_returned_export_bytes
+    import release_engine_v3.evidence.evidence_validator as evidence_validator
+    sections, reference = _source_trace_case()
+    bound = bind_source_traceability_reference(reference, sections)
+    artifact = FinalDocumentArtifact(
+        artifact_id='trace-route-proof', strategy_id='trace-route-proof', domain='cyber', language='ar',
+        document_type='strategy', strategy_type='technical', selected_frameworks=SELECTED_FRAMEWORKS,
+        canonical_sections={}, quality_repairs=[], quality_results={REFERENCE_KEY: bound}, frozen=True,
+        canonical_hash='source-bound-test', render_tree_hash='', export_manifest=ExportManifest(),
+        blocking_errors=[], release_ready_final_passed=True, legacy_sections=sections)
+    # Exercise the documented UTF-8 fallback explicitly. Third-party readers
+    # may interpret these synthetic bytes differently across versions; the
+    # saved-artifact lifecycle above covers actual native file extraction.
+    if route in ('docx', 'pdf'):
+        monkeypatch.setattr(evidence_validator, f'extract_{route}_visible_text', lambda raw: '')
+
+    # Keep the actual route gates and immutable-source plumbing unchanged.
+    def evidence(text):
+        full = '\n\n'.join(text if key == 'traceability' else value for key, value in sections.items())
+        export = ExportResult(route_name=route, artifact_id=artifact.artifact_id,
+                              render_tree_hash='', canonical_hash=artifact.canonical_hash,
+                              preview_text=full if route == 'preview' else '',
+                              bytes_data=full.encode('utf-8') if route != 'preview' else b'',
+                              returned_equals_evidence_bytes=True)
+        return validate_returned_export_bytes(export, artifact, route=route)
+    good = evidence(sections['traceability'])
+    assert not [error for error in good.blocking_errors if 'trace' in error], good.blocking_errors
+    changed = sections['traceability'].replace('غياب سياسة الأمن السيبراني الموحدة (فجوة #1)',
+                                               'ضعف آليات تصنيف البيانات (فجوة #3)')
+    bad = evidence(changed)
+    assert any('provider_source_traceability:' in error for error in bad.blocking_errors), (
+        bad.blocking_errors, bad.gate.get('source_traceability_evidence'))
+    assert not bad.export_return_allowed

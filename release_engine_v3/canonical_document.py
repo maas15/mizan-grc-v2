@@ -650,6 +650,13 @@ def _legacy_to_canonical_sections(
                 if compiled.legacy_sections:
                     sections_src = dict(compiled.legacy_sections)
                     synthetic_sections_created = True
+                if (compiled.document is not None
+                        and compiled.document.metadata.get('provider_table_authority')):
+                    # A malformed provider row may have been rejected while
+                    # the remaining rows still satisfy minimum row counts.
+                    # Keep that source rejection authoritative at freeze; the
+                    # accepted-row view is not evidence that the source passed.
+                    authority_blockers.extend(compiled.blocking_errors or [])
     except Exception:  # noqa: BLE001
         pass
     emit_rel33_document_type_compiler_authority({
@@ -762,6 +769,12 @@ def build_final_document_artifact(
     })
     backend.setdefault('selected_frameworks', fws)
     backend.setdefault('lang', lang)
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, REFERENCE_REQUIRED_KEY, SourceTraceabilityError,
+        bind_source_traceability_reference, validate_source_reference,
+    )
+    if REFERENCE_KEY in meta and REFERENCE_KEY not in backend:
+        backend[REFERENCE_KEY] = meta[REFERENCE_KEY]
     # REL3.3 — document-type-aware content propagation. For a risk artifact the
     # authoritative build must carry the COMPILED risk-native markdown. When the
     # legacy sections arrive empty (e.g. a frozen/authoritative build that lost
@@ -814,6 +827,22 @@ def build_final_document_artifact(
         lang=lang,
         document_type=document_type,
     )
+    if REFERENCE_KEY in backend:
+        reference = backend[REFERENCE_KEY] if isinstance(backend[REFERENCE_KEY], dict) else {}
+        reference_errors = validate_source_reference(
+            reference, legacy_sections, domain=domain, lang=lang,
+            document_type=document_type,
+            doc_subtype=meta.get('doc_subtype') or legacy_artifact.get('strategy_type') or 'technical',
+            selected_frameworks=fws)
+        if not reference_errors:
+            try:
+                reference = bind_source_traceability_reference(reference, legacy_sections)
+            except SourceTraceabilityError as exc:
+                reference_errors.extend(exc.errors)
+        quality[REFERENCE_KEY] = reference
+        quality[REFERENCE_REQUIRED_KEY] = True
+        quality['blocking_errors'] = list(dict.fromkeys(
+            (quality.get('blocking_errors') or []) + reference_errors))
     blockers.extend(quality.get('blocking_errors') or [])
     rel2 = ((legacy_artifact.get('diagnostics') or {}).get('rel2') or {})
     rel28 = rel2.get('rel28') or {}
