@@ -1942,3 +1942,51 @@ def test_incomplete_confidence_cannot_mutate_compiled_document(mutation):
     before = deepcopy(doc)
     assert bind_provider_confidence(text, 'en' if mutation == 'other-lang' else 'ar', doc) is None
     assert doc == before
+
+
+def test_freeze_binds_original_kpi_guide_cells_and_risks_to_owned_source():
+    from release_engine_v3.canonical_document import build_final_document_artifact
+    from release_engine_v3.pr146_source_traceability import REFERENCE_KEY, create_source_traceability_reference
+    from release_engine_v3.pr146_kpi_guides import accepted_guide_tables
+
+    source = _structural_sections()
+    guides = accepted_guide_tables(source['kpis'], 'ar')
+    assert len(guides) == 12 and len(guides[-1]['rows']) == 4
+    original_confidence = _structural_confidence_fixture()
+    context = _contract_context()
+    reference = create_source_traceability_reference(
+        source['gaps'], domain='cyber', lang='ar', document_type='strategy',
+        doc_subtype='technical', generation_mode='consulting', requested_frameworks=context['frameworks'])
+    evidence = {'kpis': source['kpis'], 'confidence': original_confidence}
+    primary = dict(source)
+    primary['kpis'] = source['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0]
+    artifact = build_final_document_artifact({
+        'sections': primary, 'domain': 'cyber', 'lang': 'ar',
+        'selected_frameworks': context['frameworks'],
+        '_rel32_backend': {'provider_strategy_sections': primary, 'provider_evidence_sources': evidence,
+                           REFERENCE_KEY: reference, 'selected_frameworks': context['frameworks']},
+    }, freeze=True)
+    assert set(artifact.quality_results['provider_evidence_sections']) == {'kpi_guides', 'confidence'}
+    assert artifact.legacy_sections['confidence'] == original_confidence
+    assert artifact.canonical_sections['confidence_risk'].narrative == original_confidence
+    for guide in guides:
+        assert guide['markdown'] in artifact.legacy_sections['kpis']
+        assert guide['markdown'] in artifact.canonical_sections['kpi_kri'].narrative
+        assert guide['markdown'] in artifact.final_markdown_view
+
+
+@pytest.mark.parametrize('mutation', ['incomplete', 'duplicate', 'formula', 'unbound', 'placeholder'])
+def test_guide_freeze_refuses_unbound_or_incomplete_evidence(mutation):
+    from release_engine_v3.pr146_kpi_guides import accepted_guide_tables
+    kpis = _structural_sections()['kpis']
+    if mutation == 'incomplete':
+        kpis = kpis.split('#### دليل تقييم المؤشر رقم 12')[0]
+    elif mutation == 'duplicate':
+        kpis += '\n' + kpis[kpis.index('#### دليل تقييم المؤشر رقم 12'):]
+    elif mutation == 'formula':
+        kpis = kpis.replace('**الصيغة:** ', '**الصيغة:** مختلف ', 1)
+    elif mutation == 'unbound':
+        kpis = kpis.replace('#### دليل تقييم المؤشر رقم 1: ', '#### دليل تقييم المؤشر رقم 1: مختلف ', 1)
+    else:
+        kpis = kpis.replace('تحقق القياس 1-1', 'TBD', 1)
+    assert accepted_guide_tables(kpis, 'ar') == []
