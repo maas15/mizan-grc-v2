@@ -1610,3 +1610,32 @@ def test_scoped_api_does_not_insert_template_guides_before_structural_repair(
     assert included_rows == source_rows
     if key == 'gaps':
         assert 'أرجع الإضافات فقط' in prompt
+
+@pytest.mark.parametrize('prose,missing', [
+    ('تتابع الجهة NCA ECC وNCA DCC وNCA CCC.', []),
+    ('تعتمد الضوابط الأساسية للأمن السيبراني وضوابط الأمن السيبراني للبيانات '
+     'وضوابط الأمن السيبراني للحوسبة السحابية.', []),
+    ('تتابع الجهة ECC وdcc وnca_ccc.', []),
+    ('تتابع الجهة NCA ECC وNCA DCC وNCA CSCC.', ['nca_ccc']),
+    ('تتابع الجهة NCA ECC وNCA DCC وNCA CCCX.', ['nca_ccc']),
+    ('تتابع الجهة NCA دون تحديد مجموعة ضوابط.', ['nca_ecc', 'nca_dcc', 'nca_ccc']),
+])
+def test_environment_fail_closed_matches_selected_control_sets_by_identity(
+        structural_application, capsys, prose, missing):
+    selected = ['nca_ecc', 'nca_dcc', 'nca_ccc']
+    sections = {'environment': '## 3. البيئة التنظيمية\n\n' + prose}
+    defects = structural_application.validate_strategy_fail_closed(
+        sections, 'ar', {'frameworks': selected})
+    matching = [defect for defect in defects if defect[0] == 'environment_missing_framework_reference']
+    assert bool(matching) == bool(missing)
+    assert structural_application._compute_missing_framework_references_in_env(prose, selected) == missing
+    log = capsys.readouterr().out
+    assert 'env_framework_validation' in log and f'missing={missing}' in log
+    assert 'NCA ECC' in log and 'NCA DCC' in log and 'NCA CCC' in log
+
+
+def test_environment_duplicate_spellings_of_same_selected_control_do_not_compete(structural_application):
+    selected = ['nca_ccc', 'NCA CCC (Cloud Cybersecurity Controls)', 'nca_cscc']
+    check = structural_application._compute_missing_framework_references_in_env
+    assert check('الالتزام بضوابط NCA CCC وNCA CSCC.', selected) == []
+    assert check('الالتزام بضوابط NCA CCC.', selected) == ['nca_cscc']

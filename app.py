@@ -25320,6 +25320,17 @@ def _compute_missing_governance_structure_in_pillars(
 #
 # Detection-only — no env text is mutated. AI-first repair is wired
 # separately. Unselected frameworks are NEVER required by this helper.
+def _environment_framework_aliases(label):
+    """Resolve NCA IDs and display labels to control-specific environment aliases."""
+    framework_id = _prcy29_normalize_framework_id(label)
+    for canonical, names in _PRCY29_FRAMEWORK_TEXT_TOKENS:
+        if framework_id == canonical:
+            # A bare NCA names the regulator, not any particular control set.
+            return list(dict.fromkeys((str(label).strip(), canonical, *names,
+                                       canonical.removeprefix('nca_').upper())))
+    return canonical_framework_aliases(label)
+
+
 def _compute_missing_framework_references_in_env(
         env_text, selected_frameworks, domain=None):
     """Return the list of selected frameworks (raw labels as supplied)
@@ -25353,9 +25364,11 @@ def _compute_missing_framework_references_in_env(
         return list(items)
     # Pre-compute alias sets per selected framework.
     alias_sets = {}
+    known_nca = {canonical for canonical, _ in _PRCY29_FRAMEWORK_TEXT_TOKENS}
+    framework_ids = {fw: _prcy29_normalize_framework_id(fw) for fw in items}
     for fw in items:
         try:
-            alias_sets[fw] = set(canonical_framework_aliases(fw) or [fw])
+            alias_sets[fw] = set(_environment_framework_aliases(fw) or [fw])
         except Exception:  # noqa: BLE001 — defensive
             alias_sets[fw] = {str(fw)}
     missing = []
@@ -25365,7 +25378,8 @@ def _compute_missing_framework_references_in_env(
         # framework's alias set.
         shared = set()
         for other_fw, other_aliases in alias_sets.items():
-            if other_fw == fw:
+            if (other_fw == fw or framework_ids[fw] in known_nca
+                    and framework_ids[other_fw] == framework_ids[fw]):
                 continue
             shared |= (own & other_aliases)
         # Distinguishing aliases: own set minus the shared set. When
@@ -25379,7 +25393,14 @@ def _compute_missing_framework_references_in_env(
             distinguishing = [fw]
         matched = False
         for alias in distinguishing:
-            if alias and alias in text:
+            if framework_ids[fw] in known_nca:
+                # Punctuation, Arabic conjunctions and parentheses may surround
+                # the official code; partial matches in other IDs are invalid.
+                present = _ts_re.search(r'(?<![a-z0-9_])' + _ts_re.escape(alias)
+                                        + r'(?![a-z0-9_])', text, _ts_re.IGNORECASE)
+            else:
+                present = alias in text
+            if alias and present:
                 matched = True
                 break
         if not matched:
@@ -57878,7 +57899,7 @@ def validate_strategy_fail_closed(sections, lang, diag_model=None):
                 env_txt, frameworks_val, domain=None)
             # Build per-framework alias map for log line.
             _alias_map = {
-                str(f): canonical_framework_aliases(f)
+                str(f): _environment_framework_aliases(f)
                 for f in frameworks_val
             }
             print(
@@ -73638,7 +73659,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 ))
                             if _ef_missing:
                                 _ef_alias_map = {
-                                    str(f): canonical_framework_aliases(f)
+                                    str(f): _environment_framework_aliases(f)
                                     for f in _frameworks_raw
                                 }
                                 print(
