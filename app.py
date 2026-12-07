@@ -64482,6 +64482,18 @@ def api_generate_strategy():
             }.get(domain, 'الإدارة المختصة مع تفاصيل الهيكل المقترح وتحديد الصلاحيات وخطوط التقارير.')
             org_struct_critical_ar = f"تنبيه حاسم: الهيكل التنظيمي الحالي لا يتضمن إدارة مختصة. يجب أن يكون الهدف الأول في الاستراتيجية هو إنشاء {_org_struct_detail_ar} هذا هو الأساس الذي تُبنى عليه جميع الأهداف الأخرى." if _has_no_org_ar else ""
             
+            if _canonical_provider_contract:
+                _environment_schema = _AI_REPAIR_SECTION_SCHEMA['environment']['ar']
+                _environment_instructions = _environment_schema.split('\n', 1)[1].format(min_rows=5)
+                _environment_and_gap_prompt = (
+                    _CANONICAL_SECTION_HEADINGS['ar']['environment'] + '\n\n'
+                    + _environment_instructions
+                    + f'\nسمِّ كل إطار مختار صراحة في فقرة السياق التنظيمي: {frameworks_ar}.'
+                    + '\n\n[SECTION]\n\n' + _CANONICAL_SECTION_HEADINGS['ar']['gaps']
+                    + '\n\n### الفجوات المحددة\n' + provider_section_contract('gaps', lang)
+                    + '\nحافظ على أسماء الفجوات التشخيصية وحقائقها الواردة في مدخلات المنظمة أعلاه.'
+                )
+
             prompt = f"""أنت مستشار GRC كبير في شركة استشارات من الدرجة الأولى (مستوى ديلويت / PwC / EY / KPMG) متخصص في مجال {domain_desc}.
 
 لقد أجريت تشخيصاً أولياً لهذه المنظمة. نتائجك موثقة أدناه. مهمتك كتابة وثيقة استراتيجية احترافية كاملة تعالج الوضع الخاص لهذه المنظمة — وليس قالباً عاماً.
@@ -64597,7 +64609,7 @@ def api_generate_strategy():
 خطأ — خلايا فارغة: | 2 | إطار إدارة المخاطر بقوالب التقييم |  |  |
 صحيح: | 2 | إطار إدارة المخاطر بقوالب التقييم | يُغلق الفجوة #2 — تطوير منهجية التسجيل والتخفيف | إطار مخاطر معتمد بقوالب تقييم وخطط علاج |
 '''}
-اكتب 6 أقسام مفصولة بـ [SECTION].
+{"اكتب الأقسام السبعة التالية بالترتيب وافصل بينها بعلامة [SECTION]." if _canonical_provider_contract else "اكتب 6 أقسام مفصولة بـ [SECTION]."}
 
 ## 1. الرؤية والأهداف الاستراتيجية
 
@@ -64689,7 +64701,7 @@ def api_generate_strategy():
 '''}
 [SECTION]
 
-## 3. تحليل الفجوات
+{_environment_and_gap_prompt if _canonical_provider_contract else f'''## 3. تحليل الفجوات
 
 ### الفجوات المحددة:
 | # | الفجوة | الوصف | الأولوية | الحالة |
@@ -64728,10 +64740,10 @@ def api_generate_strategy():
 **الأدلة المطلوبة:** ☐ (3 أدلة محددة وملموسة تُثبت إغلاق هذه الفجوة أمام الجهات التنظيمية ومجلس الإدارة)
 
 (تابع مع الفجوة رقم 2، 3، إلخ — دليل واحد لكل فجوة بالمراحل الثلاث.)
-
+'''}
 [SECTION]
 
-## 4. خارطة الطريق التنفيذية
+{_CANONICAL_SECTION_HEADINGS['ar']['roadmap'] if _canonical_provider_contract else '## 4. خارطة الطريق التنفيذية'}
 
 (سلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً. منظمة بحجم {_model_size} وميزانية {budget} لا تستطيع فعل كل شيء معاً — الترتيب يجب أن يكون منطقياً وواقعياً.)
 {provider_section_contract("roadmap", lang) + "\nحدد لكل صف منصباً مسؤولاً ومخرجاً قابلاً للقياس، مع تسلسل يراعي الحجم والميزانية والفجوات الفعلية." if _canonical_provider_contract else f'''{("\"\"\"" if False else "") + ("" if not _is_consulting else """
@@ -64760,7 +64772,7 @@ def api_generate_strategy():
 '''}
 [SECTION]
 
-## 5. مؤشرات الأداء الرئيسية
+{_CANONICAL_SECTION_HEADINGS['ar']['kpis'] if _canonical_provider_contract else '## 5. مؤشرات الأداء الرئيسية'}
 
 {"### مؤشرات الأداء:\n" + provider_section_contract("kpis", lang) + "\nكل مؤشر يقيس نتيجة قابلة للتحقق وإغلاق فجوة فعلية، بصيغة رياضية محددة ومستهدف واقعي لمستوى نضج المنظمة." if _canonical_provider_contract else f'''### مؤشرات الأداء:
 | # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |
@@ -67274,7 +67286,30 @@ RAW STRATEGY TO ENHANCE:
             _schema_prompts_ms  = _MISSING_SCHEMA_AR  if lang == 'ar' else _MISSING_SCHEMA_EN
             _generic_prompts_ms = _MISSING_GENERIC_AR if lang == 'ar' else _MISSING_GENERIC_EN
 
+            if _canonical_provider_contract:
+                _requested = _pr146_requested_framework_snapshot(_provider_contract_context)
+                _missing_domain_context = get_strategy_domain_context(
+                    domain, lang, selected_frameworks=(
+                        _requested if _requested is not None else data.get('frameworks')))
             for _ms in _missing_sections:
+                if _canonical_provider_contract:
+                    try:
+                        _ms_raw = ai_repair_strategy_section(
+                            section_key=_ms, sections=sections, lang=lang,
+                            domain_context=_missing_domain_context, org_name=_org_val,
+                            sector=_sector_val, maturity=maturity,
+                            generation_mode=_generation_mode,
+                            diagnostic_context="\n".join((org_context_block_ar, gaps_table, _diagnostic_context)),
+                            org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
+                            request_context=_provider_contract_context)
+                        _returned = _pr146_split_arabic_provider_sections(_ms_raw)
+                        if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
+                            sections[_ms] = _returned[_ms]
+                        else:
+                            print(f"[STRATEGY] Missing-section response did not supply '{_ms}'", flush=True)
+                    except RepairError as _ms_err:
+                        print(f"[STRATEGY] Per-section repair failed for '{_ms}': {_ms_err}", flush=True)
+                    continue
                 _ms_prompt = _schema_prompts_ms.get(_ms) or _generic_prompts_ms.get(_ms)
                 if not _ms_prompt:
                     # Fallback: bare numbered heading request

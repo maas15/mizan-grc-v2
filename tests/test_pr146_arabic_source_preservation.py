@@ -169,6 +169,18 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
         '| # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |',
     ) if text in prompt]
     assert not contradictions, f'Contradictory initial-prompt instructions: {contradictions}'
+    sections = prompt.splitlines()
+    headings = [contract_application._CANONICAL_SECTION_HEADINGS['ar'][key]
+                for key in contract_application.STRATEGY_SECTION_ORDER]
+    assert [line for line in sections if line in headings] == headings
+    assert 'اكتب 6 أقسام' not in prompt
+    assert '## 3. تحليل الفجوات' not in sections
+    assert '## 4. خارطة الطريق التنفيذية' not in sections
+    assert '## 5. مؤشرات الأداء الرئيسية' not in sections
+    assert '## 6. تقييم الجاهزية والمخاطر' not in sections
+    assert 'فقرات سرديّة' in prompt
+    assert 'إطار زمني وناتج محدد في كل خطوة' in prompt
+    assert '(أنشئ 3 صفوف: خطوات فورية' not in prompt
     assert '12 صفوف مبادرات إجمالاً' in prompt
     assert '10 صفوف مؤشرات أداء مستقلة' in prompt
     assert '8 بالضبط' in prompt
@@ -190,6 +202,48 @@ def test_initial_prompt_keeps_other_contexts_on_existing_contract(
     if context['language'] == 'ar':
         assert 'أنشئ 5-7 أهداف' in prompt
         assert '| # | النشاط | المسؤول | الجدول الزمني | المخرجات |' in prompt
+
+
+def test_missing_sections_use_requested_families_and_existing_source(
+        contract_application, monkeypatch):
+    app = contract_application
+    source = 'وصف نتائج المنظمة وتبريرها بمؤشرات ومصادر قياس واضحة. ' * 7
+    heads = app._CANONICAL_SECTION_HEADINGS['ar']
+    first_reply = '\n[SECTION]\n'.join(
+        heading + '\n' + source for heading in (heads['vision'], heads['pillars'],
+                                                 '## 3. تحليل الفجوات'))
+    observations = []
+
+    def capture_fill(**kwargs):
+        key = kwargs['section_key']
+        sections = dict(kwargs['sections'])
+        observations.append((key, sections, kwargs['domain_context'], kwargs['diagnostic_context']))
+        if key == 'environment':
+            return heads[key] + '\n' + source
+        if key == 'roadmap':
+            return heads['confidence'] + '\n' + source
+        raise _PromptBoundaryReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: first_reply)
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', capture_fill)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context('/api/generate-strategy', method='POST',
+                                      json=_contract_context()):
+        from flask import session
+        session['user_id'] = 146
+        with pytest.raises(_PromptBoundaryReached):
+            app.api_generate_strategy()
+    assert [obs[0] for obs in observations] == ['environment', 'roadmap', 'kpis']
+    assert observations[0][1]['gaps'].splitlines()[0] == heads['gaps']
+    assert set(observations[0][2]['selected_frameworks']) == set(_CONTRACT_FRAMEWORKS)
+    assert 'Cloud service ownership' in observations[0][3]
+    assert observations[-1][1]['environment'].splitlines()[0] == heads['environment']
+    assert not observations[-1][1].get('roadmap')
 
 
 def _main_table_count(text, count):
