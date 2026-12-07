@@ -43571,6 +43571,70 @@ def _pr146_confidence_rows_preserved(original, candidate):
     return True
 
 
+def _pr146_complete_provider_environment(source, profile, frameworks):
+    """Request missing environmental evidence and append it to the provider's source."""
+    display = {code: names[0] for code, names in _PRCY29_FRAMEWORK_TEXT_TOKENS}
+    selected = [display.get(_prcy29_normalize_framework_id(value), value) for value in frameworks or ()]
+    missing_topics = [key for key, present in _check_environment_topic_coverage(source).items()
+                      if not present]
+    paragraphs = max(0, 3 - _count_substantive_paragraphs(source))
+    topics_ar = {'regulatory': 'المتطلبات التنظيمية', 'threat': 'التهديدات',
+                 'business': 'السياق التشغيلي والأعمال'}
+    instructions = [
+        'استكمل قسم البيئة التنظيمية والتهديدات في استراتيجية الأمن السيبراني للمنظمة أدناه.',
+        'أرجع فقط فقرات أو جدول Markdown جديدة لإلحاقها بالنص الحالي. '
+        'لا تكرر القسم أو تعيد صياغة معلوماته، ولا تُدرج عنوان قسم أو تعليمات أو HTML.',
+        'استخدم حصراً إطار العمل المختار حيث ينطبق: ' + '، '.join(selected),
+    ]
+    if paragraphs or missing_topics:
+        instructions.append(
+            f'أضف {max(paragraphs, len(missing_topics), 1)} فقرة سردية مستقلة على الأقل. '
+            'افصل الفقرات بسطر فارغ، واكتب لكل فقرة 100 حرف على الأقل من التحليل الخاص بالمنظمة. '
+            'استكمل التغطية التنظيمية والتهديدات وأثرها على العمليات دون تكرار التحليل الموجود.')
+    if missing_topics:
+        instructions.append('غطِ صراحة: ' + '، '.join(topics_ar[key] for key in missing_topics))
+    if not _env_has_structured_table(source) and _count_env_bullets(source) < _RICHNESS_MIN_ENV_BULLETS:
+        instructions.extend([
+            'أضف مصفوفة من خمسة صفوف جوهرية على الأقل تربط البعد التنظيمي والتهديد والأعمال '
+            'بإجراءات واقعية وأدلة مميزة. استخدم أعمدة الجدول التالية:',
+            '| # | البُعد / التهديد | المصدر / الإشارة | التأثير المحتمل | المبادرة أو الإجراء المرتبط |',
+        ])
+    missing_frameworks = _compute_missing_framework_references_in_env(source, selected, 'Cyber Security')
+    if missing_frameworks:
+        instructions.append('اذكر المتطلبات المنطبقة للأطر التالية بأسمائها الصريحة: '
+                            + '، '.join(missing_frameworks))
+    instructions.extend(['ملف المنظمة والنص الحالي مراجع للحقائق:', str(profile), source])
+    try:
+        raw = generate_ai_content('\n'.join(instructions), language='ar',
+                                  task_type='generate', content_type='strategy')
+    except TokenQuotaExceededError:
+        raise
+    except RuntimeError as exc:
+        raise RepairError('environment_supplement_provider_failed') from exc
+    added = _ai_repair_strip_html_and_trace(raw or '').strip()
+    if not added or '[SECTION]' in added:
+        raise RepairError('environment_supplement_invalid')
+    top_headings = re.findall(r'^#{1,2}(?:[ \t]+|$).*', added, re.MULTILINE)
+    if top_headings:
+        supplied = _pr146_split_arabic_provider_sections(added)
+        if (len(top_headings) != 1 or not added.startswith(top_headings[0])
+                or set(supplied) != {'environment'}):
+            raise RepairError('environment_supplement_wrong_section')
+        added = supplied['environment'].partition('\n')[2].strip()
+    # Some providers echo an original paragraph despite the append-only request.
+    # Keep the exact original and drop exact echoes from the returned blocks.
+    source_blocks = {block.strip() for block in re.split(r'\n\s*\n', source)}
+    new_blocks = [block for block in re.split(r'\n\s*\n', added)
+                  if block.strip() and block.strip() not in source_blocks]
+    if not new_blocks:
+        raise RepairError('environment_supplement_empty')
+    merged = source + '\n\n' + '\n\n'.join(new_blocks)
+    if (validate_environment_richness({'environment': merged}, 'ar', 'consulting')
+            or _compute_missing_framework_references_in_env(merged, selected, 'Cyber Security')):
+        raise RepairError('environment_supplement_incomplete')
+    return merged
+
+
 def _pr146_repair_structural_provider_section(
         sections, section_key, lang, context, *, validation_error=''):
     """Use the existing structural slot once, with scoped source admission."""
@@ -67278,7 +67342,11 @@ RAW STRATEGY TO ENHANCE:
         def _trivial(key):
             return len(sections.get(key, '').strip()) < _MIN_SECTION_CHARS
 
-        _missing_sections = [s for s in section_order if _trivial(s)]
+        _partial_environment = bool(
+            _canonical_provider_contract and sections.get('environment', '').strip()
+            and validate_environment_richness(sections, lang, _generation_mode))
+        _missing_sections = [s for s in section_order
+                             if _trivial(s) or (s == 'environment' and _partial_environment)]
 
         if _missing_sections:
             print(f"[STRATEGY] Incomplete — missing sections after parse: {_missing_sections}", flush=True)
@@ -67442,6 +67510,11 @@ RAW STRATEGY TO ENHANCE:
             for _ms in _missing_sections:
                 if _canonical_provider_contract:
                     try:
+                        if _ms == 'environment' and _partial_environment:
+                            sections[_ms] = _pr146_complete_provider_environment(
+                                sections[_ms], org_context_block_ar,
+                                _missing_domain_context.get('selected_frameworks'))
+                            continue
                         _ms_raw = ai_repair_strategy_section(
                             section_key=_ms, sections=sections, lang=lang,
                             domain_context=_missing_domain_context, org_name=_org_val,

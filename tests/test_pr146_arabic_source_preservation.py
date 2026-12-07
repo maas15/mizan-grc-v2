@@ -290,15 +290,63 @@ def test_initial_prompt_keeps_other_contexts_on_existing_contract(
         assert '| # | النشاط | المسؤول | الجدول الزمني | المخرجات |' in prompt
 
 
+def _environment_additions():
+    return ('تزيد التهديدات في الخدمات المتصلة مخاطر إساءة الصلاحيات. يراجع محلل الأمن سجلات النفاذ '
+            'ويقارنها بالتنبيهات المؤكدة لقياس أثر التهديد على مقدمي الخدمة.\n\n'
+            'تعتمد استمرارية الأعمال على استعادة الملفات ذات الأولوية في وقت معلوم. يختبر مالك الخدمة '
+            'خطة الاستعادة مع وحدة العمليات ويتابع زمن الانقطاع وأثره على المستفيدين.\n\n'
+            '| # | البُعد / التهديد | المصدر / الإشارة | التأثير المحتمل | المبادرة أو الإجراء المرتبط |\n'
+            '|---|---|---|---|---|\n' + '\n'.join(
+                f'| {i} | الحالة {i} | سجل الخدمة {i} | تكلفة انقطاع الخدمة {i} | اختبار تحقّق {i} |'
+                for i in range(1, 6)))
+
+
+@pytest.mark.parametrize('reply_type', ['additions', 'own-heading', 'echo', 'thin', 'wrong-section'])
+def test_existing_partial_environment_gets_one_append_only_provider_completion(
+        structural_application, monkeypatch, reply_type):
+    app = structural_application
+    original_paragraph = ('تحدد اللوائح التنظيمية NCA ECC وNCA DCC وNCA CCC مسؤوليات المنظمة '
+                          'وملاك خدماتها في حماية المعلومات وتوثيق التفويض وقياس الامتثال.')
+    original = app._CANONICAL_SECTION_HEADINGS['ar']['environment'] + '\r\n\r\n' + original_paragraph
+    additions = _environment_additions()
+    raw = {'additions': additions, 'echo': original_paragraph + '\n\n' + additions,
+           'own-heading': app._CANONICAL_SECTION_HEADINGS['ar']['environment'] + '\n' + additions,
+           'thin': 'سطر غير مكتمل',
+           'wrong-section': '## 4. تحليل الفجوات\n\n' + additions}[reply_type]
+    calls = []
+
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        return raw
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    if reply_type in ('thin', 'wrong-section'):
+        with pytest.raises(app.RepairError):
+            app._pr146_complete_provider_environment(original, 'ملف جهة تجريبية', _CONTRACT_FRAMEWORKS)
+    else:
+        merged = app._pr146_complete_provider_environment(original, 'ملف جهة تجريبية', _CONTRACT_FRAMEWORKS)
+        assert merged.startswith(original + '\n\n')
+        assert merged.count(original_paragraph) == 1
+        assert app.validate_environment_richness({'environment': merged}, 'ar') == []
+    assert len(calls) == 1
+    assert original in calls[0] and 'NCA CCC' in calls[0]
+
+
+@pytest.mark.parametrize('partial_environment', [False, True])
 def test_missing_sections_use_requested_families_and_existing_source(
-        contract_application, monkeypatch):
+        contract_application, monkeypatch, partial_environment):
     app = contract_application
     source = 'وصف نتائج المنظمة وتبريرها بمؤشرات ومصادر قياس واضحة. ' * 7
     heads = app._CANONICAL_SECTION_HEADINGS['ar']
     first_reply = '\n[SECTION]\n'.join(
         heading + '\n' + source for heading in (heads['vision'], heads['pillars'],
                                                  '## 3. تحليل الفجوات'))
+    if partial_environment:
+        first_reply += ('\n[SECTION]\n' + heads['environment'] + '\n\n'
+                        + 'تلتزم الجهة بالمتطلبات التنظيمية NCA ECC وNCA DCC وNCA CCC. ' * 6)
     observations = []
+
+    def transport(prompt, *args, **kwargs):
+        return _environment_additions() if 'لإلحاقها بالنص الحالي' in prompt else first_reply
 
     def capture_fill(**kwargs):
         key = kwargs['section_key']
@@ -310,7 +358,7 @@ def test_missing_sections_use_requested_families_and_existing_source(
             return heads['confidence'] + '\n' + source
         raise _PromptBoundaryReached()
 
-    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: first_reply)
+    monkeypatch.setattr(app, 'generate_ai_content', transport)
     monkeypatch.setattr(app, 'ai_repair_strategy_section', capture_fill)
     monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
     monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
@@ -324,7 +372,11 @@ def test_missing_sections_use_requested_families_and_existing_source(
         session['user_id'] = 146
         with pytest.raises(_PromptBoundaryReached):
             app.api_generate_strategy()
-    assert [obs[0] for obs in observations] == ['environment', 'roadmap', 'kpis']
+    assert [obs[0] for obs in observations] == (
+        ['roadmap', 'kpis'] if partial_environment else ['environment', 'roadmap', 'kpis'])
+    if partial_environment:
+        assert 'تلتزم الجهة' in observations[0][1]['environment']
+        assert 'استمرارية الأعمال' in observations[0][1]['environment']
     assert observations[0][1]['gaps'].splitlines()[0] == heads['gaps']
     assert set(observations[0][2]['selected_frameworks']) == set(_CONTRACT_FRAMEWORKS)
     assert 'Cloud service ownership' in observations[0][3]
@@ -861,6 +913,7 @@ def _structural_api_prompt(application, monkeypatch, context, key='pillars', sou
     """Reach the real API structural caller after parsing the initial response."""
     import re
     sections = _structural_sections()
+    sections['environment'] += '\n\n' + _environment_additions()
     if source is not None:
         sections[key] = source
     else:
