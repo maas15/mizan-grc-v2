@@ -378,7 +378,8 @@ def test_missing_sections_use_requested_families_and_existing_source(
     def capture_fill(**kwargs):
         key = kwargs['section_key']
         sections = dict(kwargs['sections'])
-        observations.append((key, sections, kwargs['domain_context'], kwargs['diagnostic_context']))
+        observations.append((key, sections, kwargs['domain_context'], kwargs['diagnostic_context'],
+                             kwargs['first_guide_batch']))
         if key == 'environment':
             return heads[key] + '\n' + source
         if key == 'roadmap':
@@ -409,6 +410,24 @@ def test_missing_sections_use_requested_families_and_existing_source(
     assert 'Cloud service ownership' in observations[0][3]
     assert observations[-1][1]['environment'].splitlines()[0] == heads['environment']
     assert not observations[-1][1].get('roadmap')
+    assert [entry[0] for entry in observations if entry[4]] == ['kpis']
+
+
+@pytest.mark.parametrize('section', ['gaps', 'kpis'])
+def test_absent_section_first_batch_keeps_full_main_schema(section):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract, provider_section_header
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+
+    initial = provider_section_contract(section, 'ar', first_guide_batch=True)
+    full = provider_section_contract(section, 'ar')
+    for prompt in (initial, full):
+        assert provider_section_header(section) in prompt
+        assert f"الحد الأدنى: {PROVIDER_SECTION_MIN_ROWS[section]}" in prompt
+        assert '4 خطوات' in prompt
+    assert 'أول 4 صفوف فقط' in initial and 'أول 4 صفوف فقط' not in full
+    if section == 'kpis':
+        assert 'يجب أن يساوي عدد الأدلة عدد صفوف المؤشرات' not in initial
+        assert 'يجب أن يساوي عدد الأدلة عدد صفوف المؤشرات' in full
 
 
 def _main_table_count(text, count):

@@ -60740,7 +60740,7 @@ def ai_repair_strategy_section(
         min_rows: int = None,
         org_structure_is_none: bool = False,
         request_context: dict = None,
-        gap_table_extension=None, kpi_guide_request=None) -> str:
+        gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -60794,7 +60794,8 @@ def ai_repair_strategy_section(
     # never let `min_rows` reduce either below the validator threshold.
     if canonical_contract:
         schema_block = ('## ' + _AI_REPAIR_SECTION_HEADINGS[section_key]['ar']
-                        + '\n\n' + provider_section_contract(section_key, lang))
+                        + '\n\n' + provider_section_contract(
+                            section_key, lang, first_guide_batch=first_guide_batch))
     elif section_key == "confidence" and schema_block:
         _csf_floor = max(rules.get("min_csf_rows", 0) or 0,
                          _RICHNESS_MIN_CSF_ROWS)
@@ -67318,6 +67319,8 @@ RAW STRATEGY TO ENHANCE:
                             sector=_sector_val, maturity=maturity,
                             generation_mode=_generation_mode,
                             diagnostic_context="\n".join((org_context_block_ar, gaps_table, _diagnostic_context)),
+                            first_guide_batch=(_ms in ('gaps', 'kpis')
+                                               and not (sections.get(_ms) or '').strip()),
                             org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
                             request_context=_provider_contract_context)
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
