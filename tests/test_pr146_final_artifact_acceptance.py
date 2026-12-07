@@ -257,6 +257,23 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
         assert catalog_name in sections['gaps'] and catalog_name in sections['traceability']
         for key in ('gaps', 'traceability'):
             sections[key] = sections[key].replace(catalog_name, accepted_name)
+    expected_source = copy.deepcopy(sections)
+    legacy = dict(sections)
+    legacy_counts, legacy_evidence = application._audit_strategy_row_traceability(
+        legacy, {}, provider_owned=False)
+    assert sum(legacy_counts.values()) > 0
+    assert '<!-- trace:' in legacy['vision'] and '<!-- trace:' in legacy['kpis']
+    if noncatalog_source:
+        # Replaying a previously annotated section must also preserve the
+        # row's facts while moving its recognized annotation out of view.
+        sections['vision'] = legacy['vision']
+    _, row_evidence = application._audit_strategy_row_traceability(
+        sections, {}, provider_owned=True)
+    assert row_evidence == legacy_evidence
+    assert '<!-- trace:' not in ''.join(sections.values())
+    assert _expected_provider_tables(sections) == _expected_provider_tables(expected_source)
+    if not noncatalog_source:
+        assert sections == expected_source
     artifact = _build(sections)
     assert artifact.get("sealed"), artifact.get("blocking_errors")
     assert not artifact.get("blocking_errors"), artifact.get("blocking_errors")
@@ -267,6 +284,8 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
 
     persisted = build_persist_blob_from_generation_art(artifact)
     assert persisted and persisted["frozen_artifact_complete"]
+    assert '<!-- trace:' not in json.dumps(persisted['artifact']['legacy_sections'])
+
     assert persisted["artifact"]["final_markdown_view"] == artifact["final_markdown"]
     if noncatalog_source:
         from release_engine_v3.pr146_source_traceability import REFERENCE_KEY
@@ -374,7 +393,9 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     (tmp_path / "provider-strategy-pdf-text.txt").write_text(visible["pdf"], encoding="utf-8")
     assert routes["docx"].docx_bytes.startswith(b"PK")
     assert routes["pdf"].pdf_bytes.startswith(b"%PDF")
-    _assert_actual_provider_tables(routes, persisted['artifact']['legacy_sections'])
+    assert all('trace:section=' not in text and 'src=bank_fallback' not in text
+               for text in visible.values())
+    _assert_actual_provider_tables(routes, expected_source)
     if noncatalog_source:
         _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
     for route, text in visible.items():

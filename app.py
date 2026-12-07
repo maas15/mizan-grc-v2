@@ -58314,6 +58314,23 @@ def apply_traceability_tags(sections, diag_model):
     return added
 
 
+def _audit_strategy_row_traceability(sections, diag_model, *, provider_owned):
+    """Compute the same row/link evidence without embedding it in provider cells."""
+    audit_sections = dict(sections) if provider_owned else sections
+    added = apply_traceability_tags(audit_sections, diag_model)
+    evidence = extract_traceability_map(audit_sections)
+    if provider_owned:
+        # An earlier tagged draft may enter this stage. Retain its recognized
+        # annotations in the audit above, then remove only those annotations
+        # from the source used by the frozen artifact and native exports.
+        for key in evidence['by_section']:
+            original = sections.get(key) or ''
+            if '<!--' in original:
+                sections[key] = _TRACE_TAG_RE.sub(
+                    lambda match: '' if parse_trace_tag(match[1]) else match[0], original)
+    return added, evidence
+
+
 def _ts_collapse_table_blocks(text, header_re):
     """Find all (header, separator, rows...) table occurrences in `text`
     that match `header_re`. Keep the FIRST header+separator and concatenate
@@ -64204,6 +64221,7 @@ def api_generate_strategy():
         _provider_contract_context['generation_mode'] = _generation_mode
         _canonical_provider_contract = provider_contract_enabled(
             domain, lang, data.get('frameworks'), _provider_contract_context)
+        provider_row_traceability = None
         _is_enriched     = _generation_mode in ('consulting', 'assurance')  # gets sector intel + diagnostic context
         _diagnostic_id   = data.get('diagnostic_id')
         _diagnostic_context = ''  # enrichment injected into the strategy prompt
@@ -76253,11 +76271,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                     try:
                         _trace_diag_model = (locals().get('_diag_model')
                                              or {})
-                        _trace_apply = apply_traceability_tags(
-                            sections, _trace_diag_model)
+                        _trace_apply, _trace_map = _audit_strategy_row_traceability(
+                            sections, _trace_diag_model, provider_owned=_canonical_provider_contract)
+                        if _canonical_provider_contract:
+                            provider_row_traceability = _trace_map
                         print(f'[STRATEGY-DIAG] traceability_tags_applied='
                               f'{_trace_apply}', flush=True)
-                        _trace_map = extract_traceability_map(sections)
                         # Count how many tags have link= populated (the
                         # Part 3 residual acceptance criterion).
                         _links_populated = 0
@@ -78847,6 +78866,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 _content_json_obj, _rel32_gen_art)
                     except Exception:  # noqa: BLE001
                         pass
+                if provider_row_traceability is not None:
+                    _content_json_obj.setdefault('_contract_meta', {})['row_traceability'] = (
+                        provider_row_traceability)
                 _content_json_str  = _json_save.dumps(_content_json_obj, ensure_ascii=False)
                 # 6) Parity hash — a single fingerprint of the final
                 #    canonical payload (content + sections_json). Logged
