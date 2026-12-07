@@ -43479,14 +43479,12 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
                 _, supplied_guides = _pr146_kpi_guide_sources(response, lang)
         if not _pr146_kpi_guides_complete(candidate, lang):
             row_count, bound = _pr146_kpi_guide_sources(candidate, lang)
-            plan = guide_request(candidate, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
             complete = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in bound.values())
             headings = len(_PER_KPI_GUIDE_HEADING_RE.findall(candidate))
             print(f'[KPI-SOURCE-REPAIR] stage=guides rows={row_count} headings={headings} '
                   f'bound_guides={len(bound)} complete_guides={complete} '
-                  f'eligible={int(plan is not None)} codes=kpi_guide_coverage_incomplete', flush=True)
-            if not plan:
-                raise ValueError('kpi_guide_source_ambiguous')
+                  'codes=kpi_guide_coverage_incomplete', flush=True)
+            plan = guide_request(candidate, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
             pending = list(plan['pending'])
             batches = []
             for start in range(0, len(pending), MAX_GUIDES_PER_BATCH):

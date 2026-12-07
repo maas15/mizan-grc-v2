@@ -103,10 +103,23 @@ def _preserve_partial_main_rows(old, supplied):
         return result
     before, after = rows_by_id(old), rows_by_id(supplied)
     for key, items in before.items():
-        matches = after.get(key, [])
-        if len(matches) != 1 or any(matches[0].get(field) != value
-                                   for item in items for field, value in item.items()):
-            raise ValueError('kpi_main_source_changed')
+        if len(items) == 1:
+            matches = after.get(key, [])
+            if len(matches) != 1 or any(matches[0].get(field) != value
+                                       for field, value in items[0].items()):
+                raise ValueError('kpi_main_source_changed')
+            continue
+        # Duplicate source numbers cannot bind an individual row. The known
+        # cells must each identify one distinct proposed row even if renumbered.
+        matched_ids = set()
+        for item in items:
+            matches = [new_id for new_id, rows in after.items() for row in rows
+                       if all(row.get(field) == value for field, value in item.items()
+                              if field != 'row_num')]
+            if len(matches) != 1 or matches[0] in matched_ids:
+                raise ValueError('kpi_main_source_changed')
+            matched_ids.add(matches[0])
+
 
 
 def merge_main_table(source, response):
@@ -131,12 +144,18 @@ def guide_request(source, lang, bound, heading_re, summary_re):
     """Eligible main rows have unique positive IDs and unambiguous existing guides."""
     _, rows, errors = _canonicalize_provider_tables(source, 'kpi_main', lang=lang, preserve_row_numbers=True)
     ids = [row['row_num'] for _, row in rows]
-    if (errors or any(not key.isdecimal() or int(key) < 1 for key in ids)
-            or len({int(key) for key in ids}) != len(ids)
-            or len(summary_re.findall(source)) > 1
-            or len(bound) != len(heading_re.findall(source))
-            or any(len(blocks) != 1 for blocks in bound.values())):
-        return None
+    if errors:
+        raise ValueError('kpi_guide_main_schema_invalid')
+    if any(not key.isdecimal() or int(key) < 1 for key in ids):
+        raise ValueError('kpi_guide_main_id_invalid')
+    if len({int(key) for key in ids}) != len(ids):
+        raise ValueError('kpi_guide_main_id_duplicate')
+    if len(summary_re.findall(source)) > 1:
+        raise ValueError('kpi_guide_summary_duplicate')
+    if any(len(blocks) != 1 for blocks in bound.values()):
+        raise ValueError('kpi_guide_duplicate_source_block')
+    if len(bound) != len(heading_re.findall(source)):
+        raise ValueError('kpi_guide_unbound_source_heading')
     by_id = {key: blocks[0] for (key, _), blocks in bound.items()}
     pending = {}
     for _, row in rows:
@@ -144,8 +163,6 @@ def guide_request(source, lang, bound, heading_re, summary_re):
         block = by_id.get(key)
         if not block or not block['complete']:
             pending[key] = (row, block)
-    if not pending:
-        return None
     return {'pending': pending, 'add_at': max((b['end'] for b in by_id.values()), default=len(source)),
             'heading_at': None if summary_re.search(source) else min(
                 (b['start'] for b in by_id.values()), default=len(source))}

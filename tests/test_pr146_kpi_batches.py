@@ -148,3 +148,25 @@ def test_large_kpi_source_respects_call_budget_without_limiting_accepted_rows(
         with pytest.raises(app.RepairError, match='kpi_guide_call_budget_exceeded'):
             _run_structural_repair(app, sections, 'kpis', _contract_context())
     assert sections == {'kpis': source}
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_source_heading_only_repairs_require_no_provider_call(
+        structural_application, monkeypatch, conflict):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    if conflict:
+        source = full.replace('#### دليل تقييم المؤشر رقم 9: ', '#### دليل تقييم المؤشر رقم 9: عنوان آخر ')
+    else:
+        source = full.replace('### أدلة تقييم مؤشرات الأداء\n\n', '', 1)
+    def unexpected_generation(*args, **kwargs):
+        pytest.fail('Never regenerate a complete or ambiguously bound source guide')
+    monkeypatch.setattr(app, 'generate_ai_content', unexpected_generation)
+    sections = {'kpis': source}
+    if conflict:
+        with pytest.raises(app.RepairError, match='kpi_guide_unbound_source_heading'):
+            _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections['kpis'] == source
+    else:
+        assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections['kpis'] == full and len(accepted_guide_tables(full, 'ar')) == 12
