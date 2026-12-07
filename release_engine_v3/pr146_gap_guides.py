@@ -495,7 +495,8 @@ def _partial_guide_steps(block, *, response=False):
     steps = {}
     for cells, raw in zip(table.rows, table.raw_rows):
         if not cells and not raw.rstrip().endswith('|'):
-            cells = _cells(raw.rstrip() + '|')
+            raw += '|'
+            cells = _cells(raw)
         if not 0 < len(cells) <= len(indices):
             raise ValueError('partial_guide_row_invalid')
         padded = cells + ('',) * (len(indices) - len(cells))
@@ -613,6 +614,7 @@ def complete_missing_gap_guides(
         context: Mapping[str, Any] | None = None, batch_size: int = 4,
         max_calls: int = 4, existing_min_steps: int = 1,
         response_min_steps: int = 4, preserve_partial_steps: bool = False,
+        terminal_generation_errors: tuple[type[Exception], ...] = (),
         candidate_validator: Callable[[str], None] | None = None,
 ) -> GapGuideCompletion:
     """Return a complete candidate atomically, spending at most four calls.
@@ -687,6 +689,8 @@ def complete_missing_gap_guides(
         calls_used += 1
         try:
             response = generate(prompt)
+        except terminal_generation_errors:
+            raise
         except Exception as exc:
             raise GapGuideError('gap_guide_generation_failed',
                                 errors=(type(exc).__name__,), pending_ids=outstanding,

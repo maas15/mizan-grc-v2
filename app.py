@@ -26841,6 +26841,7 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                     context=repair_context, existing_min_steps=1, response_min_steps=4,
                     batch_size=4, max_calls=max(0, 4 - state.get('calls_used', 0)),
                     preserve_partial_steps=preserve_partial_steps,
+                    terminal_generation_errors=(TokenQuotaExceededError,),
                     candidate_validator=lambda candidate: _pr146_validate_gap_guide_domain(
                         candidate, lang, domain_context))
                 completed_ids = tuple(dict.fromkeys(
@@ -26860,6 +26861,8 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                         errors=(validation_issue,),
                         pending_ids=result.coverage.missing_guide_ids,
                         calls_used=result.calls_used)
+            except TokenQuotaExceededError:
+                raise
             except Exception as exc:
                 # No candidate is assigned on partial completion, schema,
                 # source-preservation, domain, provider or budget failure.

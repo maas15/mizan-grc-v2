@@ -625,3 +625,15 @@ def test_english_guides_use_the_actual_canonical_timeframe_label():
     assert '| Step | Action | Owner | Timeframe | Output |' in result.markdown
     assert inspect_gap_guides(result.markdown, lang='en').complete
 
+
+
+def test_partial_guide_completes_unterminated_source_row_without_losing_cells():
+    main, names = _main(1)
+    first_two = _guide('1', names['1'], steps=2)
+    source = main + '\n\n' + first_two.removesuffix('|')
+    assert 'guide_row_invalid:1' in inspect_gap_guides(source).errors
+    calls = []
+    result = complete_missing_gap_guides(
+        source, generate=_provider(calls), preserve_partial_steps=True)
+    assert result.coverage.complete and result.calls_used == 1
+    assert result.markdown == main + '\n\n' + _guide('1', names['1'], steps=4)

@@ -2101,3 +2101,36 @@ def test_structural_gap_slot_uses_only_bound_guide_batches(
     assert len(calls) == (0 if case in ('spent-budget', 'duplicate-source') else
                           2 if case in ('two-batches', 'failed-last') else 1)
     assert ctx['_pr146_gap_guide_state']['calls_used'] == (4 if case == 'spent-budget' else len(calls))
+
+
+def test_structural_gap_quota_refusal_on_followup_batch_is_terminal(
+        structural_application, monkeypatch):
+    from tests.test_pr146_gap_guides_integration import _gap_specs, _guide, _requested, _table
+
+    application = structural_application
+    specs = _gap_specs()[:12]
+    main = _table(['#', 'الفجوة', 'الوصف', 'الأولوية', 'الحالة'],
+                  [list(row.values()) for row in specs])
+    source = '## 4. تحليل الفجوات\n\n' + main + '\n\n' + '\n\n'.join(
+        _guide(row) for row in specs[:4])
+    sections = {'gaps': source}
+    quota = application.TokenQuotaExceededError(100, 100, 'ar')
+    batches = []
+
+    def respond(prompt, **kwargs):
+        batch = _requested(prompt)
+        batches.append([row['gap_id'] for row in batch])
+        if len(batches) == 2:
+            raise quota
+        return '\n\n'.join(_guide(row) for row in batch)
+
+    monkeypatch.setattr(application, 'generate_ai_content', respond)
+    context = _contract_context()
+    with pytest.raises(application.TokenQuotaExceededError) as refusal:
+        _run_structural_repair(application, sections, 'gaps', context)
+
+    assert refusal.value is quota
+    assert batches == [[row['gap_id'] for row in specs[4:8]],
+                       [row['gap_id'] for row in specs[8:12]]]
+    assert sections == {'gaps': source}
+    assert context['_pr146_gap_guide_state'] == {'calls_used': 2}
