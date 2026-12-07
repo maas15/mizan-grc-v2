@@ -26713,7 +26713,7 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                           maturity='initial',
                           generation_mode='drafting',
                           selected_frameworks=None,
-                          request_context=None):
+                          request_context=None, preserve_partial_steps=False):
     """AI-first Gap Analysis synthesis (PR-5B.6E).
 
     Cyber/CCC strategies with a valid main table use bounded missing-guide
@@ -26840,6 +26840,7 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
                     gaps, generate=_generate_guides, lang=lang,
                     context=repair_context, existing_min_steps=1, response_min_steps=4,
                     batch_size=4, max_calls=max(0, 4 - state.get('calls_used', 0)),
+                    preserve_partial_steps=preserve_partial_steps,
                     candidate_validator=lambda candidate: _pr146_validate_gap_guide_domain(
                         candidate, lang, domain_context))
                 completed_ids = tuple(dict.fromkeys(
@@ -43470,25 +43471,48 @@ def _pr146_repair_structural_provider_section(
         kpi_guides = guide_request(
             before, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
     gap_extension = None
+    guide_state = None
     if section_key == 'gaps':
         from release_engine_v3.pr146_gap_guides import (
-            gap_table_extension_source, merge_gap_table_extension,
+            gap_table_extension_source, merge_gap_table_extension, inspect_gap_guides,
         )
         gap_extension = gap_table_extension_source(before, PROVIDER_SECTION_MIN_ROWS['gaps'])
-    candidate = ai_repair_strategy_section(
-        section_key=section_key, sections=sections, lang=lang,
-        domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
-        sector=context.get('sector') or 'Government',
-        maturity=context.get('maturity_level') or context.get('maturity') or '',
-        generation_mode=context['generation_mode'], request_context=context,
-        min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
-                  if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
-        gap_table_extension=gap_extension, kpi_guide_request=kpi_guides,
-        org_structure_is_none=bool(context.get('org_structure_is_none')),
-        validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
-                          'substantive values, original gap/KPI identities and valid guides. '
-                          'Complete missing guide cells without rewriting existing action facts. '
-                          'Do not replace organisation-specific content with catalog text.'))
+        # The structural slot owns a valid main table's missing guides. Share
+        # the later richness repair's request budget and exact source proof.
+        coverage = inspect_gap_guides(before, lang=lang)
+        if (coverage.main_rows_valid and coverage.row_count >= PROVIDER_SECTION_MIN_ROWS['gaps']
+                and coverage.missing_guide_ids):
+            shared = context.setdefault('_pr146_gap_guide_state', {'calls_used': 0})
+            guide_state = dict(shared)
+            staged = dict(sections)
+            try:
+                synthesize_gaps_depth(
+                    staged, lang, domain=domain, selected_frameworks=selected,
+                    generation_mode=context['generation_mode'],
+                    request_context={**context, '_pr146_gap_guide_state': guide_state},
+                    org_name=context.get('org_name') or 'The Organization',
+                    sector=context.get('sector') or 'Government',
+                    maturity=context.get('maturity_level') or context.get('maturity') or '',
+                    org_structure_is_none=bool(context.get('org_structure_is_none')),
+                    preserve_partial_steps=True)
+            finally:
+                shared['calls_used'] = guide_state['calls_used']
+            candidate = staged['gaps']
+    if guide_state is None:
+        candidate = ai_repair_strategy_section(
+            section_key=section_key, sections=sections, lang=lang,
+            domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
+            sector=context.get('sector') or 'Government',
+            maturity=context.get('maturity_level') or context.get('maturity') or '',
+            generation_mode=context['generation_mode'], request_context=context,
+            min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
+                      if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
+            gap_table_extension=gap_extension, kpi_guide_request=kpi_guides,
+            org_structure_is_none=bool(context.get('org_structure_is_none')),
+            validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
+                              'substantive values, original gap/KPI identities and valid guides. '
+                              'Complete missing guide cells without rewriting existing action facts. '
+                              'Do not replace organisation-specific content with catalog text.'))
     if gap_extension:
         candidate = merge_gap_table_extension(before, candidate, gap_extension)
     if kpi_guides:
@@ -43530,6 +43554,8 @@ def _pr146_repair_structural_provider_section(
         error = RepairError(f'structural_source_repair[{section_key}]: {reason}')
         setattr(error, 'section', section_key)
         raise error
+    if guide_state is not None:
+        shared.update(guide_state)
     sections[section_key] = candidate
     return True
 

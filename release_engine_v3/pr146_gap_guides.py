@@ -481,8 +481,66 @@ def collapse_blank_lines_preserving_gap_guides(markdown: str, *, lang: str = 'ar
     return ''.join(pieces)
 
 
+def _partial_guide_steps(block, *, response=False):
+    """Bind the source table and every authored cell to its original step."""
+    tables = _tables(_lines(block.raw))
+    if not tables:
+        return None, (), {}
+    if len(tables) != 1 or 'guide_table_heading_mismatch:' + block.gap_id in block.errors:
+        raise ValueError('partial_guide_ambiguous_table')
+    table = tables[0]
+    indices = _schema_indices(table.header, 'gap_action', existing=not response)
+    if not indices or not table.separator_valid:
+        raise ValueError('partial_guide_schema_invalid')
+    steps = {}
+    for cells, raw in zip(table.rows, table.raw_rows):
+        if not cells and not raw.rstrip().endswith('|'):
+            cells = _cells(raw.rstrip() + '|')
+        if not 0 < len(cells) <= len(indices):
+            raise ValueError('partial_guide_row_invalid')
+        padded = cells + ('',) * (len(indices) - len(cells))
+        ordered = tuple(padded[index] for index in indices)
+        if not _positive_id(ordered[0]) or int(ordered[0]) in steps:
+            raise ValueError('partial_guide_ambiguous_step')
+        steps[int(ordered[0])] = ordered, raw
+    return table, indices, steps
+
+
+def _complete_partial_guide(source, plan, proposed):
+    """Splice provider additions into a uniquely bound source guide."""
+    old_table, indices, old_steps = plan
+    table, _, new_steps = _partial_guide_steps(proposed, response=True)
+    if old_table is None:
+        return source.raw + '\n\n' + proposed.raw[table.start:table.end]
+    if [step for step in new_steps if step in old_steps] != list(old_steps):
+        raise ValueError('partial_guide_steps_missing_or_reordered')
+    rows = []
+    for step, (cells, _) in new_steps.items():
+        if step in old_steps:
+            known, raw = old_steps[step]
+            if any(not _empty(old) and old != new for old, new in zip(known, cells)):
+                raise ValueError('partial_guide_source_cell_changed')
+            if not any(_empty(value) for value in known):
+                rows.append(raw)
+                continue
+        physical = [''] * len(indices)
+        for index, cell in zip(indices, cells):
+            physical[index] = cell.replace('|', r'\|')
+        rows.append('| ' + ' | '.join(physical) + ' |')
+    original = source.raw[old_table.start:old_table.end]
+    header = original.splitlines(keepends=True)[:2]
+    newline = '\r\n' if '\r\n' in original else '\n'
+    merged = ''.join(header)
+    if not merged.endswith(('\r', '\n')):
+        merged += newline
+    merged += newline.join(rows)
+    if original.endswith(('\r', '\n')):
+        merged += newline
+    return source.raw[:old_table.start] + merged + source.raw[old_table.end:]
+
+
 def _prompt(rows: tuple[GapRow, ...], *, lang: str,
-            context: Mapping[str, Any], min_steps: int) -> str:
+            context: Mapping[str, Any], min_steps: int, partial_guides=None) -> str:
     columns = REL32_TABLE_SCHEMAS['gap_action']['columns']
     header = '| ' + ' | '.join(str(col['label_ar' if lang == 'ar' else 'label_en'])
                                for col in columns) + ' |'
@@ -520,6 +578,15 @@ def _prompt(rows: tuple[GapRow, ...], *, lang: str,
         )
     manifest = [dict(zip(('gap_id', 'gap_name', 'description', 'priority', 'status'),
                          row.cells)) for row in rows]
+    for record in manifest:
+        partial = (partial_guides or {}).get(record['gap_id'])
+        if partial:
+            record['existing_guide'] = partial.raw
+    if any('existing_guide' in record for record in manifest):
+        instructions += ('للدليل الجزئي أعد جدول الخطوات كاملاً مع كل خلية مصدرية سليمة ورقمها '
+                         'وترتيبها حرفياً. أكمل الخلايا والخطوات الناقصة فقط.\n' if lang == 'ar' else
+                         'For partial guides keep each existing step, its order and every known cell '
+                         'verbatim. Complete only missing cells and steps.\n')
     return (instructions + 'DOMAIN_CONTEXT_JSON:\n'
             + json.dumps(dict(context), ensure_ascii=False, default=str) + '\n'
             + 'REQUESTED_GAPS_JSON:\n'
@@ -545,7 +612,7 @@ def complete_missing_gap_guides(
         markdown: str, *, generate: Callable[[str], str], lang: str = 'ar',
         context: Mapping[str, Any] | None = None, batch_size: int = 4,
         max_calls: int = 4, existing_min_steps: int = 1,
-        response_min_steps: int = 4,
+        response_min_steps: int = 4, preserve_partial_steps: bool = False,
         candidate_validator: Callable[[str], None] | None = None,
 ) -> GapGuideCompletion:
     """Return a complete candidate atomically, spending at most four calls.
@@ -589,15 +656,19 @@ def complete_missing_gap_guides(
     if before.complete:
         validate_candidate(markdown, ())
         return GapGuideCompletion(markdown, 0, (), before)
-    partial_guides = tuple(block for block in before.guides
-                           if not block.valid and block.step_count)
-    if partial_guides:
-        # Whole-block replacement would discard these authored action rows.
-        # Refuse before generating until a repair can retain them verbatim.
+    partial_guides = {block.gap_id: block for block in before.guides if not block.valid}
+    partial_plans = {}
+    if preserve_partial_steps:
+        try:
+            partial_plans = {identity: _partial_guide_steps(block)
+                             for identity, block in partial_guides.items()}
+        except ValueError as exc:
+            raise GapGuideError(str(exc), pending_ids=pending) from None
+    elif any(block.step_count for block in partial_guides.values()):
         raise GapGuideError(
             'gap_guide_partial_source_requires_preservation',
             errors=tuple(f'preserve_existing_guide_rows:{block.gap_id}:{block.step_count}'
-                         for block in partial_guides) + before.errors,
+                         for block in partial_guides.values() if block.step_count) + before.errors,
             pending_ids=pending)
     if math.ceil(len(pending) / batch_size) > max_calls:
         raise GapGuideError('gap_guide_call_budget_exceeded', pending_ids=pending)
@@ -611,7 +682,8 @@ def complete_missing_gap_guides(
         outstanding = pending
         batch_rows = tuple(row_map[value] for value in requested)
         prompt = _prompt(batch_rows, lang=lang, context=context,
-                         min_steps=response_min_steps)
+                         min_steps=response_min_steps,
+                         partial_guides=partial_guides if preserve_partial_steps else None)
         calls_used += 1
         try:
             response = generate(prompt)
@@ -639,7 +711,14 @@ def complete_missing_gap_guides(
             raise GapGuideError('invalid_gap_guide_response', errors=errors,
                                 pending_ids=outstanding, calls_used=calls_used)
         validate_candidate(response, outstanding)
-        replacements.update((block.gap_id, block.raw) for block in blocks)
+        for block in blocks:
+            identity = block.gap_id
+            try:
+                replacements[identity] = (
+                    _complete_partial_guide(partial_guides[identity], partial_plans[identity], block)
+                    if identity in partial_plans else block.raw)
+            except ValueError as exc:
+                raise GapGuideError(str(exc), pending_ids=pending, calls_used=calls_used) from None
 
     # Replace only invalid, known guide spans. Existing valid guides and all
     # main-table bytes are copied directly from the source string.

@@ -2036,3 +2036,68 @@ def test_scoped_kpi_rebuild_retains_complete_source_schema(structural_applicatio
     sections['kpis'] = source.replace('تحقق القياس 1-1', 'TBD')
     assert application.rebuild_canonical_kpi_section(
         sections, 'ar', 'cyber', ['ECC', 'DCC', 'CCC'], preserve_provider=True)['rebuilt']
+
+@pytest.mark.parametrize('case', ['two-missing', 'two-batches', 'partial', 'changed-cell',
+                                  'duplicate-step', 'wrong-name', 'wrong-id', 'failed-last',
+                                  'spent-budget', 'duplicate-source'])
+def test_structural_gap_slot_uses_only_bound_guide_batches(
+        structural_application, monkeypatch, case):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from tests.test_pr146_gap_guides_integration import _gap_specs, _guide, _requested, _table
+
+    specs = _gap_specs(ids=range(10, 150, 10))[:12]
+    keys = ('gap_id', 'gap_name', 'description', 'priority', 'status')
+    main = _table(['#', 'الفجوة', 'الوصف', 'الأولوية', 'الحالة'],
+                  [[spec[k] for k in keys] for spec in specs])
+    wanted = ({row['gap_id'] for row in specs[4:]} if case in ('two-batches', 'failed-last') else
+              {specs[3]['gap_id'], specs[10]['gap_id']})
+    first_pending = next(spec for spec in specs if spec['gap_id'] in wanted)
+    partial = case in ('partial', 'changed-cell', 'duplicate-step', 'duplicate-source')
+    accepted = [_guide(spec) for spec in specs if spec['gap_id'] not in wanted]
+    source = '## 4. تحليل الفجوات\n\n' + main + '\n\n' + '\n\n'.join(accepted)
+    if partial:
+        original = _guide(first_pending, steps=2).replace(
+            'الأسبوع 2 من الربع الأول', '—')
+        if case == 'duplicate-source':
+            original = original.replace('| 2 |', '| 1 |')
+        source += '\n\n' + original.replace('\n\n', '\n\nملاحظة مصدرية مميزة.\n\n', 1)
+    sections = {'gaps': source}
+    calls = []
+    def respond(prompt, **kwargs):
+        manifest = _requested(prompt)
+        calls.append([row['gap_id'] for row in manifest])
+        if partial and first_pending['gap_id'] in calls[-1]:
+            assert 'ملاحظة مصدرية' in next(r for r in manifest if r['gap_id']==first_pending['gap_id'])['existing_guide']
+        reply = '\n\n'.join(_guide(row) for row in manifest)
+        if case == 'changed-cell':
+            reply = reply.replace('مالك الضبط السحابي', 'مالك مختلف', 1)
+        elif case == 'duplicate-step':
+            reply = reply.replace('| 2 |', '| 1 |', 1)
+        elif case == 'wrong-name':
+            reply = reply.replace(manifest[0]['gap_name'], 'اسم بديل', 1)
+        elif case == 'wrong-id':
+            reply = reply.replace('رقم ' + manifest[0]['gap_id'] + ':', 'رقم 999:', 1)
+        elif case == 'failed-last' and len(calls) == 2:
+            raise RuntimeError('provider unavailable')
+        return reply
+    monkeypatch.setattr(structural_application, 'generate_ai_content', respond)
+    ctx = _contract_context()
+    ctx['_pr146_gap_guide_state'] = {'calls_used': 4 if case == 'spent-budget' else 0}
+    if case in ('two-missing', 'two-batches', 'partial'):
+        assert _run_structural_repair(structural_application, sections, 'gaps', ctx)
+        restored = inspect_gap_guides(sections['gaps'])
+        assert restored.complete and restored.row_count == 12
+        assert main in sections['gaps'] and all(guide in sections['gaps'] for guide in accepted)
+        assert [i for group in calls for i in group] == [s['gap_id'] for s in specs if s['gap_id'] in wanted]
+        if partial:
+            assert 'ملاحظة مصدرية مميزة.' in sections['gaps']
+            assert 'الأسبوع 2 من الربع الأول' in restored.valid_guide_blocks[first_pending['gap_id']]
+        assert not _run_structural_repair(structural_application, sections, 'gaps', ctx)
+    else:
+        with pytest.raises(structural_application.RepairError):
+            _run_structural_repair(structural_application, sections, 'gaps', ctx)
+        assert sections['gaps'] == source
+        assert 'accepted_guide_blocks' not in ctx['_pr146_gap_guide_state']
+    assert len(calls) == (0 if case in ('spent-budget', 'duplicate-source') else
+                          2 if case in ('two-batches', 'failed-last') else 1)
+    assert ctx['_pr146_gap_guide_state']['calls_used'] == (4 if case == 'spent-budget' else len(calls))
