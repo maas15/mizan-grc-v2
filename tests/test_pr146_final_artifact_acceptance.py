@@ -23,6 +23,7 @@ import unicodedata
 
 import pytest
 import fitz
+from arabic_reshaper import reshape
 from bidi.algorithm import get_display
 from docx import Document
 
@@ -218,6 +219,14 @@ def _assert_actual_provider_tables(routes, sections, source_headers=None, source
                 # Mixed math and bidi punctuation can reorder within a PDF
                 # extraction, but no source character may disappear or move
                 # into another cell. Roadmap below additionally checks order.
+                if schema in source_headers:
+                    # The inverse bidi pass used by text extractors is lossy
+                    # for hyphenated numbers next to Arabic. A source step
+                    # such as "1-2" paints as "2-1" in that directional run.
+                    visual = get_display(reshape(source), base_dir='R')
+                    assert _pdf_cell_key(value) in (
+                        _pdf_cell_key(source), _pdf_cell_key(_pdf_logical_cell(visual)),
+                    ), (schema, row_number, column, value, source)
                 assert Counter(_pdf_cell_key(value)) == Counter(_pdf_cell_key(source)), {
                     'schema': schema, 'row': row_number, 'column': column,
                     'actual': value, 'expected': source,
