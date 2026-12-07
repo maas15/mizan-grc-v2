@@ -43425,21 +43425,129 @@ def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
     return True
 
 
+def _pr146_confidence_contract_defects(text, lang, generation_mode):
+    """Reuse final confidence gates; return codes without provider content."""
+    from release_engine_v3.document_quality_spec import check_risk_register_schema
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    defects = [code for code, _ in validate_confidence_richness(
+        {'confidence': text}, lang, generation_mode=generation_mode)]
+    # Preserve structural admission while accepting the existing complete
+    # six-column risk schema instead of the legacy owner-less five columns.
+    csf_header = re.compile(
+        r'^\|\s*#\s*\|\s*(?:Factor|العامل)\s*\|'
+        r'\s*(?:Description|Why it matters|الوصف|لماذا يهم)\s*\|'
+        r'\s*(?:Importance|الأهمية)\s*\|\s*$', re.IGNORECASE)
+    csf_rows = [cells for cells in _ts_table_rows(text, csf_header)
+                if len(cells) == 4 and cells[0].isdecimal() and int(cells[0]) > 0
+                and all(not _ts_is_placeholder(cell) for cell in cells[1:])]
+    if len(csf_rows) < max(_RICHNESS_MIN_CSF_ROWS, 5):
+        defects.append('confidence_csf_schema_incomplete')
+    _, risk_rows, schema_errors = _canonicalize_provider_tables(text, 'risk_register', lang=lang)
+    if not risk_rows or schema_errors:
+        defects.append('confidence_risk_schema_incomplete')
+    risk_defects, _ = check_risk_register_schema(text)
+    safe_risk_codes = {
+        'risk_count_invalid', 'risk_treatment_generic', 'risk_treatment_too_short',
+        'risk_treatment_missing_owner', 'risk_missing_control_family',
+        'risk_treatment_repeated',
+    }
+    defects.extend(code.split(':', 1)[0] if code.split(':', 1)[0] in safe_risk_codes
+                   else 'confidence_risk_model_invalid' for code in risk_defects)
+    return list(dict.fromkeys(defects))[:32]
+
+
+def _pr146_confidence_scalar_preservation_defect(original, candidate):
+    """Retain unambiguous valid score/current-level facts, not whole prose."""
+    from release_engine_v3.rel32_compiler import _MATURITY_LABEL_AR, _MATURITY_LABEL_EN
+
+    def scores(text):
+        values = set()
+        for match in _prcy65_confidence_score_regex().finditer(_strip_trace_comments(text)):
+            digits = re.search(r'(\d+)\s*%$', match.group(0)).group(1)
+            # Reuse the existing integer0–100 parser without permitting its
+            # three-digit match to consume a prefix of an invalid long value.
+            value = (_confidence_score_from_content({'confidence': 'درجة الثقة: ' + digits + '%'})
+                     if len(digits) <= 3 else None)
+            values.add(value)
+        return values
+
+    labels = {label.casefold(): level for mapping in (_MATURITY_LABEL_AR, _MATURITY_LABEL_EN)
+              for level, label in mapping.items()}
+    current_re = re.compile(
+        r'(?:مستوى[ \t]+النضج[ \t]+الحالي|النضج[ \t]+الحالي|المستوى[ \t]+الحالي'
+        r'|current[ \t]+maturity(?:[ \t]+level)?|current[ \t]+level)'
+        r'[ \t*:：=(]+(?:(?:is|هو)[ \t]+)?('
+        + '|'.join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+        + r')(?=$|[\s*.,;:!?،؛)])', re.IGNORECASE)
+
+    def current_levels(text):
+        return {labels[match.group(1).casefold()] for match in current_re.finditer(
+            _strip_trace_comments(text))}
+
+    for extract, code in (
+            (scores, 'source_confidence_score_changed'),
+            (current_levels, 'source_current_maturity_changed')):
+        accepted = {value for value in extract(original) if value is not None}
+        if len(accepted) == 1 and extract(candidate) != accepted:
+            return code
+    return None
+
+
+def _pr146_confidence_rows_preserved(original, candidate):
+    """Keep existing substantive CSF/risk cells; a missing owner may be added."""
+    from collections import Counter
+    for header, minimum in (
+            (r'^\|\s*#\s*\|\s*(?:Factor|العامل)\s*\|', 4),
+            (r'^\|\s*#\s*\|\s*(?:Risk|المخاطر|الخطر)\s*\|', 5)):
+        pattern = re.compile(header, re.IGNORECASE)
+        def rows(text):
+            result = []
+            for cells in _ts_table_rows(text, pattern):
+                if (len(cells) < minimum or not cells[0].isdecimal()
+                        or int(cells[0]) <= 0
+                        or any(_ts_is_placeholder(value) for value in cells[1:minimum])):
+                    continue
+                # The sixth risk cell is the existing owner when present.
+                size = minimum + int(minimum == 5 and len(cells) > 5
+                                     and not _ts_is_placeholder(cells[5]))
+                result.append(tuple(re.sub(r'\s+', ' ', value).strip()
+                                    for value in cells[:size]))
+            return result
+        before, after = rows(original), rows(candidate)
+        # Reserve an occurrence for every source row sharing the same facts,
+        # even when only some occurrences already have an owner.
+        required = Counter(row[:minimum] for row in before)
+        available = Counter(row[:minimum] for row in after)
+        if required - available:
+            return False
+        if minimum == 5:
+            owned = Counter(row for row in before if len(row) > minimum)
+            if owned - Counter(after):
+                return False
+    return True
+
+
 def _pr146_repair_structural_provider_section(
         sections, section_key, lang, context, *, validation_error=''):
     """Use the existing structural slot once, with scoped source admission."""
     from release_engine_v3.pr146_provider_contract import (
-        provider_contract_enabled, section_meets_provider_contract,
+        provider_contract_enabled, provider_section_contract_defects,
+        section_meets_provider_contract,
     )
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
     requested = _pr146_requested_framework_snapshot(context)
     selected = requested if requested is not None else context.get('frameworks')
     domain = context.get('domain')
-    if (section_key not in ('pillars', 'gaps', 'kpis')
+    if (section_key not in ('pillars', 'gaps', 'kpis', 'confidence')
             or not provider_contract_enabled(domain, lang, selected, context)):
         return False
+    is_confidence = section_key == 'confidence'
+    def complete(text):
+        if is_confidence:
+            return not _pr146_confidence_contract_defects(text, lang, context['generation_mode'])
+        return section_meets_provider_contract(section_key, text, lang)
     before = str(sections.get(section_key) or '')
-    if section_meets_provider_contract(section_key, before, lang):
+    if complete(before):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
     candidate = ai_repair_strategy_section(
@@ -43448,7 +43556,8 @@ def _pr146_repair_structural_provider_section(
         sector=context.get('sector') or 'Government',
         maturity=context.get('maturity_level') or context.get('maturity') or '',
         generation_mode=context['generation_mode'], request_context=context,
-        min_rows=PROVIDER_SECTION_MIN_ROWS[section_key],
+        min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
+                  if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
         org_structure_is_none=bool(context.get('org_structure_is_none')),
         validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                           'substantive values, original gap/KPI identities and valid guides. '
@@ -43456,9 +43565,18 @@ def _pr146_repair_structural_provider_section(
                           'Do not replace organisation-specific content with catalog text.'))
     trial = dict(sections)
     trial[section_key] = candidate
+    scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
+                     if is_confidence else None)
     reason = None
-    if not section_meets_provider_contract(section_key, candidate, lang):
-        reason = 'canonical_contract_incomplete'
+    if not complete(candidate):
+        defects = (_pr146_confidence_contract_defects(candidate, lang, context['generation_mode'])
+                   if is_confidence else provider_section_contract_defects(section_key, candidate, lang))
+        reason = 'canonical_contract_incomplete codes=' + ','.join(
+            defects or ['provider_contract_incomplete'])
+    elif scalar_defect:
+        reason = scalar_defect
+    elif is_confidence and not _pr146_confidence_rows_preserved(before, candidate):
+        reason = 'source_rows_removed_or_changed'
     elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
         reason = 'source_rows_removed_or_changed'
     elif not _pr146_structural_guides_preserved(before, candidate, section_key, lang):
@@ -60713,6 +60831,11 @@ def ai_repair_strategy_section(
             domain_context['code'], lang,
             selected_frameworks=domain_context.get('selected_frameworks'),
             request_context=contract_context))
+    canonical_confidence = (
+        section_key == 'confidence' and provider_contract_enabled(
+            domain_context['code'], lang,
+            selected_frameworks=domain_context.get('selected_frameworks'),
+            request_context=contract_context))
     schema_block = _AI_REPAIR_SECTION_SCHEMA.get(section_key, {}).get(
         "ar" if is_ar else "en", "")
     rules = domain_context.get("validation_rules", {}) or {}
@@ -60740,10 +60863,29 @@ def ai_repair_strategy_section(
             _min_rows_int = 0
         _min_csf_rows = max(_csf_floor, _min_rows_int)
         _min_risk_rows = max(_risk_floor, _min_rows_int)
+        if canonical_confidence:
+            from release_engine_v3.document_quality_spec import MIN_RISKS, MAX_RISKS
+            _min_csf_rows = max(_min_csf_rows, 5)
+            _min_risk_rows = max(_min_risk_rows, MIN_RISKS)
         schema_block = schema_block.format(
             min_csf_rows=_min_csf_rows,
             min_risk_rows=_min_risk_rows,
         )
+        if canonical_confidence:
+            schema_block = schema_block.replace(
+                'حيث NN عدد صحيح بين 40 و 95.',
+                'احتفظ بدرجة الثقة الحالية الصحيحة إذا كانت قيمة مئوية صحيحة واحدة '
+                'بين 0 و 100؛ لا تغيرها عند استكمال الأجزاء الناقصة. '
+                'عند غياب درجة صحيحة واضحة فقط، يكون NN عددًا صحيحًا بين 40 و 95.')
+            schema_block += (
+                f'\nلا يتجاوز سجل المخاطر {MAX_RISKS} صفوف، ولكل خطر معالجة محددة '
+                'ومالك معلوم وربط بعائلة ضوابط تدعمها الفجوات الفعلية والأطر المختارة. '
+                'اذكر صراحة مستوى النضج الحالي ثم مستوى النضج المستهدف خلال 12–24 شهرًا، '
+                'بإطار زمني محدد ومبررات وشروط تنفيذ مرتبطة بسياق المنظمة. '
+                'احتفظ بكل قيم عوامل النجاح والمخاطر وخطط المعالجة والمالكين الموجودة؛ '
+                'واحتفظ بقيمة النضج الحالي الصريح إذا كانت معروفة وواضحة، '
+                'مع السماح بإضافة مستوى النضج المستهدف والإطار الزمني المفقودين. '
+                'أكمل الحقائق الناقصة فقط ولا تستبدل الحقائق المعتمدة.')
     elif section_key == "kpis" and schema_block:
         # KPIs schema requires both a table-row floor AND a per-guide step
         # floor (since the KPI section embeds one assessment-guide block per
@@ -67947,18 +68089,21 @@ The confidence score is based on a comprehensive assessment of the organization'
                 if not text:
                     return text
                 import re
+                # Framework removal is line-local: never consume Markdown
+                # heading, paragraph, table-row or guide boundaries while
+                # trimming the whitespace left by an unselected framework.
                 for fw_name in sorted(unauthorized_names, key=len, reverse=True):
                     # Remove "per/وفق/حسب FRAMEWORK" references
-                    text = re.sub(r'(?:per|وفق|حسب|وفقاً ل|according to|aligned with|متوافق مع)\s+' + re.escape(fw_name) + r'(?:\s+\d+)?', '', text, flags=re.IGNORECASE)
+                    text = re.sub(r'(?:per|وفق|حسب|وفقاً ل|according to|aligned with|متوافق مع)[^\S\r\n]+' + re.escape(fw_name) + r'(?:[^\S\r\n]+\d+)?', '', text, flags=re.IGNORECASE)
                     # Remove "FRAMEWORK compliance/requirements/controls" references
-                    text = re.sub(re.escape(fw_name) + r'(?:\s+\d+)?\s+(?:compliance|requirements|controls|ضوابط|متطلبات|امتثال)', '', text, flags=re.IGNORECASE)
+                    text = re.sub(re.escape(fw_name) + r'(?:[^\S\r\n]+\d+)?[^\S\r\n]+(?:compliance|requirements|controls|ضوابط|متطلبات|امتثال)', '', text, flags=re.IGNORECASE)
                     # Remove standalone framework mentions (not inside "ISO 27001, NIST CSF" lists)
-                    text = re.sub(r'(?<!\w)' + re.escape(fw_name) + r'(?:\s+\d+)?(?:/| و| and |\s*,\s*)?' + r'(?!\w)', '', text, flags=re.IGNORECASE)
+                    text = re.sub(r'(?<!\w)' + re.escape(fw_name) + r'(?:[^\S\r\n]+\d+)?(?:/| و| and |[^\S\r\n]*,[^\S\r\n]*)?' + r'(?!\w)', '', text, flags=re.IGNORECASE)
                 # Clean up artifacts: double spaces, empty parentheses, orphaned commas
-                text = re.sub(r'\(\s*\)', '', text)
-                text = re.sub(r',\s*,', ',', text)
-                text = re.sub(r'\s{2,}', ' ', text)
-                text = re.sub(r'\|\s*\|', '| |', text)  # Fix empty table cells
+                text = re.sub(r'\([^\S\r\n]*\)', '', text)
+                text = re.sub(r',[^\S\r\n]*,', ',', text)
+                text = re.sub(r'[^\S\r\n]{2,}', ' ', text)
+                text = re.sub(r'\|[^\S\r\n]*\|', '| |', text)  # Fix empty table cells
                 return text
             
             for section_key in sections:
@@ -68252,6 +68397,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                 if _canonical_provider_contract and sec_key in ('pillars', 'gaps', 'kpis'):
                     if not section_meets_provider_contract(sec_key, content, lang_code):
                         broken[sec_key] = 'canonical_provider_contract_incomplete'
+                    continue
+                if _canonical_provider_contract and sec_key == 'confidence':
+                    defects = _pr146_confidence_contract_defects(
+                        content, lang_code, _generation_mode)
+                    if defects:
+                        broken[sec_key] = 'canonical_confidence_contract_incomplete codes=' + ','.join(defects)
                     continue
                 tables = _extract_md_tables(content)
                 _sec_group_reasons = []
@@ -68913,7 +69064,7 @@ The confidence score is based on a comprehensive assessment of the organization'
             _prompts = _SCHEMA_PROMPTS_AR if lang == 'ar' else _SCHEMA_PROMPTS_EN
             _ctx = dict(org=_org_v, domain=_domain_v, sector=_sector_v, fw=_fw_s)
             for _bsec, _reason in _struct_broken.items():
-                if _canonical_provider_contract and _bsec in ('pillars', 'gaps', 'kpis'):
+                if _canonical_provider_contract and _bsec in ('pillars', 'gaps', 'kpis', 'confidence'):
                     try:
                         if _pr146_repair_structural_provider_section(
                                 sections, _bsec, lang, _provider_contract_context,

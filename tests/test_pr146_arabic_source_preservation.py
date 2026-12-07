@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import secrets
+
 import pytest
 
 from release_engine.arabic_language_gate import (
@@ -110,8 +112,8 @@ def contract_application(monkeypatch, tmp_path):
                 'GROQ_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY'):
         monkeypatch.setenv(key, '')
     monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
-    monkeypatch.setenv('ADMIN_PASSWORD', 'test-admin-password')
-    monkeypatch.setenv('SECRET_KEY', 'test-secret-key')
+    monkeypatch.setenv('ADMIN_PASSWORD', secrets.token_urlsafe(32))
+    monkeypatch.setenv('SECRET_KEY', secrets.token_urlsafe(32))
     monkeypatch.setenv('DATABASE_URL', 'sqlite:///' + str(tmp_path / 'contract.db'))
     import app as application
     import requests
@@ -650,8 +652,8 @@ def structural_application(monkeypatch, tmp_path):
                 'GROQ_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY'):
         monkeypatch.setenv(key, '')
     monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
-    monkeypatch.setenv('ADMIN_PASSWORD', 'test-admin-password')
-    monkeypatch.setenv('SECRET_KEY', 'test-secret-key')
+    monkeypatch.setenv('ADMIN_PASSWORD', secrets.token_urlsafe(32))
+    monkeypatch.setenv('SECRET_KEY', secrets.token_urlsafe(32))
     monkeypatch.setenv('DATABASE_URL', 'sqlite:///' + str(tmp_path / 'structural.db'))
     import app as application
     monkeypatch.setattr(application, 'generate_ai_content', forbidden)
@@ -710,14 +712,19 @@ def _structural_api_prompt(application, monkeypatch, context, key='pillars'):
     """Reach the real API structural caller after parsing the initial response."""
     import re
     sections = _structural_sections()
+    section_header = (_CONTRACT_HEADERS[key] if key != 'confidence'
+                      else '| # | العامل | الوصف | الأهمية |')
+    if key == 'confidence':
+        sections[key] = _structural_confidence_fixture()
     sections[key] = sections[key].replace(
-        _CONTRACT_HEADERS[key], '| أعمدة غير مكتملة | القيمة |', 1)
+        section_header, '| أعمدة غير مكتملة | القيمة |', 1)
     order = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis', 'confidence')
     seed = '\n\n[SECTION]\n\n'.join(
         re.sub(r'^##\s*', f'## {number}. ', sections[name], count=1)
         for number, name in enumerate(order, 1))
     captured = []
-    headings = {'pillars': 'الركائز الاستراتيجية', 'kpis': 'مؤشرات الأداء الرئيسية'}
+    headings = {'pillars': 'الركائز الاستراتيجية', 'kpis': 'مؤشرات الأداء الرئيسية',
+                'confidence': 'تقييم الثقة والمخاطر'}
     def provider(prompt, language='en', **kwargs):
         if not captured:
             captured.append(('initial', prompt))
@@ -938,3 +945,312 @@ def test_structural_kpi_repair_can_complete_malformed_step_id(
     monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
     assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
     assert sections['kpis'] == candidate
+
+
+def _structural_confidence_fixture(*, trajectory=True, owner=True):
+    """Synthetic complete section; no live rejected response was available."""
+    lines = [
+        '## 7. تقييم الثقة والمخاطر', '', '**درجة الثقة:** 78%', '',
+        '### مبررات التقييم', '',
+        'تعكس مبررات التقييم فجوات التشغيل المعتمدة ونطاق الخدمات لدى الجهة. '
+        'مستوى النضج الحالي تطويري ويتطلب إثبات التنفيذ الفعلي للضوابط.', '',
+        '### عوامل النجاح الحرجة', '',
+        '| # | العامل | الوصف | الأهمية |', '|---|---|---|---|',
+    ]
+    lines += [f'| {i} | عامل نجاح {i} | متابعة أدلة الخدمة {i} وفق NCA ECC | عالٍ |'
+              for i in range(1, 6)]
+    lines += ['', '### المخاطر الرئيسية', '',
+              '| # | المخاطر | الاحتمالية | التأثير | خطة المعالجة |'
+              + (' المالك |' if owner else ''),
+              '|---|---|---|---|---|' + ('---|' if owner else '')]
+    lines += [f'| {i} | خطر الخدمة {i} | متوسط | عالٍ | اختبار استعادة الخدمة {i} وفق NCA DCC '
+              'مع توثيق أدلة النسخ الاحتياطي واعتماد مالك الخدمة ضمن خطة التعافي |'
+              + (f' مالك الخدمة {i} |' if owner else '') for i in range(1, 7)]
+    if trajectory:
+        lines += ['', '**مسار تطور النضج:** المستوى المستهدف محدد خلال 18 شهرًا '
+                  'بشرط تنفيذ المبادرات وتوفير الميزانية ومراجعة أدلة NCA CCC.']
+    return '\n'.join(lines)
+
+
+@pytest.mark.parametrize('omit_mode', [False, True])
+def test_structural_confidence_actual_api_requests_complete_contract(
+        structural_application, monkeypatch, omit_mode):
+    context = _contract_context()
+    if omit_mode:
+        context.pop('generation_mode')
+    prompt, calls = _structural_api_prompt(
+        structural_application, monkeypatch, context, key='confidence')
+    for required in ('**درجة الثقة:** NN%', '### مبررات التقييم',
+                     '| خطة المعالجة | المالك |', '12–24',
+                     '<existing_section>', '</existing_section>'):
+        assert required in prompt
+    assert 'صفان حقيقيان على الأقل' not in prompt
+    assert 'بحد أدنى 5 صفوف' in prompt
+    assert len([item for item in calls if item[0] == 'confidence']) == 1
+
+
+def test_structural_confidence_legacy_api_prompt_unchanged(
+        structural_application, monkeypatch):
+    prompt, _ = _structural_api_prompt(
+        structural_application, monkeypatch,
+        _contract_context(generation_mode='drafting'), key='confidence')
+    assert 'صفان حقيقيان على الأقل في كل جدول' in prompt
+    assert '**درجة الثقة:** NN%' not in prompt
+
+
+def test_structural_confidence_complete_source_noop(structural_application):
+    import copy
+    sections = {'confidence': _structural_confidence_fixture()}
+    before = copy.deepcopy(sections)
+    assert structural_application.validate_confidence_richness(
+        sections, 'ar', generation_mode='consulting') == []
+    from release_engine_v3.document_quality_spec import check_risk_register_schema
+    assert check_risk_register_schema(sections['confidence'])[0] == []
+    assert not _run_structural_repair(
+        structural_application, sections, 'confidence', _contract_context())
+    assert sections == before
+
+
+@pytest.mark.parametrize('old_owner', [True, False])
+def test_structural_confidence_completes_actual_richness_contract_in_one_call(
+        structural_application, monkeypatch, old_owner):
+    import copy
+    source = _structural_confidence_fixture(trajectory=False, owner=old_owner)
+    sections = {'confidence': source, 'vision': 'unchanged source outside repair'}
+    before, calls = copy.deepcopy(sections), []
+    candidate = _structural_confidence_fixture()
+    assert [code for code, _ in structural_application.validate_confidence_richness(
+        sections, 'ar', generation_mode='consulting')] == [
+            'confidence_maturity_trajectory_missing']
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    assert _run_structural_repair(
+        structural_application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1
+    assert source in calls[0]
+    assert sections['confidence'] == candidate
+    assert sections['vision'] == before['vision']
+    assert structural_application.validate_confidence_richness(
+        sections, 'ar', generation_mode='consulting') == []
+
+
+@pytest.mark.parametrize('missing', [
+    'score', 'justification', 'trajectory', 'risk-row', 'owner', 'risk-over-limit',
+])
+def test_structural_confidence_incomplete_candidate_keeps_exact_entry_source(
+        structural_application, monkeypatch, missing):
+    import copy
+    source = _structural_confidence_fixture(trajectory=False)
+    sections = {'confidence': source}
+    before, calls = copy.deepcopy(sections), []
+    candidate = _structural_confidence_fixture()
+    if missing == 'score':
+        candidate = candidate.replace('**درجة الثقة:** 78%', '')
+    elif missing == 'justification':
+        candidate = candidate.replace('مبررات', 'تفاصيل')
+    elif missing == 'trajectory':
+        candidate = _structural_confidence_fixture(trajectory=False)
+    elif missing == 'owner':
+        candidate = _structural_confidence_fixture(owner=False)
+    elif missing == 'risk-over-limit':
+        row = next(line for line in candidate.splitlines() if line.startswith('| 6 | خطر الخدمة'))
+        candidate = candidate.replace(row, '\n'.join([row] + [
+            row.replace('6', str(i)) for i in (7, 8, 9)]))
+    else:
+        candidate = '\n'.join(line for line in candidate.splitlines()
+                              if not line.startswith(('| 5 | خطر الخدمة', '| 6 | خطر الخدمة')))
+    from release_engine_v3.document_quality_spec import check_risk_register_schema
+    assert (structural_application.validate_confidence_richness(
+        {'confidence': candidate}, 'ar', generation_mode='consulting')
+        or check_risk_register_schema(candidate)[0])
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    with pytest.raises(structural_application.RepairError) as raised:
+        _run_structural_repair(
+            structural_application, sections, 'confidence', _contract_context())
+    assert raised.value.section == 'confidence'
+    assert 'canonical_contract_incomplete' in str(raised.value)
+    assert len(calls) == 1 and sections == before
+
+
+@pytest.mark.parametrize('old,new', [
+    ('متابعة أدلة الخدمة 1', 'متابعة بديلة غير معتمدة'),
+    ('اختبار استعادة الخدمة 1', 'معالجة بديلة غير معتمدة'),
+    ('مالك الخدمة 1', 'مالك آخر غير معتمد'),
+])
+def test_structural_confidence_preserves_existing_success_and_risk_facts(
+        structural_application, monkeypatch, old, new):
+    import copy
+    sections = {'confidence': _structural_confidence_fixture(trajectory=False)}
+    before, calls = copy.deepcopy(sections), []
+    candidate = _structural_confidence_fixture().replace(old, new)
+    assert structural_application.validate_confidence_richness(
+        {'confidence': candidate}, 'ar', generation_mode='consulting') == []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    with pytest.raises(structural_application.RepairError,
+                       match='source_rows_removed_or_changed'):
+        _run_structural_repair(
+            structural_application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1 and sections == before
+
+
+def test_structural_confidence_does_not_reuse_one_risk_for_two_source_rows(
+        structural_application, monkeypatch):
+    candidate = _structural_confidence_fixture()
+    source = _structural_confidence_fixture(trajectory=False)
+    with_owner = next(line for line in source.splitlines() if line.startswith('| 1 | خطر'))
+    without_owner = with_owner.rsplit('|', 2)[0] + ' |'
+    source = source.replace(with_owner, without_owner + '\n' + with_owner)
+    sections = {'confidence': source}
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
+
+    with pytest.raises(structural_application.RepairError, match='source_rows_removed_or_changed'):
+        _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': source}
+
+    # A second row with the same risk facts can supply a missing owner.
+    # Its order relative to the row with the original owner is immaterial.
+    other_owner = with_owner.replace('مالك الخدمة 1 |', 'مالك بديل |')
+    for first, second in ((with_owner, other_owner), (other_owner, with_owner)):
+        separate_matches = candidate.replace(with_owner, first + '\n' + second)
+        assert structural_application._pr146_confidence_rows_preserved(source, separate_matches)
+
+
+@pytest.mark.parametrize('changes', [
+    {'generation_mode': 'drafting'}, {'generation_mode': 'assurance'},
+    {'requested_frameworks': []}, {'document_type': 'summary'},
+])
+def test_structural_confidence_scoped_out_source_unchanged(structural_application, changes):
+    sections = {'confidence': _structural_confidence_fixture(trajectory=False)}
+    before = dict(sections)
+    assert not _run_structural_repair(
+        structural_application, sections, 'confidence', _contract_context(**changes))
+    assert sections == before
+
+
+@pytest.mark.parametrize('scoped,owner,trajectory,expected', [
+    (True, True, True, True), (True, True, False, False),
+    (True, False, True, False), (False, False, True, True),
+])
+def test_structural_confidence_actual_detector_accepts_complete_owned_schema(
+        structural_application, scoped, owner, trajectory, expected):
+    """Execute the actual nested structural detector, retaining real validators."""
+    import ast
+    from pathlib import Path
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    application = structural_application
+    source = Path(application.__file__).read_text()
+    api = next(node for node in ast.parse(source).body
+               if isinstance(node, ast.FunctionDef) and node.name == 'api_generate_strategy')
+    detector = next(node for node in ast.walk(api)
+                    if isinstance(node, ast.FunctionDef) and node.name == '_validate_strategy_structure')
+    namespace = dict(vars(application), _canonical_provider_contract=scoped,
+                     _generation_mode='consulting',
+                     section_meets_provider_contract=section_meets_provider_contract)
+    exec(compile(ast.Module(body=[detector], type_ignores=[]), application.__file__, 'exec'), namespace)
+    sections = {'confidence': _structural_confidence_fixture(owner=owner, trajectory=trajectory)}
+    before = dict(sections)
+    passed, broken = namespace['_validate_strategy_structure'](sections, 'ar')
+    assert passed is expected
+    assert ('confidence' not in broken) is expected
+    assert sections == before
+
+
+@pytest.mark.parametrize('key', ['pillars', 'gaps', 'kpis'])
+def test_structural_contract_diagnostic_uses_actual_schema_without_content(
+        structural_application, monkeypatch, key):
+    sections, _ = _structural_deficient_source(key)
+    original = dict(sections)
+    candidate = '## قسم اختبار\n\nPRIVATE_PROVIDER_CELL_NEVER_LOG\n' + 'محتوى ناقص. ' * 30
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    with pytest.raises(structural_application.RepairError) as raised:
+        _run_structural_repair(structural_application, sections, key, _contract_context())
+    message = str(raised.value)
+    assert f'rel32_provider_schema:{key}:missing_table' in message
+    assert 'PRIVATE_PROVIDER_CELL_NEVER_LOG' not in message
+    assert len(message) < 2000
+    assert len(calls) == 1 and sections == original
+
+
+def test_structural_contract_diagnostic_reports_kpi_model_category_only():
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+    from release_engine_v3.rel32_compiler import validate_provider_strategy_sections
+    sections = _structural_sections()
+    text = sections['kpis'].replace('÷', 'عملية غير صالحة').replace('/', 'عملية غير صالحة').replace('×', 'عملية غير صالحة')
+    assert not validate_provider_strategy_sections({'kpis': text}).get('kpis')
+    assert not section_meets_provider_contract('kpis', text)
+    codes = provider_section_contract_defects('kpis', text)
+    assert 'kpi_row_schema_invalid' in codes
+    assert all('عملية غير صالحة' not in code for code in codes)
+    assert len(codes) <= 32
+
+
+@pytest.mark.parametrize('old,new,reason', [
+    ('**درجة الثقة:** 78%', '**درجة الثقة:** 90%', 'source_confidence_score_changed'),
+    ('مستوى النضج الحالي تطويري', 'مستوى النضج الحالي مُدار', 'source_current_maturity_changed'),
+])
+def test_confidence_scalar_source_change_is_refused_before_assignment(
+        structural_application, monkeypatch, old, new, reason):
+    from release_engine_v3.document_quality_spec import check_risk_register_schema
+    sections = {'confidence': _structural_confidence_fixture(trajectory=False)}
+    original, calls = dict(sections), []
+    candidate = _structural_confidence_fixture().replace(old, new)
+    # These were genuine preservation gaps: all earlier admission checks pass.
+    assert structural_application.validate_confidence_richness(
+        {'confidence': candidate}, 'ar', generation_mode='consulting') == []
+    assert check_risk_register_schema(candidate)[0] == []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    with pytest.raises(structural_application.RepairError, match=reason):
+        _run_structural_repair(
+            structural_application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1 and sections == original
+
+
+@pytest.mark.parametrize('score', [0, 78, 100])
+def test_confidence_scalar_source_preserved_with_new_target_projection(
+        structural_application, monkeypatch, score):
+    source = _structural_confidence_fixture(trajectory=False).replace('78%', f'{score}%')
+    candidate = _structural_confidence_fixture().replace('78%', f'{score}%')
+    sections, calls = {'confidence': source}, []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    assert _run_structural_repair(
+        structural_application, sections, 'confidence', _contract_context())
+    assert sections['confidence'] == candidate and len(calls) == 1
+    assert 'درجة الثقة الحالية الصحيحة' in calls[0]
+    assert 'النضج الحالي الصريح' in calls[0]
+    assert source in calls[0]
+
+
+@pytest.mark.parametrize('case', [
+    'missing-score', 'invalid-score', 'ambiguous-score',
+    'missing-current', 'unrecognized-current', 'ambiguous-current',
+])
+def test_confidence_scalar_source_missing_or_unaccepted_fact_can_be_completed(
+        structural_application, monkeypatch, case):
+    source = _structural_confidence_fixture(trajectory=False)
+    if case == 'missing-score':
+        source = source.replace('**درجة الثقة:** 78%', '')
+    elif case == 'invalid-score':
+        source = source.replace('**درجة الثقة:** 78%', '**درجة الثقة:** 200%')
+    elif case == 'ambiguous-score':
+        source += '\n\nدرجة الثقة: 90%'
+    elif case == 'missing-current':
+        source = source.replace('مستوى النضج الحالي تطويري', 'لم يوثق تقييم نضج سابق')
+    elif case == 'unrecognized-current':
+        source = source.replace('مستوى النضج الحالي تطويري', 'مستوى النضج الحالي غير معروف')
+    else:
+        source += '\n\nمستوى النضج الحالي مُدار'
+    candidate, calls = _structural_confidence_fixture(), []
+    sections = {'confidence': source}
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or candidate)
+    assert _run_structural_repair(
+        structural_application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1 and sections['confidence'] == candidate

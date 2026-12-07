@@ -252,6 +252,43 @@ def provider_pillar_contract_defects(text, lang='ar'):
     return list(dict.fromkeys(defects))[:32]
 
 
+def provider_section_contract_defects(section_key, text, lang='ar'):
+    """Bounded diagnostic codes only; the existing predicate still decides.
+
+    Do not expose DQS suffixes: those can contain provider cell values.
+    KPI checks use the same temporary inspection view as the predicate.
+    """
+    import re
+    if section_key == 'pillars':
+        diagnostics = provider_pillar_contract_defects(text, lang)
+    else:
+        diagnostics = list(validate_provider_strategy_sections(
+            {section_key: text}, lang=lang).get(section_key, []))
+    # Compiler codes contain schema identifiers and optional numeric counts,
+    # not headings or cells. Reject any future unrecognized diagnostic shape.
+    safe = [code for code in diagnostics if re.fullmatch(
+        r'(?:rel32_provider_schema:[a-z_]+(?::[a-z_]+)?(?::[0-9]+)?'
+        r'|pillar_[a-z_]+(?::[0-9]+)?|weak_pillar_description|missing_evidence_artifact)',
+        str(code))]
+    if section_key == 'kpis':
+        _, rows, _ = _canonicalize_provider_tables(text, 'kpi_main', lang=lang)
+        keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
+        labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
+        inspection = '\n'.join([
+            '| ' + ' | '.join(labels[key] for key in keys) + ' |',
+            '|---|---|---|---|---|---|---|',
+            *('| ' + ' | '.join(row[key].replace('|', r'\|') for key in keys) + ' |'
+              for _, row in rows),
+        ])
+        for code, defects in (
+                ('kpi_duplicate_metric_labels', check_duplicate_metric_labels(text, canonical_kpis=text)),
+                ('kpi_row_schema_invalid', check_kpi_row_schema(inspection)),
+                ('kpi_semantic_invalid', check_kpi_semantic_defects(text))):
+            if defects:
+                safe.append(code)
+    return list(dict.fromkeys(safe))[:32]
+
+
 def section_meets_provider_contract(section_key, text, lang='ar'):
     """Check the same source schema/minima; keep independent gates separate.
 
