@@ -848,22 +848,25 @@ def _run_structural_repair(application, sections, key, context):
         validation_error='existing structural section is incomplete')
 
 
-def _structural_api_prompt(application, monkeypatch, context, key='pillars'):
+def _structural_api_prompt(application, monkeypatch, context, key='pillars', source=None):
     """Reach the real API structural caller after parsing the initial response."""
     import re
     sections = _structural_sections()
-    section_header = (_CONTRACT_HEADERS[key] if key != 'confidence'
-                      else '| # | العامل | الوصف | الأهمية |')
-    if key == 'confidence':
-        sections[key] = _structural_confidence_fixture()
-    sections[key] = sections[key].replace(
-        section_header, '| أعمدة غير مكتملة | القيمة |', 1)
+    if source is not None:
+        sections[key] = source
+    else:
+        section_header = (_CONTRACT_HEADERS[key] if key != 'confidence'
+                          else '| # | العامل | الوصف | الأهمية |')
+        if key == 'confidence':
+            sections[key] = _structural_confidence_fixture()
+        sections[key] = sections[key].replace(
+            section_header, '| أعمدة غير مكتملة | القيمة |', 1)
     order = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis', 'confidence')
     seed = '\n\n[SECTION]\n\n'.join(
         re.sub(r'^##\s*', f'## {number}. ', sections[name], count=1)
         for number, name in enumerate(order, 1))
     captured = []
-    headings = {'pillars': 'الركائز الاستراتيجية', 'kpis': 'مؤشرات الأداء الرئيسية',
+    headings = {'pillars': 'الركائز الاستراتيجية', 'gaps': 'تحليل الفجوات', 'kpis': 'مؤشرات الأداء الرئيسية',
                 'confidence': 'تقييم الثقة والمخاطر'}
     def provider(prompt, language='en', **kwargs):
         if not captured:
@@ -1499,3 +1502,102 @@ def test_missing_risk_control_family_identifies_only_affected_row_without_source
     monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: linked)
     assert _run_structural_repair(app, source, 'confidence', _contract_context())
     assert source['confidence'] == linked
+
+
+@pytest.mark.parametrize('mutation', [None, 'reuse-id', 'wrong-name', 'missing-guide', 'short-guide'])
+def test_structural_extends_four_gap_rows_without_regenerating_source(
+        structural_application, monkeypatch, mutation):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from tests.test_pr146_gap_guides import _main, _guide
+
+    source, _ = _main(4)
+    source += '\n\nملاحظة مصدرية تخص الجهة.\n\n' + _guide('1', 'فجوة سحابية مستقلة 1', steps=1)
+    full, names = _main(10)
+    table_lines = full.splitlines()
+    additions = '\n'.join(table_lines[:4] + table_lines[8:])
+    guides = [_guide(key, name) for key, name in names.items() if key != '1']
+    if mutation == 'reuse-id':
+        additions = additions.replace('| 5 |', '| 4 |', 1)
+    if mutation == 'wrong-name':
+        guides[0] = guides[0].replace('فجوة سحابية مستقلة 2', 'اسم مختلف')
+    if mutation == 'missing-guide':
+        guides = guides[1:]
+    if mutation == 'short-guide':
+        guides[0] = _guide('2', names['2'], steps=3)
+    sections = {'gaps': source}
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or additions + '\n\n' + '\n\n'.join(guides))
+    if mutation:
+        with pytest.raises(structural_application.RepairError):
+            _run_structural_repair(structural_application, sections, 'gaps', _contract_context())
+        assert sections['gaps'] == source
+    else:
+        assert _run_structural_repair(structural_application, sections, 'gaps', _contract_context())
+        result = inspect_gap_guides(sections['gaps'])
+        assert result.complete and result.row_count == 10
+        accepted = inspect_gap_guides(source)
+        assert tuple(row.raw for row in result.rows[:4]) == tuple(row.raw for row in accepted.rows)
+        assert result.valid_guide_blocks['1'] == accepted.valid_guide_blocks['1']
+        assert 'ملاحظة مصدرية تخص الجهة.' in sections['gaps']
+    assert len(calls) == 1 and 'أرجع الإضافات فقط' in calls[0]
+    assert source in calls[0]
+
+
+def test_structural_kpi_repairs_missing_guides_when_all_main_rows_are_valid(
+        structural_application, monkeypatch):
+    sections = _structural_sections()
+    full = sections['kpis']
+    sections['kpis'] = full.split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or full)
+    assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert sections['kpis'] == full and len(calls) == 1
+    assert 'تصنيف البيانات' in calls[0] and 'مخاطر الموردين' in calls[0]
+
+
+def test_provider_kpi_contract_binds_duplicate_check_to_typed_main_table():
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    original = _structural_sections()['kpis']
+    _, rows, _ = _canonicalize_provider_tables(original, 'kpi_main', lang='ar')
+    first = rows[0][1]['indicator']
+    second = rows[1][1]['indicator']
+    # A preliminary note that resembles the legacy detector's first header
+    # must neither create false duplicates nor hide duplicates in the main table.
+    note = '| # | وصف الملاحظة |\n|---|---|\n| 1 | MTTD |\n| 2 | MTTD |\n\n'
+    assert 'kpi_duplicate_metric_labels' not in provider_section_contract_defects('kpis', note + original)
+    defects = provider_section_contract_defects('kpis', note + original.replace(second, first))
+    assert 'kpi_duplicate_metric_labels' in defects
+    assert any(code.startswith('kpi_duplicate_family:') for code in defects)
+    assert all(first not in code for code in defects)
+
+
+def test_kpi_framework_qualification_preserves_distinct_measurements():
+    from release_engine.kpi_model import resolve_kpi_canonical_family
+    assert resolve_kpi_canonical_family('تغطية تشفير السجلات وفق DCC') == 'encryption'
+    assert resolve_kpi_canonical_family('تغطية تصنيف السجلات وفق DCC') == 'data_classification'
+    assert resolve_kpi_canonical_family('امتثال ضوابط DCC') == 'compliance'
+    assert resolve_kpi_canonical_family('تطبيق ضوابط ECC') == 'compliance'
+    assert resolve_kpi_canonical_family('تغطية تشفير النسخ وفق ECC') == 'encryption'
+
+@pytest.mark.parametrize('key', ['gaps', 'kpis'])
+def test_scoped_api_does_not_insert_template_guides_before_structural_repair(
+        structural_application, monkeypatch, key):
+    import re
+    from tests.test_pr146_gap_guides import _main
+    if key == 'gaps':
+        source, _ = _main(4)
+    else:
+        source = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
+    prompt, calls = _structural_api_prompt(
+        structural_application, monkeypatch, _contract_context(), key, source)
+    included = prompt.split('<existing_section>')[-1].split('</existing_section>')[0]
+    assert not re.search(r'^#### دليل (?:تقييم|تنفيذ|تطبيق|معالجة)', included, re.M)
+    assert len([entry for entry in calls if entry[0] == key]) == 1
+    source_rows = [line for line in source.splitlines() if line.startswith('|')]
+    included_rows = [line for line in included.splitlines() if line.startswith('|')]
+    assert included_rows == source_rows
+    if key == 'gaps':
+        assert 'أرجع الإضافات فقط' in prompt

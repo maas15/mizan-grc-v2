@@ -103,10 +103,17 @@ def resolve_kpi_canonical_family(name: str) -> Optional[str]:
     for fam, toks in _KPI_CANONICAL_FAMILY_TOKENS.items():
         if fam in ('soc_mttd', 'incident_response_mttr'):
             continue
+        # A framework code can qualify a specific measurement (for
+        # example, DCC encryption or ECC identity coverage). An explicit
+        # compliance label still takes precedence; a bare code is a fallback.
+        if fam == 'compliance' and not ('امتثال' in low or 'compliance' in low):
+            continue
         if fam == 'backup_dr' and not backup_scope:
             continue
         if any(tok in low or tok in n for tok in toks):
             return fam
+    if re.search(r'(?<![a-z0-9])(?:ecc|dcc)(?![a-z0-9])', low):
+        return 'compliance'
     try:
         from cyber_board_ready_prcy88 import _detect_kpi_family
         prcy = _detect_kpi_family(n)

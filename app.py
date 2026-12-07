@@ -43327,6 +43327,65 @@ def _pr146_trace_repair_preserves_source(original, candidate, reference, lang):
             and retained(counts(valid_gaps), counts(new_gaps)))
 
 
+def _pr146_kpi_guide_sources(text, lang):
+    """Bind provider-authored assessment steps and formulas to their exact KPI."""
+    from collections import Counter
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+
+    def normalized(value):
+        return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
+
+    action_header = re.compile(
+        r'^\|\s*(?:الخطوة|Step)\s*\|\s*(?:الإجراء|Action)\s*\|'
+        r'\s*(?:الأداة\s*/\s*النظام|النظام\s*/\s*الأداة|الأداة|Tool\s*/\s*System|Tool)\s*\|'
+        r'\s*(?:المسؤول|Owner)\s*\|\s*(?:الناتج|المخرج|المخرجات|Output)\s*\|\s*$',
+        re.IGNORECASE)
+
+    # Bind actual main rows, retaining their original IDs. Formula
+    # companion rows and merely numbered headings supply no authority.
+    _, rows, _ = _canonicalize_provider_tables(
+        text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+    counts = Counter(row['row_num'] for _, row in rows)
+    main = {row['row_num']: row for _, row in rows if counts[row['row_num']] == 1}
+    result = {}
+    for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
+        group = 'num_ar' if match.group('num_ar') else 'num_en'
+        identity = match.group(group)
+        row = main.get(identity)
+        title = text[match.end(group):match.end()].lstrip(' :：-–')
+        if row is None or normalized(title) != normalized(row['indicator']):
+            continue
+        boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
+        end = match.end() + boundary.start() if boundary else len(text)
+        block = text[match.start():end].strip()
+        actions = list(_ts_table_rows(block, action_header))
+        steps = {}
+        for cells in actions:
+            if len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0:
+                continue
+            facts = {i: normalized(cell) for i, cell in enumerate(cells[1:], 1)
+                     if not _ts_is_placeholder(cell)}
+            steps.setdefault(cells[0], []).append(facts)
+        formula = re.search(r'^(?:الصيغة|Formula)\s*:\s*(.+)$',
+                            re.sub(r'[*`]', '', block), re.MULTILINE | re.IGNORECASE)
+        complete = (len(actions) >= 4 and len(steps) == len(actions)
+                    and all(len(values) == 1 and len(values[0]) == 4
+                            for values in steps.values())
+                    and formula is not None
+                    and normalized(formula.group(1)) == normalized(row['formula']))
+        result.setdefault((identity, normalized(row['indicator'])), []).append(
+            {'raw': normalized(block), 'steps': steps, 'complete': complete})
+    return len(rows), result
+
+
+def _pr146_kpi_guides_complete(text, lang):
+    count, guides = _pr146_kpi_guide_sources(text, lang)
+    return (count > 0 and len(guides) == count
+            and len(_KPI_GUIDES_HEADING_RE.findall(text)) == 1
+            and len(_PER_KPI_GUIDE_HEADING_RE.findall(text)) == count
+            and all(len(blocks) == 1 and blocks[0]['complete'] for blocks in guides.values()))
+
+
 def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
     """Retain valid source IDs and guides; allow incomplete guides to finish."""
     def normalized(value):
@@ -43358,50 +43417,8 @@ def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
     if section_key != 'kpis':
         return True
 
-    action_header = re.compile(
-        r'^\|\s*(?:الخطوة|Step)\s*\|\s*(?:الإجراء|Action)\s*\|'
-        r'\s*(?:الأداة\s*/\s*النظام|النظام\s*/\s*الأداة|الأداة|Tool\s*/\s*System|Tool)\s*\|'
-        r'\s*(?:المسؤول|Owner)\s*\|\s*(?:الناتج|المخرج|المخرجات|Output)\s*\|\s*$',
-        re.IGNORECASE)
-
-    def guide_sources(text):
-        # Bind actual main rows, retaining their original IDs. Formula
-        # companion rows and merely numbered headings supply no authority.
-        _, rows, _ = _canonicalize_provider_tables(
-            text, 'kpi_main', lang=lang, preserve_row_numbers=True)
-        counts = Counter(row['row_num'] for _, row in rows)
-        main = {row['row_num']: row for _, row in rows if counts[row['row_num']] == 1}
-        result = {}
-        for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
-            group = 'num_ar' if match.group('num_ar') else 'num_en'
-            identity = match.group(group)
-            row = main.get(identity)
-            title = text[match.end(group):match.end()].lstrip(' :：-–')
-            if row is None or normalized(title) != normalized(row['indicator']):
-                continue
-            boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
-            end = match.end() + boundary.start() if boundary else len(text)
-            block = text[match.start():end].strip()
-            actions = list(_ts_table_rows(block, action_header))
-            steps = {}
-            for cells in actions:
-                if len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0:
-                    continue
-                facts = {i: normalized(cell) for i, cell in enumerate(cells[1:], 1)
-                         if not _ts_is_placeholder(cell)}
-                steps.setdefault(cells[0], []).append(facts)
-            formula = re.search(r'^(?:الصيغة|Formula)\s*:\s*(.+)$',
-                                re.sub(r'[*`]', '', block), re.MULTILINE | re.IGNORECASE)
-            complete = (len(actions) >= 4 and len(steps) == len(actions)
-                        and all(len(values) == 1 and len(values[0]) == 4
-                                for values in steps.values())
-                        and formula is not None
-                        and normalized(formula.group(1)) == normalized(row['formula']))
-            result.setdefault((identity, normalized(row['indicator'])), []).append(
-                {'raw': normalized(block), 'steps': steps, 'complete': complete})
-        return result
-
-    before, after = guide_sources(original), guide_sources(candidate)
+    _, before = _pr146_kpi_guide_sources(original, lang)
+    _, after = _pr146_kpi_guide_sources(candidate, lang)
     for identity, blocks in before.items():
         # Incomplete/duplicate blocks are not frozen as valid guides. Their
         # known action cells remain tied to the original main-row identity.
@@ -43550,11 +43567,19 @@ def _pr146_repair_structural_provider_section(
     def complete(text):
         if is_confidence:
             return not _pr146_confidence_contract_defects(text, lang, context['generation_mode'])
+        if section_key == 'kpis' and not _pr146_kpi_guides_complete(text, lang):
+            return False
         return section_meets_provider_contract(section_key, text, lang)
     before = str(sections.get(section_key) or '')
     if complete(before):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
+    gap_extension = None
+    if section_key == 'gaps':
+        from release_engine_v3.pr146_gap_guides import (
+            gap_table_extension_source, merge_gap_table_extension,
+        )
+        gap_extension = gap_table_extension_source(before, PROVIDER_SECTION_MIN_ROWS['gaps'])
     candidate = ai_repair_strategy_section(
         section_key=section_key, sections=sections, lang=lang,
         domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
@@ -43563,11 +43588,14 @@ def _pr146_repair_structural_provider_section(
         generation_mode=context['generation_mode'], request_context=context,
         min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
                   if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
+        gap_table_extension=gap_extension,
         org_structure_is_none=bool(context.get('org_structure_is_none')),
         validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                           'substantive values, original gap/KPI identities and valid guides. '
                           'Complete missing guide cells without rewriting existing action facts. '
                           'Do not replace organisation-specific content with catalog text.'))
+    if gap_extension:
+        candidate = merge_gap_table_extension(before, candidate, gap_extension)
     trial = dict(sections)
     trial[section_key] = candidate
     scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
@@ -43576,6 +43604,8 @@ def _pr146_repair_structural_provider_section(
     if not complete(candidate):
         defects = (_pr146_confidence_contract_defects(candidate, lang, context['generation_mode'])
                    if is_confidence else provider_section_contract_defects(section_key, candidate, lang))
+        if section_key == 'kpis' and not _pr146_kpi_guides_complete(candidate, lang):
+            defects.append('kpi_guide_coverage_incomplete')
         reason = 'canonical_contract_incomplete codes=' + ','.join(
             defects or ['provider_contract_incomplete'])
     elif scalar_defect:
@@ -49149,11 +49179,15 @@ def _prcy66_presave_canonical_repair_pipeline(
                 refine_kpi_assessment_quality_issues,
                 repair_kpi_assessment_guides_for_sections,
             )
-            sections, _kpi_guide_diag = (
-                repair_kpi_assessment_guides_for_sections(
-                    sections, lang=lang,
-                    backend={'domain': dcode, 'lang': lang}))
-            _content = _prcy66_rebuild_canonical_content(sections, _content)
+            from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+            scope = dict(request_context, generation_mode=generation_mode, doc_subtype=doc_subtype)
+            if provider_contract_enabled(dcode, lang, selected_frameworks, scope):
+                _kpi_guide_diag = {'section_present_after': _pr146_kpi_guides_complete(
+                    sections.get('kpis') or '', lang)}
+            else:
+                sections, _kpi_guide_diag = repair_kpi_assessment_guides_for_sections(
+                    sections, lang=lang, backend={'domain': dcode, 'lang': lang})
+                _content = _prcy66_rebuild_canonical_content(sections, _content)
         except Exception:  # noqa: BLE001
             pass
         _refined = list(_prcy76_diag.get('final_refined_issues') or [])
@@ -60815,7 +60849,8 @@ def ai_repair_strategy_section(
         validation_error: str = "",
         min_rows: int = None,
         org_structure_is_none: bool = False,
-        request_context: dict = None) -> str:
+        request_context: dict = None,
+        gap_table_extension=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62242,6 +62277,10 @@ def ai_repair_strategy_section(
                 "needed to resolve the stated defects while respecting "
                 "the section schema and domain-isolation rules."
             )
+
+    if canonical_contract and section_key == 'gaps' and gap_table_extension:
+        from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt
+        prompt += '\n\n' + gap_table_extension_prompt(gap_table_extension[1], min_rows)
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
@@ -67419,7 +67458,7 @@ RAW STRATEGY TO ENHANCE:
         # Skipped for board summaries — their gaps section is a strategic risk table,
         # not a per-gap implementation guide. Injecting guides here would undo the
         # board-level synthesis and reintroduce technical step-by-step content.
-        if sections.get('gaps') and not is_board_summary:
+        if sections.get('gaps') and not is_board_summary and not _canonical_provider_contract:
             print("DEBUG: Checking gaps section for implementation guidelines...", flush=True)
             original_len = len(sections['gaps'])
             sections['gaps'] = inject_implementation_guidelines(sections['gaps'], lang)
@@ -67722,7 +67761,7 @@ RAW STRATEGY TO ENHANCE:
             
             return kpi_content + guides
         
-        if sections.get('kpis') and not is_board_summary:
+        if sections.get('kpis') and not is_board_summary and not _canonical_provider_contract:
             print("DEBUG: Checking KPIs section for assessment guides...", flush=True)
             original_len = len(sections['kpis'])
             sections['kpis'] = inject_kpi_assessment_guides(sections['kpis'], lang)
@@ -68072,7 +68111,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                 if line.strip().startswith('|') and line.strip().endswith('|'):
                     # Check if next line is a separator row
                     next_line = lines[i+1].strip() if i+1 < len(lines) else ''
-                    if next_line.startswith('|') and '---' not in next_line and next_line.endswith('|'):
+                    first_in_table = i == 0 or not lines[i-1].strip().startswith('|')
+                    if (first_in_table and next_line.startswith('|')
+                            and '---' not in next_line and next_line.endswith('|')):
                         # Missing separator — count columns and insert one
                         cols = len([c for c in line.split('|') if c.strip()]) 
                         sep = '|' + '|'.join(['---'] * cols) + '|'
@@ -68142,9 +68183,24 @@ The confidence score is based on a comprehensive assessment of the organization'
             text = re.sub(r'\n{3,}', '\n\n', text)
             return text.strip()
         
+        def _format_strategy_section(key, formatter):
+            source = sections.get(key) or ''
+            formatted = formatter(source)
+            if (_canonical_provider_contract and key in ('gaps', 'kpis')
+                    and formatted != source):
+                # Legacy table normalizers also rewrite complete guide blocks,
+                # including their tables, identities and formula lines. The
+                # structural provider slot owns repairs on this scoped route.
+                def table_lines(value):
+                    return [line for line in value.splitlines() if line.lstrip().startswith('|')]
+                if (table_lines(source) != table_lines(formatted)
+                        or not _pr146_structural_guides_preserved(source, formatted, key, lang)):
+                    return source
+            return formatted
+
         for section_key in sections:
-            sections[section_key] = final_cleanup(sections[section_key])
-        
+            sections[section_key] = _format_strategy_section(section_key, final_cleanup)
+
         # FRAMEWORK LEAKAGE CLEANUP: Remove unauthorized framework references
         all_known_frameworks = {
             'NCA ECC': ['NCA ECC', 'الضوابط الأساسية للأمن السيبراني'],
@@ -68168,26 +68224,20 @@ The confidence score is based on a comprehensive assessment of the organization'
             'DAMA-DMBOK': ['DAMA-DMBOK', 'DAMA', 'DMBOK'],
         }
         
-        # Determine which frameworks are selected
-        selected_fw = data.get('frameworks', [])
+        # The request can carry canonical IDs, localized UI labels or both.
+        # Match canonical aliases before deciding which framework to remove.
+        selected_fw = _pr146_requested_framework_snapshot(data)
+        if selected_fw is None:
+            selected_fw = data.get('frameworks') or []
         if isinstance(selected_fw, str):
             selected_fw = [selected_fw]
-        selected_fw_str = ' '.join(selected_fw).upper()
-        
-        # Build list of authorized framework names (all variants)
-        authorized_names = set()
-        for fw_key, variants in all_known_frameworks.items():
-            if any(fw_key.upper() in s.upper() for s in selected_fw):
-                for v in variants:
-                    authorized_names.add(v)
-        
-        # Build list of unauthorized framework names to clean
+        selected_ids = {_prcy29_normalize_framework_id(label) for label in selected_fw}
         unauthorized_names = []
         for fw_key, variants in all_known_frameworks.items():
-            if not any(fw_key.upper() in s.upper() for s in selected_fw):
-                for v in variants:
-                    unauthorized_names.append(v)
-        
+            if (_prcy29_normalize_framework_id(fw_key) not in selected_ids
+                    and not any(fw_key.upper() in str(value).upper() for value in selected_fw)):
+                unauthorized_names.extend(variants)
+
         if unauthorized_names:
             def clean_framework_leaks(text):
                 if not text:
@@ -68219,7 +68269,7 @@ The confidence score is based on a comprehensive assessment of the organization'
         # MARKDOWN FORMATTING FIX: Ensure proper structure for rendering and DOCX export
         for section_key in sections:
             if sections[section_key]:
-                sections[section_key] = ensure_markdown_formatting(sections[section_key])
+                sections[section_key] = _format_strategy_section(section_key, ensure_markdown_formatting)
         
         # NUCLEAR FIX: Confidence section — bulletproof cleanup
         if sections.get('confidence'):
@@ -68499,7 +68549,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                 if not content:
                     continue  # Completeness gate handles truly empty sections
                 if _canonical_provider_contract and sec_key in ('pillars', 'gaps', 'kpis'):
-                    if not section_meets_provider_contract(sec_key, content, lang_code):
+                    if (not section_meets_provider_contract(sec_key, content, lang_code)
+                            or sec_key == 'kpis' and not _pr146_kpi_guides_complete(content, lang_code)):
                         broken[sec_key] = 'canonical_provider_contract_incomplete'
                     continue
                 if _canonical_provider_contract and sec_key == 'confidence':
@@ -68597,6 +68648,10 @@ The confidence score is based on a comprehensive assessment of the organization'
         # Track post-repair issues so the save gate can see them; defaults to
         # the initial issues list (overwritten after repair if repair ran).
         _quality_issues_post = list(_quality_issues)
+        # On the provider-owned route the structural slot handles these flags
+        # against the original source. Keep them visible to all quality gates.
+        deferred_guides = ({'gap_guidance_missing', 'kpi_assessment_guides_missing'}
+                           if _canonical_provider_contract else set())
         if not _quality_ok:
             print(f"[STRATEGY] Quality audit ({doc_subtype}/{_generation_mode}): missing — {_quality_issues}", flush=True)
             # Downgrade quality label for generic-scaffold issues even after repair
@@ -68604,7 +68659,7 @@ The confidence score is based on a comprehensive assessment of the organization'
             try:
                 sections = _targeted_section_repair(
                     sections        = sections,
-                    issues          = _quality_issues,
+                    issues          = [flag for flag in _quality_issues if flag not in deferred_guides],
                     doc_subtype     = doc_subtype,
                     lang            = lang,
                     domain          = domain,
@@ -68656,6 +68711,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     'strategic_objectives_rows_insufficient',
                     'strategic_objectives_section_missing',
                 }
+                _mandatory_flags -= deferred_guides
                 _surviving_mandatory = [i for i in _q2 if i in _mandatory_flags]
                 if _surviving_mandatory:
                     print(f"[STRATEGY] Defensive 2nd-pass repair for surviving "
@@ -69794,7 +69850,7 @@ The confidence score is based on a comprehensive assessment of the organization'
 
         for sk in list(sections.keys()):
             if sections[sk]:
-                sections[sk] = _normalize_section(sk, sections[sk])
+                sections[sk] = _format_strategy_section(sk, lambda source: _normalize_section(sk, source))
 
         # ── POST-NORMALIZE: Section-specific table guards ─────────────────────
         # Guard A: Ensure gap table always has # column as first column
@@ -69823,12 +69879,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                     count=1,
                     flags=_rg.MULTILINE
                 )
-            sections['gaps'] = _fix_gap_table_header(sections['gaps'])
+            sections['gaps'] = _format_strategy_section('gaps', _fix_gap_table_header)
 
         # Normalize every strategy section before building JSON.
         for _k in STRATEGY_SECTION_ORDER:
             if sections.get(_k):
-                sections[_k] = ensure_markdown_formatting(sections[_k])
+                sections[_k] = _format_strategy_section(_k, ensure_markdown_formatting)
 
 
         # ── Reassemble content from the fixed sections ────────────────────────
@@ -69965,6 +70021,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                               f'tail={_t[-300:]!r}', flush=True)
                     # Re-inject canonical content for each surviving flag.
                     for _f in _postnorm_surviving:
+                        # These source-owned guides already had their structural
+                        # slot. Preserve any surviving flag for the save gate.
+                        if _f in deferred_guides:
+                            continue
                         try:
                             _force_inject_mandatory_section(
                                 sections, _f, lang,

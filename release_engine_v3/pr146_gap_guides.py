@@ -389,6 +389,73 @@ def inspect_gap_guides(markdown: str, *, lang: str = 'ar',
                             tuple(errors), tuple(fatal))
 
 
+def gap_table_extension_source(markdown: str, minimum: int):
+    """Return a safely appendable, undersized gap table and its known guides."""
+    coverage = inspect_gap_guides(markdown)
+    if (coverage.errors or not coverage.main_rows_valid
+            or not 0 < coverage.row_count < minimum):
+        return None
+    _, _, table = _main_rows(_tables(_lines(markdown)))
+    return table, coverage
+
+
+def gap_table_extension_prompt(coverage: GapGuideCoverage, minimum: int) -> str:
+    """Tell the provider exactly which rows and guides remain to be authored."""
+    missing = set(coverage.missing_guide_ids)
+    names = [f'{row.gap_id} | {row.gap_name}' for row in coverage.rows if row.gap_id in missing]
+    return (
+        'لهذا الإصلاح أرجع الإضافات فقط. سيحتفظ التطبيق بنص القسم الأصلي وبكل صف '
+        'وبكل دليل مكتمل. ابدأ بجدول الفجوات ذي الأعمدة الخمسة للصفوف الجديدة فقط، '
+        f'وأضف {minimum - coverage.row_count} فجوات جديدة على الأقل بأرقام أكبر من '
+        f'{max(int(identity) for identity in coverage.gap_ids)}. لا تعد إرسال الصفوف الأصلية. '
+        'بعد الجدول أرسل أدلة بأربع خطوات مكتملة لكل فجوة جديدة ولكل فجوة أصلية '
+        'مدرجة أدناه. استخدم الاسم والرقم حرفياً، ولا ترسل أي دليل آخر أو تعليق.\n'
+        + '\n'.join(names))
+
+
+def merge_gap_table_extension(original: str, proposal: str, source) -> str:
+    """Splice a strictly additive provider reply into the unchanged source.
+
+    Full-section replies continue through the caller's normal preservation
+    gates. An ambiguous addition is never mapped to a source identity.
+    """
+    original_table, coverage = source
+    additions, errors, table = _main_rows(_tables(_lines(proposal)))
+    if errors or not table:
+        return proposal
+    original_names = {row.gap_name for row in coverage.rows}
+    highest_id = max(int(identity) for identity in coverage.gap_ids)
+    if any(int(row.gap_id) <= highest_id or row.gap_name in original_names
+           for row in additions):
+        return proposal
+    # The provider was asked for a table followed by guides only. Accept an
+    # optional heading for the section, without dropping any proposed prose.
+    prefix = proposal[:table.start].strip()
+    if prefix and not re.fullmatch(r'#{2,3} [^\n]+', prefix):
+        return proposal
+    tail = proposal[table.end:].strip()
+    guide_lines = _lines(tail)
+    needed = tuple(row for row in coverage.rows if row.gap_id in coverage.missing_guide_ids) + additions
+    blocks, fatal = _guide_blocks(tail, guide_lines, _tables(guide_lines),
+                                  needed, min_steps=4, response=True)
+    if (fatal or any(not block.valid for block in blocks)
+            or {block.gap_id for block in blocks} != {row.gap_id for row in needed}):
+        return proposal
+    # Respect the accepted source column order, including reordered headers.
+    indices = _schema_indices(original_table.header, 'gap_main', existing=True)
+    new_lines = []
+    for row in additions:
+        cells = [''] * len(indices)
+        for position, value in zip(indices, row.cells):
+            cells[position] = value.replace('|', r'\|')
+        new_lines.append('| ' + ' | '.join(cells) + ' |')
+    end = original_table.end
+    sep = '\r\n' if '\r\n' in original[:end] else '\n'
+    insertion = ('' if original[:end].endswith('\n') else sep) + sep.join(new_lines) + sep
+    merged = original[:end] + insertion + original[end:] + sep + sep + tail
+    return merged if inspect_gap_guides(merged).complete else proposal
+
+
 def collapse_blank_lines_preserving_gap_guides(markdown: str, *, lang: str = 'ar') -> str:
     """Apply legacy blank-line cleanup outside validated source-guide spans.
 

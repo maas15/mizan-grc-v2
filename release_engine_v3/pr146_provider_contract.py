@@ -19,6 +19,7 @@ from release_engine_v3.document_quality_spec import (
     MIN_PILLAR_INITIATIVES,
     MIN_ROADMAP_ROWS,
     REQUIRED_PILLAR_TITLES,
+    REQUIRED_KPI_FAMILIES,
     REQUIRED_SO_FAMILIES,
     check_so_families_present,
     check_pillar_positive_model,
@@ -69,6 +70,22 @@ _ROADMAP_FAMILY_LABELS_AR = {
     'encryption_key_management': 'التشفير وإدارة المفاتيح',
     'dlp': 'منع تسرب البيانات DLP',
     'sensitive_data_handling': 'معالجة البيانات الحساسة',
+}
+
+
+_KPI_FAMILY_LABELS_AR = {
+    'governance': 'الحوكمة',
+    'compliance': 'الامتثال التنظيمي',
+    'soc_mttd': 'زمن اكتشاف الحوادث MTTD',
+    'incident_response_mttr': 'زمن الاستجابة للحوادث MTTR',
+    'iam_mfa_pam': 'إدارة الهوية والصلاحيات',
+    'vulnerability_sla': 'معالجة الثغرات ضمن المهلة',
+    'awareness_phishing': 'التوعية والتصيد',
+    'backup_dr': 'النسخ الاحتياطي والتعافي',
+    'data_classification': 'تصنيف البيانات',
+    'encryption': 'التشفير وإدارة المفاتيح',
+    'dlp': 'منع تسرب البيانات',
+    'third_party_risk': 'مخاطر الموردين',
 }
 
 
@@ -188,6 +205,12 @@ def provider_section_contract(section_key, lang='ar'):
                      'المؤشر نفسه بصياغة أخرى. لكل نسبة مئوية بسط ومقام '
                      'واضحان من نطاق القياس نفسه، مع معادلة فعلية خاصة بالمؤشر. '
                      'لا تستخدم صيغة عامة ولا تبدل صيغة منع التسرب بصيغة التشفير.')
+        lines.append('راجع صفوف جدول المؤشرات قبل تسليم القسم. لكل عائلة مطلوبة '
+                     'قياس مستقل واحد، مع احتساب الصفوف الأصلية ضمن القائمة: '
+                     + '، '.join(_KPI_FAMILY_LABELS_AR[family] for family in REQUIRED_KPI_FAMILIES)
+                     + '. اختر قياس كل عائلة من سياق المنظمة. ميّز اسم القياس عن '
+                       'الإطار المرجعي؛ اذكر رمز الإطار في وصف المصدر عند الحاجة '
+                       'دون تكرار مؤشر امتثال مستقل لكل إطار.')
         lines.extend([
             'أدرج العنوان التالي مرة واحدة فقط:',
             '### أدلة تقييم مؤشرات الأداء',
@@ -284,6 +307,35 @@ def provider_pillar_contract_defects(text, lang='ar'):
     return list(dict.fromkeys(defects))[:32]
 
 
+def _provider_kpi_defects(text, lang):
+    """Inspect bound indicator rows, excluding guide steps and formula tables."""
+    from collections import Counter
+    from release_engine.kpi_model import resolve_kpi_canonical_family
+    _, rows, _ = _canonicalize_provider_tables(text, 'kpi_main', lang=lang)
+    keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
+    labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
+    inspection = '\n'.join([
+        '| ' + ' | '.join(labels[key] for key in keys) + ' |',
+        '|---|---|---|---|---|---|---|',
+        *('| ' + ' | '.join(row[key].replace('|', r'\|') for key in keys) + ' |'
+          for _, row in rows),
+    ])
+    names = [row['indicator'] for _, row in rows]
+    families = Counter(resolve_kpi_canonical_family(name) for name in names)
+    duplicates = check_duplicate_metric_labels(inspection, canonical_kpis=inspection)
+    defects = []
+    if duplicates or len(names) != len(set(names)):
+        defects.append('kpi_duplicate_metric_labels')
+        # Fixed family names can be logged safely; provider labels cannot.
+        defects.extend('kpi_duplicate_family:' + family for family in REQUIRED_KPI_FAMILIES
+                       if families[family] > 1)
+    if check_kpi_row_schema(inspection):
+        defects.append('kpi_row_schema_invalid')
+    if check_kpi_semantic_defects(text):
+        defects.append('kpi_semantic_invalid')
+    return defects
+
+
 def provider_section_contract_defects(section_key, text, lang='ar'):
     """Bounded diagnostic codes only; the existing predicate still decides.
 
@@ -303,21 +355,7 @@ def provider_section_contract_defects(section_key, text, lang='ar'):
         r'|pillar_[a-z_]+(?::[0-9]+)?|weak_pillar_description|missing_evidence_artifact)',
         str(code))]
     if section_key == 'kpis':
-        _, rows, _ = _canonicalize_provider_tables(text, 'kpi_main', lang=lang)
-        keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
-        labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
-        inspection = '\n'.join([
-            '| ' + ' | '.join(labels[key] for key in keys) + ' |',
-            '|---|---|---|---|---|---|---|',
-            *('| ' + ' | '.join(row[key].replace('|', r'\|') for key in keys) + ' |'
-              for _, row in rows),
-        ])
-        for code, defects in (
-                ('kpi_duplicate_metric_labels', check_duplicate_metric_labels(text, canonical_kpis=text)),
-                ('kpi_row_schema_invalid', check_kpi_row_schema(inspection)),
-                ('kpi_semantic_invalid', check_kpi_semantic_defects(text))):
-            if defects:
-                safe.append(code)
+        safe.extend(_provider_kpi_defects(text, lang))
     return list(dict.fromkeys(safe))[:32]
 
 
@@ -355,23 +393,6 @@ def section_meets_provider_contract(section_key, text, lang='ar'):
                 or not MIN_ROADMAP_ROWS <= int(coverage.get('visible_row_count') or 0)
                 <= MAX_ROADMAP_ROWS):
             return False
-    elif section_key == 'kpis':
-        # The existing row-quality checker consumes its seven-field legacy
-        # inspection view (without Type, and with Owner before Frequency).
-        # Bind by the authoritative eight-column schema first; this temporary
-        # view never replaces or changes the accepted provider source.
-        _, rows, _ = _canonicalize_provider_tables(
-            text, PROVIDER_SECTION_SCHEMAS[section_key], lang=lang)
-        keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
-        labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
-        inspection = '\n'.join([
-            '| ' + ' | '.join(labels[key] for key in keys) + ' |',
-            '|---|---|---|---|---|---|---|',
-            *('| ' + ' | '.join(row[key].replace('|', r'\|') for key in keys) + ' |'
-              for _, row in rows),
-        ])
-        if (check_duplicate_metric_labels(text, canonical_kpis=text)
-                or check_kpi_row_schema(inspection)
-                or check_kpi_semantic_defects(text)):
-            return False
+    elif section_key == 'kpis' and _provider_kpi_defects(text, lang):
+        return False
     return True
