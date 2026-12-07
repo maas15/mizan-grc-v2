@@ -23,7 +23,8 @@ from release_engine.rendered_evidence_validator import (
 
 # Four Cyber pillars — accept canonical heading variants in exported text.
 REQUIRED_PILLAR_NAME_VARIANTS: Tuple[Tuple[str, ...], ...] = (
-    ('الحوكمة ونموذج التشغيل', 'حوكمة ونموذج التشغيل'),
+    ('الحوكمة ونموذج التشغيل', 'حوكمة ونموذج التشغيل',
+     'حوكمة الأمن السيبراني ونموذج التشغيل'),
     ('الحماية والكشف والاستجابة',),
     ('الهوية وحماية البيانات',),
     ('المرونة واستمرارية الأعمال',),

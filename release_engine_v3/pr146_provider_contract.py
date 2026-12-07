@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from release_engine_v3.domain_codes import normalize_domain_code
 from release_engine_v3.document_quality_spec import (
+    MAX_RISKS,
+    MIN_RISKS,
+    MIN_RISK_TREATMENT_WORDS,
     MAX_SO_OBJECTIVES,
     MAX_PILLAR_INITIATIVES,
     MAX_ROADMAP_ROWS,
@@ -19,6 +22,7 @@ from release_engine_v3.document_quality_spec import (
     REQUIRED_SO_FAMILIES,
     check_so_families_present,
     check_pillar_positive_model,
+    missing_cyber_pillar_numbers,
     check_duplicate_metric_labels,
     check_kpi_row_schema,
     check_kpi_semantic_defects,
@@ -116,6 +120,35 @@ def provider_section_header(section_key, lang='ar'):
     """Return the compiler's exact main-table header, without extra columns."""
     schema = PROVIDER_SECTION_SCHEMAS[section_key]
     return '| ' + ' | '.join(schema_header_labels(schema, lang=lang)) + ' |'
+
+
+def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
+    """Shared instructions for initial generation, section recovery and repair."""
+    return '\n'.join([
+        '## 7. تقييم الثقة والمخاطر',
+        '**درجة الثقة:** NN%',
+        'احتفظ بدرجة الثقة الحالية الصحيحة إذا كانت قيمة مئوية صحيحة واحدة '
+        'بين 0 و 100؛ لا تغيرها عند استكمال الأجزاء الناقصة. '
+        'عند غياب درجة صحيحة واضحة فقط، يكون NN عددًا صحيحًا بين 40 و 95.',
+        '### مبررات التقييم',
+        'اكتب جملتين تربطان الدرجة بالأدلة والفجوات الفعلية وسياق المنظمة. '
+        'اذكر صراحة مستوى النضج الحالي ثم مستوى النضج المستهدف خلال 12–24 شهرًا '
+        'والشروط والإطار الزمني. احتفظ بقيمة النضج الحالي الصريح إذا كانت معروفة وواضحة.',
+        '### عوامل النجاح الحرجة',
+        '| # | العامل | الوصف | الأهمية |',
+        '|---|---|---|---|',
+        f'بحد أدنى {max(5, min_csf_rows)} صفوف ترتبط بعوامل نجاح خاصة بالمنظمة.',
+        '### المخاطر الرئيسية',
+        '| # | المخاطر | الاحتمالية | التأثير | خطة المعالجة | المالك |',
+        '|---|---|---|---|---|---|',
+        f'بحد أدنى {max(MIN_RISKS, min_risk_rows)} صفوف. لا يتجاوز سجل المخاطر {MAX_RISKS} صفوف.',
+        'لكل خطر سمِّ في خلية خطة المعالجة عائلة الضوابط ذات الصلة وبيّن كيف يعالج '
+        f'إجراء محدد هذا الخطر في {MIN_RISK_TREATMENT_WORDS} كلمات على الأقل، '
+        'وفق الفجوة أو المتطلب الفعلي. لا يكفي ذكر اختصار '
+        'إطار أو اسم فريق. اذكر المسؤول عن الإجراء في خلية المالك.',
+        'احتفظ بكل قيم عوامل النجاح والمخاطر وخطط المعالجة والمالكين الموجودة؛ '
+        'أكمل الحقائق الناقصة فقط ولا تستبدل الحقائق المعتمدة.',
+    ])
 
 
 def provider_section_contract(section_key, lang='ar'):
@@ -233,8 +266,7 @@ def provider_pillar_contract_defects(text, lang='ar'):
     defects = list(validate_provider_strategy_sections(
         {'pillars': text}, lang=lang).get('pillars', []))
     defects.extend(f'pillar_required_title_missing:{index}'
-                   for index, title in enumerate(REQUIRED_PILLAR_TITLES, 1)
-                   if title not in text)
+                   for index in missing_cyber_pillar_numbers(text))
     safe_codes = {
         'pillar_missing_capability_family', 'pillar_duplicate_narrative',
         'pillar_framework_mapping_missing', 'pillar_initiative_count_invalid',
@@ -310,7 +342,7 @@ def section_meets_provider_contract(section_key, text, lang='ar'):
                 text, domain='cyber'):
             return False
     elif section_key == 'pillars':
-        if (any(title not in text for title in REQUIRED_PILLAR_TITLES)
+        if (missing_cyber_pillar_numbers(text)
                 or check_pillar_positive_model(text, domain='cyber')):
             return False
     elif section_key == 'roadmap':

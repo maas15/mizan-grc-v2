@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from release_engine.rel27_export_checks import (
+    REQUIRED_PILLAR_NAME_VARIANTS,
     ROADMAP_FAMILIES,
     check_kpi_canonical,
     check_roadmap_coverage,
@@ -739,6 +740,21 @@ def _parse_pillar_initiative_rows(chunk: str) -> List[Dict[str, str]]:
     return rows
 
 
+def _cyber_pillar_title(heading: str) -> Optional[str]:
+    """Resolve the same full capability names accepted in rendered documents."""
+    for canonical, variants in zip(REQUIRED_PILLAR_TITLES, REQUIRED_PILLAR_NAME_VARIANTS):
+        if any(variant in heading for variant in variants):
+            return canonical
+    return None
+
+
+def missing_cyber_pillar_numbers(pillars: str) -> List[int]:
+    headings = re.findall(r'^###\s+[^\n]+', pillars or '', re.MULTILINE)
+    present = {_cyber_pillar_title(heading) for heading in headings}
+    return [index for index, title in enumerate(REQUIRED_PILLAR_TITLES, 1)
+            if title not in present]
+
+
 def check_pillar_positive_model(
         pillars: str,
         *,
@@ -752,11 +768,7 @@ def check_pillar_positive_model(
         if not chunk.strip().startswith('###'):
             continue
         title_line = chunk.splitlines()[0]
-        cap_family = None
-        for key, fam in _PILLAR_HEADING_FAMILY.items():
-            if key in title_line:
-                cap_family = fam
-                break
+        cap_family = _PILLAR_HEADING_FAMILY.get(_cyber_pillar_title(title_line))
         if dcode == 'cyber' and not cap_family:
             defects.append(f'pillar_missing_capability_family:{title_line[:40]}')
         body = '\n'.join(
@@ -1301,8 +1313,7 @@ def _evaluate_canonical_sections(
     from release_engine_v3.domain_codes import normalize_domain_code as _ndc
     _dcode = _ndc(str(domain or ''), default='cyber')
     if _dcode == 'cyber':
-        pillar_titles_found = sum(
-            1 for t in REQUIRED_PILLAR_TITLES if t in pillars)
+        pillar_titles_found = len(REQUIRED_PILLAR_TITLES) - len(missing_cyber_pillar_numbers(pillars))
         pillar_defects = check_pillar_positive_model(pillars, domain=_dcode)
         pillars_ok = pillar_titles_found >= 4 and not pillar_defects
         if pillar_titles_found < 4:

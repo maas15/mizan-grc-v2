@@ -43445,7 +43445,7 @@ def _pr146_confidence_contract_defects(text, lang, generation_mode):
     _, risk_rows, schema_errors = _canonicalize_provider_tables(text, 'risk_register', lang=lang)
     if not risk_rows or schema_errors:
         defects.append('confidence_risk_schema_incomplete')
-    risk_defects, _ = check_risk_register_schema(text)
+    risk_defects, treatments = check_risk_register_schema(text)
     safe_risk_codes = {
         'risk_count_invalid', 'risk_treatment_generic', 'risk_treatment_too_short',
         'risk_treatment_missing_owner', 'risk_missing_control_family',
@@ -43453,6 +43453,11 @@ def _pr146_confidence_contract_defects(text, lang, generation_mode):
     }
     defects.extend(code.split(':', 1)[0] if code.split(':', 1)[0] in safe_risk_codes
                    else 'confidence_risk_model_invalid' for code in risk_defects)
+    # DQS diagnostics may include private risk names. Report only the
+    # one-based position within its parsed risk table so repairs can target it.
+    defects.extend(f'risk_missing_control_family_row:{position}'
+                   for position, row in enumerate(treatments, 1)
+                   if not row['linked_control_family'])
     return list(dict.fromkeys(defects))[:32]
 
 
@@ -47232,7 +47237,7 @@ def _prcy65_presave_repair_confidence(
         quality_issues=None, task_id=None,
         phase='pre_save', doc_subtype='technical',
         generation_mode='drafting',
-        defer_audit=False, emit_diagnostics=True):
+        defer_audit=False, emit_diagnostics=True, preserve_provider_source=False):
     """PR-CY65 — repair confidence score/justification and re-audit."""
     sections = dict(sections or {})
     issues_before = list(quality_issues or [])
@@ -47286,7 +47291,11 @@ def _prcy65_presave_repair_confidence(
         or 'score_justification_missing' in issues_before)
 
     _content = content or ''
-    if _needs_repair:
+    if _needs_repair and preserve_provider_source:
+        # The scoped structural repair must receive the original risk and
+        # maturity evidence, including any missing or ambiguous scalar.
+        diag['action_taken'] = 'deferred_to_provider_source_repair'
+    elif _needs_repair:
         is_ar = str(lang or '').lower() == 'ar'
         if not _conf.strip() or (_needs_score and _needs_just):
             sections['confidence'] = _prcy65_default_confidence_section(lang)
@@ -48929,6 +48938,13 @@ def _prcy66_presave_canonical_repair_pipeline(
 
     if dcode == 'cyber':
         invariant['action_taken'] = 'cyber_canonical_pipeline'
+        from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+        payload = request_context.get('payload')
+        contract_context = dict(payload) if isinstance(payload, dict) else {}
+        contract_context.update(request_context)
+        contract_context.update(generation_mode=generation_mode, doc_subtype=doc_subtype)
+        preserve_confidence_source = provider_contract_enabled(
+            dcode, lang, selected_frameworks, contract_context)
 
         sections, _p75_0, _p75_0_changed = (
             _prcy75_apply_legacy_fragment_cleanup(
@@ -48993,6 +49009,7 @@ def _prcy66_presave_canonical_repair_pipeline(
             generation_mode=generation_mode,
             defer_audit=True,
             emit_diagnostics=False,
+            preserve_provider_source=preserve_confidence_source,
         )
         sections = _cy65_1.get('sections') or sections
         _content = _cy65_1.get('content') or _content
@@ -49078,6 +49095,7 @@ def _prcy66_presave_canonical_repair_pipeline(
                 generation_mode=generation_mode,
                 defer_audit=True,
                 emit_diagnostics=False,
+                preserve_provider_source=preserve_confidence_source,
             )
             sections = _cy65_2.get('sections') or sections
             _content = _prcy66_rebuild_canonical_content(
@@ -60820,7 +60838,7 @@ def ai_repair_strategy_section(
 
     is_ar = (lang == "ar")
     from release_engine_v3.pr146_provider_contract import (
-        provider_contract_enabled, provider_section_contract,
+        provider_confidence_contract, provider_contract_enabled, provider_section_contract,
     )
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_SCHEMAS
     contract_context = dict(request_context or {})
@@ -60864,28 +60882,12 @@ def ai_repair_strategy_section(
         _min_csf_rows = max(_csf_floor, _min_rows_int)
         _min_risk_rows = max(_risk_floor, _min_rows_int)
         if canonical_confidence:
-            from release_engine_v3.document_quality_spec import MIN_RISKS, MAX_RISKS
-            _min_csf_rows = max(_min_csf_rows, 5)
-            _min_risk_rows = max(_min_risk_rows, MIN_RISKS)
-        schema_block = schema_block.format(
-            min_csf_rows=_min_csf_rows,
-            min_risk_rows=_min_risk_rows,
-        )
-        if canonical_confidence:
-            schema_block = schema_block.replace(
-                'حيث NN عدد صحيح بين 40 و 95.',
-                'احتفظ بدرجة الثقة الحالية الصحيحة إذا كانت قيمة مئوية صحيحة واحدة '
-                'بين 0 و 100؛ لا تغيرها عند استكمال الأجزاء الناقصة. '
-                'عند غياب درجة صحيحة واضحة فقط، يكون NN عددًا صحيحًا بين 40 و 95.')
-            schema_block += (
-                f'\nلا يتجاوز سجل المخاطر {MAX_RISKS} صفوف، ولكل خطر معالجة محددة '
-                'ومالك معلوم وربط بعائلة ضوابط تدعمها الفجوات الفعلية والأطر المختارة. '
-                'اذكر صراحة مستوى النضج الحالي ثم مستوى النضج المستهدف خلال 12–24 شهرًا، '
-                'بإطار زمني محدد ومبررات وشروط تنفيذ مرتبطة بسياق المنظمة. '
-                'احتفظ بكل قيم عوامل النجاح والمخاطر وخطط المعالجة والمالكين الموجودة؛ '
-                'واحتفظ بقيمة النضج الحالي الصريح إذا كانت معروفة وواضحة، '
-                'مع السماح بإضافة مستوى النضج المستهدف والإطار الزمني المفقودين. '
-                'أكمل الحقائق الناقصة فقط ولا تستبدل الحقائق المعتمدة.')
+            schema_block = provider_confidence_contract(_min_csf_rows, _min_risk_rows)
+        else:
+            schema_block = schema_block.format(
+                min_csf_rows=_min_csf_rows,
+                min_risk_rows=_min_risk_rows,
+            )
     elif section_key == "kpis" and schema_block:
         # KPIs schema requires both a table-row floor AND a per-guide step
         # floor (since the KPI section embeds one assessment-guide block per
@@ -64075,7 +64077,7 @@ def api_generate_strategy():
         _is_assurance    = _generation_mode == 'assurance'
         _is_drafting     = _generation_mode == 'drafting'
         from release_engine_v3.pr146_provider_contract import (
-            provider_contract_enabled, provider_section_contract,
+            provider_confidence_contract, provider_contract_enabled, provider_section_contract,
             provider_section_header, section_meets_provider_contract,
         )
         _provider_contract_context = dict(data)
@@ -64800,7 +64802,7 @@ def api_generate_strategy():
 '''}
 [SECTION]
 
-## 6. تقييم الجاهزية والمخاطر
+{provider_confidence_contract() if _canonical_provider_contract else f'''## 6. تقييم الجاهزية والمخاطر
 
 **درجة الثقة:** [X]%
 
@@ -64821,6 +64823,7 @@ def api_generate_strategy():
 | # | الخطر | الاحتمالية | الأثر | خطة التخفيف |
 |---|-------|-----------|-------|-------------|
 (4 مخاطر خاصة بوضع هذه المنظمة. خطة التخفيف قابلة للتنفيذ وليست عامة. لا خلايا فارغة.)
+'''}
 
 ---
 

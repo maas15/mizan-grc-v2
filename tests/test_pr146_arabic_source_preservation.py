@@ -1308,3 +1308,108 @@ def test_confidence_scalar_source_missing_or_unaccepted_fact_can_be_completed(
     assert _run_structural_repair(
         structural_application, sections, 'confidence', _contract_context())
     assert len(calls) == 1 and sections['confidence'] == candidate
+
+
+def test_governance_pillar_observed_heading_keeps_source_through_quality_and_export():
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine_v3.document_quality_spec import _evaluate_canonical_sections
+    from release_engine_v3.pr146_provider_contract import (
+        provider_pillar_contract_defects, section_meets_provider_contract,
+    )
+    sections = _contract_sections()
+    first_title = 'حوكمة ونموذج التشغيل'
+    observed = 'حوكمة الأمن السيبراني ونموذج التشغيل'
+    source = sections['pillars'].replace(first_title, observed)
+    assert source != sections['pillars']
+    assert provider_pillar_contract_defects(source) == []
+    assert section_meets_provider_contract('pillars', source)
+    sections['pillars'] = source
+    result = _evaluate_canonical_sections(sections)
+    assert result['section_results']['strategic_pillars']['passed']
+    assert check_missing_pillars(source, domain='cyber') == []
+    assert sections['pillars'] == source
+
+    # Narrative mentions cannot supply a missing heading family.
+    missing = source.replace(observed, 'حوكمة الأمن السيبراني') + '\n' + observed
+    assert 'pillar_required_title_missing:1' in provider_pillar_contract_defects(missing)
+    assert not section_meets_provider_contract('pillars', missing)
+
+
+@pytest.mark.parametrize('stage', ['initial', 'structural'])
+def test_confidence_prompts_use_one_complete_risk_contract(
+        structural_application, monkeypatch, stage):
+    context = _contract_context()
+    application = structural_application
+    if stage == 'initial':
+        prompt = _capture_initial_prompt(application, monkeypatch, context)
+        assert '4 مخاطر خاصة بوضع هذه المنظمة' not in prompt
+    else:
+        prompt, _ = _structural_api_prompt(
+            application, monkeypatch, context, key='confidence')
+    assert '## 7. تقييم الثقة والمخاطر' in prompt
+    assert '| خطة المعالجة | المالك |' in prompt
+    assert 'بحد أدنى 6 صفوف' in prompt
+    assert 'لا يتجاوز سجل المخاطر 8 صفوف' in prompt
+    assert 'في خلية خطة المعالجة' in prompt
+    assert '**درجة الثقة:** NN%' in prompt
+    assert '12–24' in prompt
+
+
+@pytest.mark.parametrize('changes,keep', [
+    ({}, True),
+    ({'generation_mode': 'drafting'}, False),
+    ({'requested_frameworks': [], 'frameworks': ['nca_ecc', 'nca_dcc']}, False),
+    ({'document_type': 'gap_assessment'}, False),
+])
+def test_pre_norm_confidence_preserves_provider_source_and_defers_missing_score(
+        structural_application, changes, keep):
+    app = structural_application
+    context = _contract_context(**changes)
+    # The live pre-norm step saw both score labels missing in a nonempty
+    # section. Use synthetic accepted rows and a maturity fact only.
+    source = _structural_confidence_fixture().replace('**درجة الثقة:** 78%', '').replace(
+        'مبررات التقييم', 'أساس القرار')
+    sections = _structural_sections()
+    sections['confidence'] = source
+    result = app._prcy66_presave_canonical_repair_pipeline(
+        sections=sections, content='\n\n'.join(sections.values()), domain='cyber',
+        lang='ar', selected_frameworks=context['frameworks'],
+        request_context={'route_name': 'api_generate_strategy', 'payload': context},
+        phase='pre_save_pre_norm', doc_subtype='technical',
+        generation_mode=context['generation_mode'])
+    if keep:
+        assert result['sections']['confidence'] == source
+        assert source in result['content']
+        assert not result['cy65_diag']['repair_applied']
+        assert app._pr146_confidence_contract_defects(source, 'ar', 'consulting')
+    else:
+        assert '76%' in result['sections']['confidence']
+
+
+def test_missing_risk_control_family_identifies_only_affected_row_without_source(
+        structural_application, monkeypatch):
+    app = structural_application
+    valid = _structural_confidence_fixture()
+    third = next(line for line in valid.splitlines() if line.startswith('| 3 | خطر'))
+    risk = 'استخدام حساب الموظف بعد مغادرته'
+    plan = 'طلب إلغاء الحساب يوم المغادرة وفحص وقت الإغلاق مع رئيس القسم عند كل حالة'
+    unlinked_row = f'| 3 | {risk} | متوسط | عالٍ | {plan} | رئيس القسم |'
+    unlinked = valid.replace(third, unlinked_row)
+    expected = 'risk_missing_control_family_row:3'
+    defects = app._pr146_confidence_contract_defects(unlinked, 'ar', 'consulting')
+    assert expected in defects and 'risk_missing_control_family' in defects
+    assert risk not in ','.join(defects) and plan not in ','.join(defects)
+
+    # Accepted risks elsewhere cannot supply evidence for this risk. A
+    # substantive plan identifying the actual IAM control resolves this row.
+    linked_plan = 'إلغاء الحساب في نظام إدارة الهوية IAM يوم المغادرة وفحص وقت الإغلاق أسبوعياً'
+    linked = unlinked.replace(plan, linked_plan)
+    assert app._pr146_confidence_contract_defects(linked, 'ar', 'consulting') == []
+    source = {'confidence': valid.replace(third, '')}
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: unlinked)
+    with pytest.raises(app.RepairError, match=expected):
+        _run_structural_repair(app, source, 'confidence', _contract_context())
+    assert source == {'confidence': valid.replace(third, '')}
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: linked)
+    assert _run_structural_repair(app, source, 'confidence', _contract_context())
+    assert source['confidence'] == linked
