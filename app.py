@@ -58339,7 +58339,7 @@ _KPI_MAIN_TABLE_HEADER_RE = _ts_re.compile(
 )
 
 # ── PASS-11 CANONICAL KPI REBUILDER ────────────────────────────────────
-def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
+def rebuild_canonical_kpi_section(sections, lang, domain, fw_short, *, preserve_provider=False):
     """Reconstruct sections['kpis'] from three canonical components:
         a) ## 6. <KPI section title>            (one)
         b) one canonical KPI main table         (merged from any duplicates)
@@ -58353,6 +58353,13 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
     Returns a dict summarizing what was rebuilt. Idempotent.
     """
     kpis = sections.get('kpis', '') or ''
+    if preserve_provider:
+        from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+        # A validated eight-column table owns frequency, type and source. The
+        # legacy six-column projection would discard those facts and trigger
+        # another full provider request for the same already completed section.
+        if section_meets_provider_contract('kpis', kpis, lang) and _pr146_kpi_guides_complete(kpis, lang):
+            return {'rebuilt': False, 'provider_source_preserved': True}
     is_ar = (lang == 'ar')
 
     # PASS-11 gap fix: empty kpis section must NOT short-circuit. Falling
@@ -59110,7 +59117,8 @@ def cleanup_subheading_residue(sections, lang):
             continue
         orig = text
         for pat in orphan_trailing_patterns:
-            text = _ts_re.sub(pat, '', text, flags=_ts_re.MULTILINE | _ts_re.IGNORECASE)
+            # Only a heading at the end of the entire section can be an orphan.
+            text = _ts_re.sub(pat, '', text, flags=_ts_re.IGNORECASE)
         if text != orig:
             sections[sec_key] = text.rstrip() + ('\n' if text.endswith('\n') else '')
             results.append(('trimmed_trailing_orphan', sec_key, None, 'orphan_heading'))
@@ -70400,7 +70408,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     # AR phrasing variant the broader dedupe regex misses.
                     try:
                         _kpi_summary = rebuild_canonical_kpi_section(
-                            sections, lang, domain, fw_short)
+                            sections, lang, domain, fw_short, preserve_provider=_canonical_provider_contract)
                         if _kpi_summary:
                             print(f'[STRATEGY-DIAG] kpi_canonical_rebuild='
                                   f'{_kpi_summary}', flush=True)
@@ -70428,7 +70436,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 pass
                             try:
                                 rebuild_canonical_kpi_section(
-                                    sections, lang, domain, fw_short)
+                                    sections, lang, domain, fw_short, preserve_provider=_canonical_provider_contract)
                             except Exception:
                                 pass
                     except Exception as _fce:
@@ -70447,7 +70455,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 pass
                             try:
                                 rebuild_canonical_kpi_section(
-                                    sections, lang, domain, fw_short)
+                                    sections, lang, domain, fw_short, preserve_provider=_canonical_provider_contract)
                             except Exception:
                                 pass
                     except Exception as _sce:
@@ -70997,7 +71005,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                         _kpi_pre_main_hdrs = len(
                             _KPI_MAIN_TABLE_HEADER_RE.findall(_kpi_pre_text))
                         _kpi_final_rebuild = rebuild_canonical_kpi_section(
-                            sections, lang, domain, fw_short)
+                            sections, lang, domain, fw_short, preserve_provider=_canonical_provider_contract)
                         # Capture post-canonicalization counts.
                         _kpi_post_text = sections.get('kpis', '') or ''
                         _kpi_post_main_hdrs = len(

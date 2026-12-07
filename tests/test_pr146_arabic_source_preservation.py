@@ -1990,3 +1990,30 @@ def test_guide_freeze_refuses_unbound_or_incomplete_evidence(mutation):
     else:
         kpis = kpis.replace('تحقق القياس 1-1', 'TBD', 1)
     assert accepted_guide_tables(kpis, 'ar') == []
+
+def test_scoped_kpi_rebuild_retains_complete_source_schema(structural_application):
+    application = structural_application
+    from release_engine_v3.pr146_kpi_guides import accepted_guide_tables
+    source = _structural_sections()['kpis']
+    sections = {'kpis': source}
+    result = application.rebuild_canonical_kpi_section(
+        sections, 'ar', 'cyber', ['ECC', 'DCC', 'CCC'], preserve_provider=True)
+    assert result['rebuilt'] is False and sections['kpis'] == source
+    assert not application.cleanup_subheading_residue(sections, 'ar')
+    assert sections['kpis'] == source
+    orphan = {'kpis': source + '\n\n### أدلة تقييم مؤشرات الأداء\n'}
+    assert application.cleanup_subheading_residue(orphan, 'ar')
+    assert orphan['kpis'].strip() == source.strip()
+    assert len(accepted_guide_tables(sections['kpis'], 'ar')) == 12
+    ctx = _contract_context()
+    for _ in range(2):
+        application.rebuild_canonical_kpi_section(
+            sections, 'ar', 'cyber', ctx['frameworks'], preserve_provider=True)
+        assert application.synthesize_kpi_depth(
+            sections, 'ar', domain='cyber', fw_short=ctx['frameworks'],
+            generation_mode='consulting', request_context=ctx) == 0
+        assert sections['kpis'] == source
+
+    sections['kpis'] = source.replace('تحقق القياس 1-1', 'TBD')
+    assert application.rebuild_canonical_kpi_section(
+        sections, 'ar', 'cyber', ['ECC', 'DCC', 'CCC'], preserve_provider=True)['rebuilt']
