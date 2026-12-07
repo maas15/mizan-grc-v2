@@ -24326,6 +24326,7 @@ _CYBER_ROADMAP_BALANCE_TOPICS = {
         'تشكيل لجنة حوكمة الأمن السيبراني',
         'تأسيس لجنة حوكمة الأمن السيبراني',
         'ميثاق لجنة حوكمة الأمن السيبراني',
+        'ميثاق لجنة حوكمة CISO',
         'اجتماعات لجنة حوكمة الأمن السيبراني',
         'Cybersecurity Steering Committee',
         'cybersecurity governance committee',

@@ -64,7 +64,7 @@ _SO_FAMILY_LABELS_AR = {
 
 _ROADMAP_FAMILY_LABELS_AR = {
     **_SO_FAMILY_LABELS_AR,
-    'governance_committee': 'لجنة الحوكمة والإشراف',
+    'governance_committee': 'لجنة حوكمة الأمن السيبراني',
     'backup_dr_resilience': 'النسخ الاحتياطي والتعافي واستمرارية الأعمال',
     'data_classification': 'تصنيف البيانات',
     'encryption_key_management': 'التشفير وإدارة المفاتيح',

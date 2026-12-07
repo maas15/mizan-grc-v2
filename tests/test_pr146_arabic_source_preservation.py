@@ -629,6 +629,15 @@ def test_shared_sufficiency_preserves_dqs_roadmap_maximum():
     assert not section_meets_provider_contract('roadmap', source + '\n' + '\n'.join([original_row] * 3))
 
 
+def test_scoped_roadmap_governance_label_and_bilingual_charter_reach_balance_gate(
+        contract_application):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract
+    missing = contract_application._compute_missing_cyber_roadmap_balance_topics
+    assert 'governance_committee' not in missing(provider_section_contract('roadmap'), ['nca_ecc'])
+    assert 'governance_committee' not in missing('ميثاق لجنة حوكمة CISO', ['nca_ecc'])
+    assert 'governance_committee' in missing('عقد اجتماع إداري شهري', ['nca_ecc'])
+
+
 def test_shared_sufficiency_keeps_roadmap_capability_coverage():
     from release_engine_v3.pr146_provider_contract import (
         provider_section_contract, section_meets_provider_contract,
