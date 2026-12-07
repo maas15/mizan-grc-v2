@@ -86082,6 +86082,15 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     def _docx_render_professional_block(kind, blk):
         """Render one professional model block (PDF/DOCX parity)."""
+        if blk.get('provider_evidence_flow'):
+            previous_mode = _saved_draw['on']
+            previous_heading = _saved_heading_link.copy()
+            try:
+                _docx_render_source_flow(blk['provider_evidence_flow'])
+            finally:
+                _saved_draw['on'] = previous_mode
+                _saved_heading_link.update(previous_heading)
+            return
         if blk.get('source_flow'):
             _docx_render_source_flow(blk.get('source_flow'))
             return
@@ -90679,6 +90688,24 @@ def api_generate_pdf():
                     tracker.sections_present[kind] = bool(
                         blk.get('tables') or blk.get('pillar_blocks')
                         or blk.get('paragraphs'))
+                if blk.get('provider_evidence_flow'):
+                    for item in blk['provider_evidence_flow']:
+                        if item['kind'] == 'heading':
+                            if item['level'] <= 2:
+                                story.extend(_pro_section_heading(item['text']))
+                            else:
+                                story.append(Paragraph(_pro_text(item['text'], 'label'), _pro_label_sty))
+                        elif item['kind'] == 'prose':
+                            for line in item['text'].splitlines():
+                                story.append(Paragraph(_pro_text(line, 'body'), _pro_body_sty))
+                        elif item['kind'] == 'table':
+                            if kind == 'kpi_kri_framework':
+                                tracker.kpi_tables_rendered += 1
+                            story.extend(_pro_render_table_adaptive(item, model, tracker=tracker))
+                        story.append(Spacer(1, 0.08 * inch))
+                    if kind != 'confidence_risk_register':
+                        story.append(PageBreak())
+                    continue
                 title = blk.get('title', '')
                 if title:
                     for fl in _pro_section_heading(title):

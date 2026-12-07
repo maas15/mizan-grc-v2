@@ -122,12 +122,14 @@ def _pdf_cell_key(value):
                    and unicodedata.category(character) not in ("Mn", "Cf"))
 
 
-def _actual_pdf_provider_tables(pdf_bytes, schemas):
+def _actual_pdf_provider_tables(pdf_bytes, schemas, source_headers=None):
     header_schemas = {
         tuple(_pdf_cell_key(value) for value in schema_header_labels(schema, 'ar')): schema
         for schema in schemas
     }
-    extracted = {schema: [] for schema in schemas}
+    for schema, header in (source_headers or {}).items():
+        header_schemas[tuple(_pdf_cell_key(value) for value in header)] = schema
+    extracted = {schema: [] for schema in header_schemas.values()}
     # These are bordered tables: inspect their actual vector grid. PyMuPDF 2.x
     # otherwise gates line candidates through layout analysis, which can drop
     # a valid header-plus-one-row continuation at the top of a page.
@@ -192,17 +194,21 @@ def _expected_provider_tables(sections):
     return expected
 
 
-def _assert_actual_provider_tables(routes, sections):
+def _assert_actual_provider_tables(routes, sections, source_headers=None, source_rows=None):
+    source_headers = source_headers or {}
     expected_tables = _expected_provider_tables(sections)
+    expected_tables.update(source_rows or {})
     document = Document(BytesIO(routes['docx'].docx_bytes))
     for schema, wanted in expected_tables.items():
-        header = schema_header_labels(schema, 'ar')
+        header = source_headers.get(schema) or schema_header_labels(schema, 'ar')
         actual = [[cell.text for cell in row.cells]
                   for table in document.tables
                   if [cell.text for cell in table.rows[0].cells] == header
                   for row in table.rows[1:]]
         assert actual == wanted, schema
-    pdf_tables = _actual_pdf_provider_tables(routes['pdf'].pdf_bytes, expected_tables)
+    pdf_tables = _actual_pdf_provider_tables(routes['pdf'].pdf_bytes,
+                                             [s for s in expected_tables if s not in source_headers],
+                                             source_headers)
     for schema, wanted in expected_tables.items():
         actual = pdf_tables[schema]
         assert len(actual) == len(wanted), (schema, len(actual), len(wanted))
@@ -219,7 +225,7 @@ def _assert_actual_provider_tables(routes, sections):
     _assert_actual_roadmap_cells(routes, sections['roadmap'], pdf_tables['roadmap'])
 
 
-def _build(sections, *, read_only=False, metadata=None):
+def _build(sections, *, read_only=False, metadata=None, provider_evidence_sources=None):
     return application._build_cyber_final_strategy_artifact(
         application._prcy65_rebuild_content_from_sections(sections, None),
         sections=copy.deepcopy(sections),
@@ -230,7 +236,7 @@ def _build(sections, *, read_only=False, metadata=None):
         lang="ar", domain="cyber", output_type="generation",
         task_id="pr146-final-artifact-acceptance",
         request_context={"route_name": "generation"},
-        read_only=read_only, generation_mode="consulting",
+        read_only=read_only, generation_mode="consulting", provider_evidence_sources=provider_evidence_sources,
         doc_subtype="technical",
     )
 
@@ -251,7 +257,30 @@ def _isolated_provider(monkeypatch):
 def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
         monkeypatch, tmp_path, noncatalog_source):
     sections = provider_sections("ar")
+    source_headers, source_rows = {}, {}
+    evidence = {}
     if noncatalog_source:
+        from tests.test_pr146_arabic_source_preservation import (
+            _structural_sections, _structural_confidence_fixture, _environment_additions)
+        from release_engine_v3.canonical_document import parse_saved_markdown_structure
+        sections['kpis'] = _structural_sections()['kpis']
+        sections['confidence'] = _structural_confidence_fixture()
+        sections['environment'] += '\n\n' + _environment_additions()
+        evidence = {k: sections[k] for k in ('kpis', 'confidence', 'environment')}
+        for section, expected_schemas in (
+                ('environment', ['provider_environment']),
+                ('confidence', ['provider_success_factors', 'provider_risks']),
+                ('kpis', ['provider_guide'] * 12)):
+            raw = evidence[section]
+            if section == 'kpis':
+                raw = raw.split('### أدلة تقييم مؤشرات الأداء', 1)[1]
+            flow, error = parse_saved_markdown_structure(raw)
+            assert not error
+            tables = [item for item in flow if item['kind'] == 'table']
+            assert len(tables) == len(expected_schemas)
+            for schema, table in zip(expected_schemas, tables):
+                source_headers[schema] = table['header']
+                source_rows.setdefault(schema, []).extend(table['rows'])
         catalog_name = 'غياب وظيفة CISO وهيكل حوكمة الأمن السيبراني'
         accepted_name = 'غياب سياسة الأمن السيبراني الموحدة للجهة'
         assert catalog_name in sections['gaps'] and catalog_name in sections['traceability']
@@ -274,7 +303,7 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     assert _expected_provider_tables(sections) == _expected_provider_tables(expected_source)
     if not noncatalog_source:
         assert sections == expected_source
-    artifact = _build(sections)
+    artifact = _build(sections, provider_evidence_sources=evidence)
     assert artifact.get("sealed"), artifact.get("blocking_errors")
     assert not artifact.get("blocking_errors"), artifact.get("blocking_errors")
     assert artifact["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
@@ -288,6 +317,7 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
 
     assert persisted["artifact"]["final_markdown_view"] == artifact["final_markdown"]
     if noncatalog_source:
+        assert set(persisted['artifact']['quality_results']['provider_evidence_sections']) == {'kpi_guides', 'confidence', 'environment'}
         from release_engine_v3.pr146_source_traceability import REFERENCE_KEY
         saved_reference = persisted['artifact']['quality_results'][REFERENCE_KEY]
         assert saved_reference['stage'] == 'bound'
@@ -395,8 +425,12 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     assert routes["pdf"].pdf_bytes.startswith(b"%PDF")
     assert all('trace:section=' not in text and 'src=bank_fallback' not in text
                for text in visible.values())
-    _assert_actual_provider_tables(routes, expected_source)
+    _assert_actual_provider_tables(routes, expected_source, source_headers, source_rows)
     if noncatalog_source:
+        for route, text in visible.items():
+            for phrase in ('تزيد التهديدات', 'تعتمد استمرارية الأعمال', '78%',
+                           'تعكس مبررات التقييم', 'مستوى النضج الحالي', 'مسار تطور النضج'):
+                assert phrase in text, (route, phrase)
         _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
     for route, text in visible.items():
         assert "CCC" in text, route

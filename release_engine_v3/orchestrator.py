@@ -267,7 +267,8 @@ def rel3_export_with_evidence(
         from professional_strategy_render import (
             pop_frozen_provider_rendering, push_frozen_provider_rendering,
         )
-        provider_token = push_frozen_provider_rendering(provider_source)
+        provider_token = push_frozen_provider_rendering(
+            provider_source, (artifact.quality_results or {}).get('provider_evidence_sections') or ())
     try:
         export = rel3_export(route, tree, backend=backend, export_kwargs=_export_kw)
     finally:

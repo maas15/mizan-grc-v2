@@ -16,9 +16,9 @@ _FROZEN_PROVIDER_SOURCE = contextvars.ContextVar(
     'mizan_frozen_provider_source', default=None)
 
 
-def push_frozen_provider_rendering(sections: Dict[str, str]):
+def push_frozen_provider_rendering(sections: Dict[str, str], evidence_sections=()):
     """Bind validated frozen source for the duration of one export writer."""
-    return _FROZEN_PROVIDER_SOURCE.set(dict(sections))
+    return _FROZEN_PROVIDER_SOURCE.set((dict(sections), frozenset(evidence_sections)) if sections else None)
 
 
 def pop_frozen_provider_rendering(token) -> None:
@@ -30,15 +30,88 @@ def frozen_provider_fidelity_rendering() -> bool:
     return bool(_FROZEN_PROVIDER_SOURCE.get())
 
 
+def _provider_evidence_flow(markdown, default_schema):
+    """Order bound section headings, narrative and exact table cells for both writers."""
+    from release_engine_v3.canonical_document import parse_saved_markdown_structure
+    source, error = parse_saved_markdown_structure(markdown)
+    if error:
+        raise ValueError('provider_evidence_render:invalid_markdown')
+    flow = []
+    for part in source:
+        item = dict(part)
+        if item['kind'] == 'table':
+            header = ' '.join(item['header']).casefold()
+            schema = default_schema
+            if default_schema == 'confidence':
+                if re.search(r'احتمال|likelihood|probability', header):
+                    schema = 'risk_register'
+                elif re.search(r'وزن|weight', header):
+                    schema = 'conf_factor'
+                else:
+                    schema = 'provider_confidence_table'
+            item.update(schema=schema, preserved_frozen_provider=True)
+        else:
+            # Strip Markdown emphasis and rules from prose only; the raw cell
+            # values follow the same complete-table path as the other frozen tables.
+            lines = [re.sub(r'\*\*(.+?)\*\*', r'\1', line) for line in item['text'].splitlines()
+                     if not re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line)]
+            item['text'] = '\n'.join(lines).strip()
+            if not item['text']:
+                continue
+        flow.append(item)
+    return flow
+
+
+def _restore_provider_evidence(blocks, source, evidence_sections, lang):
+    from types import SimpleNamespace
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    from release_engine_v3.pr146_kpi_guides import accepted_guide_tables
+
+    def install(kind, flow):
+        block = blocks.setdefault(kind, {})
+        block['provider_evidence_flow'] = flow
+        block['tables'] = [item for item in flow if item['kind'] == 'table']
+        block['paragraphs'] = [item['text'] for item in flow if item['kind'] == 'prose']
+
+    if 'kpi_guides' in evidence_sections:
+        guides = accepted_guide_tables(source['kpis'], lang)
+        if not guides:
+            raise ValueError('provider_evidence_render:kpi_guides_invalid')
+        block = blocks['kpi_kri_framework']
+        flow = [{'kind': 'heading', 'level': 2, 'text': block.get('title') or 'مؤشرات الأداء الرئيسية'}]
+        for table in block['tables']:
+            if table.get('title'):
+                flow.append({'kind': 'heading', 'level': 3, 'text': table['title']})
+            flow.append(dict(table, kind='table'))
+        flow.append({'kind': 'heading', 'level': 3, 'text': 'أدلة تقييم مؤشرات الأداء'})
+        for guide in guides:
+            flow.extend(_provider_evidence_flow(guide['markdown'], 'provider_kpi_guide'))
+        install('kpi_kri_framework', flow)
+    if 'confidence' in evidence_sections:
+        confidence = SimpleNamespace(metadata={})
+        if not bind_provider_confidence(source['confidence'], lang, confidence):
+            raise ValueError('provider_evidence_render:confidence_invalid')
+        flow = _provider_evidence_flow(source['confidence'], 'confidence')
+        install('confidence_risk_register', flow)
+        block = blocks['confidence_risk_register']
+        block['confidence_score'] = confidence.confidence_score
+        summary_grid = blocks.get('executive_summary', {}).get('summary_grid')
+        if summary_grid is not None:
+            summary_grid['confidence_score'] = confidence.confidence_score
+    if 'environment' in evidence_sections:
+        install('environment_context', _provider_evidence_flow(source['environment'], 'env'))
+
+
 def _restore_frozen_provider_tables(model: Dict[str, Any]) -> Dict[str, Any]:
     """Restore validated source tables after legacy presentation enrichment.
 
     Layout may split tables and wrap cells. It must not shift pillar columns,
     substitute catalog KPI sources, or rebuild governance and traceability.
     """
-    source = _FROZEN_PROVIDER_SOURCE.get()
-    if not source or not model:
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if not context or not model:
         return model
+    source, evidence_sections = context
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import (
         REL32_TABLE_SCHEMAS, schema_header_labels,
@@ -124,6 +197,8 @@ def _restore_frozen_provider_tables(model: Dict[str, Any]) -> Dict[str, Any]:
             table('trace_fw_init', parsed_rows('traceability', 'trace_fw_init')),
         ],
     }
+    if evidence_sections:
+        _restore_provider_evidence(blocks, source, evidence_sections, lang)
     model['blocks'] = blocks
     model['_frozen_provider_roadmap_rows'] = deepcopy(rows)
     return model
@@ -331,6 +406,14 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'max_cell_len': 140, 'render_mode': 'table',
         'allow_page_break_inside': True,
         'wrap_columns': (2, 3),
+    },
+    'provider_kpi_guide': {
+        'col_weights': [0.10, 0.30, 0.19, 0.18, 0.23],
+        'font_size': 8, 'header_font_size': 8, 'padding': 5, 'render_mode': 'table',
+    },
+    'provider_confidence_table': {
+        'col_weights': [0.07, 0.25, 0.48, 0.20],
+        'font_size': 8, 'header_font_size': 8, 'padding': 5, 'render_mode': 'table',
     },
     'conf_factor': {
         'col_weights': [0.34, 0.14, 0.22, 0.30],
@@ -7441,6 +7524,16 @@ def prcy47_docmodel_professional_checks(
         model)
     pdf_confidence_factor_layout_valid_val = (
         pdf_confidence_factor_layout_valid(conf_factor_tbl))
+    confidence_flow = (blocks.get('confidence_risk_register') or {}).get('provider_evidence_flow')
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if context and 'confidence' in context[1]:
+        # Provider critical success factors have independent source IDs and
+        # evidence. A legacy six-row weighted catalog cannot verify their labels.
+        correct_flow = confidence_flow == _provider_evidence_flow(context[0]['confidence'], 'confidence')
+        confidence_factor_table_valid = correct_flow
+        confidence_table_layout_valid = correct_flow
+        pdf_confidence_factor_labels_intact = correct_flow
+        pdf_confidence_factor_layout_valid_val = correct_flow
     pdf_governance_split_if_wide_val = governance_pdf_split_valid(blocks)
     pdf_roadmap_generic_rows_absent_val = roadmap_generic_rows_absent(
         road_rows)
