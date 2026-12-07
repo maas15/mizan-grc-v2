@@ -565,6 +565,7 @@ def _legacy_to_canonical_sections(
         phase: str = 'freeze',
         preserve_saved: bool = False,
         saved_route: str = 'docx',
+        provider_evidence_sections: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, CanonicalSection], Dict[str, str], List[str]]:
     """Build canonical sections. REL3.3 document-type compiler authority:
 
@@ -657,6 +658,10 @@ def _legacy_to_canonical_sections(
                     # Keep that source rejection authoritative at freeze; the
                     # accepted-row view is not evidence that the source passed.
                     authority_blockers.extend(compiled.blocking_errors or [])
+                    if provider_evidence_sections is not None:
+                        provider_evidence_sections.extend(
+                            compiled.document.metadata.get('provider_evidence_sections') or [])
+
     except Exception:  # noqa: BLE001
         pass
     emit_rel33_document_type_compiler_authority({
@@ -806,10 +811,11 @@ def build_final_document_artifact(
     # Refusal keeps the accepted text too. The compiler must not invent a
     # replacement document for a claim that is about to be blocked.
     keep_saved_source = preserve_saved or fidelity_refused
+    provider_evidence_sections = []
     canon_map, legacy_sections, _authority_blockers = _legacy_to_canonical_sections(
         legacy_sections, lang=lang, domain=domain, backend=backend,
         document_type=document_type, phase='build_final_document_artifact',
-        preserve_saved=keep_saved_source,
+        preserve_saved=keep_saved_source, provider_evidence_sections=provider_evidence_sections,
         saved_route='pdf' if '_saved_pdf_fidelity' in legacy_artifact else 'docx')
     canon_hash = compute_canonical_hash(canon_map)
     if not keep_saved_source and document_type != 'governance_model':
@@ -827,6 +833,8 @@ def build_final_document_artifact(
         lang=lang,
         document_type=document_type,
     )
+    if provider_evidence_sections:
+        quality['provider_evidence_sections'] = list(provider_evidence_sections)
     if REFERENCE_KEY in backend:
         reference = backend[REFERENCE_KEY] if isinstance(backend[REFERENCE_KEY], dict) else {}
         reference_errors = validate_source_reference(

@@ -53891,7 +53891,7 @@ def _build_cyber_final_strategy_artifact(
         selected_frameworks=None, lang='ar', domain=None,
         output_type='unknown', task_id=None, strict=True,
         request_context=None, read_only=False,
-        generation_mode='drafting', doc_subtype='technical'):
+        generation_mode='drafting', doc_subtype='technical', provider_evidence_sources=None):
     """PR-CY80 — single orchestrator before save/preview/DOCX/PDF."""
     from datetime import datetime as _dt80
     lang_n = 'ar' if str(lang or '').lower() == 'ar' else 'en'
@@ -54602,6 +54602,8 @@ def _build_cyber_final_strategy_artifact(
                         'selected_frameworks': list(_requested_snapshot),
                     })
                     if _provider_traceability_reference is not None:
+                        if provider_evidence_sources:
+                            _source_backend['provider_evidence_sources'] = dict(provider_evidence_sources)
                         _source_backend[_source_traceability_key] = (
                             _provider_traceability_reference)
                     _rel_art['_rel32_backend'] = _source_backend
@@ -58323,48 +58325,8 @@ def cleanup_arabic_template_residue(sections, lang):
     return replacements
 
 
-# Broad regex for KPI guides-block heading family. Matches every variant
-# the AI has historically produced, including BiDi-mark variants and
-# Arabic synonyms (دليل/أدلة/إرشادات + المؤشرات/مؤشرات الأداء/المؤشرات الرئيسية)
-# and English variants (KPI/Indicator + Assessment Guide(s)/Guidelines).
-_KPI_GUIDES_HEADING_RE = _ts_re.compile(
-    r'^###[\s\u200e\u200f\u202a-\u202e\u00a0]*'
-    r'(?:'
-        # English variants
-        r'(?:Per[\-\s]?)?KPI[\s\u00a0]+Assessment[\s\u00a0]+Guidelines?'
-        r'|Indicator[\s\u00a0]+Assessment[\s\u00a0]+Guidelines?'
-        r'|KPI[\s\u00a0]+Guides?'
-        # Arabic variants — أدلة / دليل / إرشادات + تقييم +
-        # (المؤشرات | مؤشرات الأداء | المؤشرات الرئيسية)
-        r'|(?:أدلة|دليل|إرشادات)'
-        r'[\s\u00a0\u200e\u200f]+'
-        r'تقييم'
-        r'[\s\u00a0\u200e\u200f]+'
-        r'(?:ال)?مؤشرات'
-        r'(?:[\s\u00a0\u200e\u200f]+(?:الأداء|الرئيسية|الرئيسة))?'
-    r')'
-    r'[^\n]*$',
-    _ts_re.MULTILINE | _ts_re.IGNORECASE,
-)
-
-# Broad per-KPI guide subsection heading: `#### KPI #N Assessment Guide:`
-# or `#### دليل تقييم المؤشر رقم N:` and synonyms.
-_PER_KPI_GUIDE_HEADING_RE = _ts_re.compile(
-    r'^####[\s\u00a0\u200e\u200f]*'
-    r'(?:'
-        # English
-        r'KPI[\s\u00a0]*#?(?P<num_en>\d+)[\s\u00a0]+Assessment[\s\u00a0]+Guides?'
-        # Arabic — multiple phrasings of "دليل تقييم المؤشر رقم N"
-        r'|(?:دليل|أدلة|إرشادات)'
-        r'[\s\u00a0\u200e\u200f]+'
-        r'تقييم'
-        r'[\s\u00a0\u200e\u200f]+'
-        r'(?:ال)?مؤشر'
-        r'(?:[\s\u00a0\u200e\u200f]+(?:رقم|#))?'
-        r'[\s\u00a0]*(?P<num_ar>\d+)'
-    r')'
-    r'[^\n]*$',
-    _ts_re.MULTILINE | _ts_re.IGNORECASE,
+from release_engine_v3.pr146_kpi_guides import (
+    GUIDES_HEADING as _KPI_GUIDES_HEADING_RE, GUIDE_HEADING as _PER_KPI_GUIDE_HEADING_RE,
 )
 
 # Broad KPI-main-table header — recognizes EN and AR variants regardless
@@ -64112,6 +64074,7 @@ def api_generate_strategy():
         _canonical_provider_contract = provider_contract_enabled(
             domain, lang, data.get('frameworks'), _provider_contract_context)
         provider_row_traceability = None
+        _provider_evidence_sources = {}
         _is_enriched     = _generation_mode in ('consulting', 'assurance')  # gets sector intel + diagnostic context
         _diagnostic_id   = data.get('diagnostic_id')
         _diagnostic_context = ''  # enrichment injected into the strategy prompt
@@ -67397,6 +67360,12 @@ RAW STRATEGY TO ENHANCE:
         # Skipped for board summaries — their gaps section is a strategic risk table,
         # not a per-gap implementation guide. Injecting guides here would undo the
         # board-level synthesis and reintroduce technical step-by-step content.
+        if _canonical_provider_contract and not is_board_summary:
+            # Capture the provider's sections before legacy enrichers replace their facts.
+            _provider_evidence_sources = {
+                key: sections[key] for key in ('environment', 'confidence', 'kpis')
+                if sections.get(key)}
+
         if sections.get('gaps') and not is_board_summary and not _canonical_provider_contract:
             print("DEBUG: Checking gaps section for implementation guidelines...", flush=True)
             original_len = len(sections['gaps'])
@@ -69171,6 +69140,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                         if _pr146_repair_structural_provider_section(
                                 sections, _bsec, lang, _provider_contract_context,
                                 validation_error=_reason):
+                            if _bsec in ('kpis', 'confidence'):
+                                _provider_evidence_sources[_bsec] = sections[_bsec]
                             print(f"[STRATEGY] AI repair applied for '{_bsec}' "
                                   "contract=canonical_provider_source", flush=True)
                     except RepairError as _structural_error:
@@ -78355,6 +78326,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 or []),
                             lang=('ar' if lang == 'ar' else 'en'),
                             domain=data.get('domain'),
+                            provider_evidence_sources=_provider_evidence_sources,
                             output_type='generation',
                             task_id=(
                                 data.get('task_id')

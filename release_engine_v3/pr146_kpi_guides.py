@@ -7,6 +7,52 @@ import re
 from release_engine_v3.pr146_gap_guides import _cells, _lines, _tables
 from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
 
+from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
+
+# Broad regex for KPI guides-block heading family. Matches every variant
+# the AI has historically produced, including BiDi-mark variants and
+# Arabic synonyms (دليل/أدلة/إرشادات + المؤشرات/مؤشرات الأداء/المؤشرات الرئيسية)
+# and English variants (KPI/Indicator + Assessment Guide(s)/Guidelines).
+GUIDES_HEADING = re.compile(
+    r'^###[\s\u200e\u200f\u202a-\u202e\u00a0]*'
+    r'(?:'
+        # English variants
+        r'(?:Per[\-\s]?)?KPI[\s\u00a0]+Assessment[\s\u00a0]+Guidelines?'
+        r'|Indicator[\s\u00a0]+Assessment[\s\u00a0]+Guidelines?'
+        r'|KPI[\s\u00a0]+Guides?'
+        # Arabic variants — أدلة / دليل / إرشادات + تقييم +
+        # (المؤشرات | مؤشرات الأداء | المؤشرات الرئيسية)
+        r'|(?:أدلة|دليل|إرشادات)'
+        r'[\s\u00a0\u200e\u200f]+'
+        r'تقييم'
+        r'[\s\u00a0\u200e\u200f]+'
+        r'(?:ال)?مؤشرات'
+        r'(?:[\s\u00a0\u200e\u200f]+(?:الأداء|الرئيسية|الرئيسة))?'
+    r')'
+    r'[^\n]*$',
+    re.MULTILINE | re.IGNORECASE,
+)
+
+# Broad per-KPI guide subsection heading: `#### KPI #N Assessment Guide:`
+# or `#### دليل تقييم المؤشر رقم N:` and synonyms.
+GUIDE_HEADING = re.compile(
+    r'^####[\s\u00a0\u200e\u200f]*'
+    r'(?:'
+        # English
+        r'KPI[\s\u00a0]*#?(?P<num_en>\d+)[\s\u00a0]+Assessment[\s\u00a0]+Guides?'
+        # Arabic — multiple phrasings of "دليل تقييم المؤشر رقم N"
+        r'|(?:دليل|أدلة|إرشادات)'
+        r'[\s\u00a0\u200e\u200f]+'
+        r'تقييم'
+        r'[\s\u00a0\u200e\u200f]+'
+        r'(?:ال)?مؤشر'
+        r'(?:[\s\u00a0\u200e\u200f]+(?:رقم|#))?'
+        r'[\s\u00a0]*(?P<num_ar>\d+)'
+    r')'
+    r'[^\n]*$',
+    re.MULTILINE | re.IGNORECASE,
+)
+
 FORMULA = re.compile(
     r'^[ \t]*(?:\*\*)?(?:الصيغة|Formula)(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*([^\r\n]*)',
     re.M | re.I)
@@ -194,3 +240,48 @@ def merge_completion(source, reply, plan, heading_re, placeholder):
         edits.append((plan['add_at'], plan['add_at'], '\n\n' + insertion
                       + ('\n\n' if plan['add_at'] != len(source) else '')))
     return _splice(source, edits)
+
+def accepted_guide_tables(source, lang):
+    """Return only a fully bound one-to-one set of original KPI guide tables."""
+    if not source or not str(lang).lower().startswith('ar'):
+        return []
+    _, main, errors = _canonicalize_provider_tables(
+        source, 'kpi_main', lang=lang, preserve_row_numbers=True)
+    ids = [row['row_num'] for _, row in main]
+    if (errors or not ids or len(ids) != len(set(ids))
+            or len(GUIDES_HEADING.findall(source)) != 1):
+        return []
+    rows_by_id = {row['row_num']: row for _, row in main}
+    headings = list(GUIDE_HEADING.finditer(source))
+    if len(headings) != len(ids):
+        return []
+    seen = set()
+    tables = []
+    for heading in headings:
+        group = 'num_ar' if heading.group('num_ar') else 'num_en'
+        number = heading.group(group)
+        row = rows_by_id.get(number)
+        name = source[heading.end(group):heading.end()].lstrip(' :：-–').strip()
+        if not row or number in seen or name != row['indicator']:
+            return []
+        seen.add(number)
+        boundary = re.search(r'^#{1,4}[ \t]+', source[heading.end():], re.M)
+        end = heading.end() + boundary.start() if boundary else len(source)
+        markdown = source[heading.start():end].strip()
+        try:
+            table = _action_table(markdown)
+            if not table:
+                return []
+            steps = _steps(table, partial=False, placeholder=strategy_cell_is_placeholder)
+        except ValueError:
+            return []
+        formulas = list(FORMULA.finditer(markdown))
+        if (len(steps) < 4 or len(formulas) != 1
+                or formulas[0][1].strip() != row['formula']):
+            return []
+        tables.append({
+            'number': number, 'indicator': name, 'title': heading[0].lstrip('#').strip(),
+            'header': list(table.header), 'rows': [list(cells) for cells in table.rows],
+            'formula': row['formula'], 'markdown': markdown,
+        })
+    return tables

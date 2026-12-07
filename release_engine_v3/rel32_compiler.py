@@ -1118,7 +1118,7 @@ def _preserve_provider_structured_sections(
         doc: CanonicalStrategyDocument,
         compiled_sections: Dict[str, str],
         provider_sections: Dict[str, str],
-        *, lang: str, source_traceability_reference=None,
+        *, lang: str, source_traceability_reference=None, provider_evidence_sources=None,
 ) -> Tuple[Dict[str, str], List[str], List[str]]:
     """Bind accepted provider facts to the canonical model after legacy repairs.
 
@@ -1127,6 +1127,9 @@ def _preserve_provider_structured_sections(
     source snapshot after a lossy legacy migration pass.
     """
     out = dict(compiled_sections)
+    evidence = provider_evidence_sources if source_traceability_reference is not None else {}
+    evidence = evidence or {}
+    evidence_sections = []
     blockers = [error for errors in validate_provider_strategy_sections(
         provider_sections, lang=lang).values() for error in errors]
     preserved: List[str] = []
@@ -1200,8 +1203,19 @@ def _preserve_provider_structured_sections(
                     main.append('| ' + ' | '.join(v.replace('|', r'\|') for v in
                                 (r.number, r.name, r.formula, r.source)) + ' |')
                 out[key] = '\n'.join(main) + '\n'
-                out[key] += build_kpi_assessment_guides_block(
-                    _kpi_rows_from_section(out[key]), lang=lang)
+                from release_engine_v3.pr146_kpi_guides import SUMMARY, accepted_guide_tables
+                guides = accepted_guide_tables(evidence.get('kpis', ''), lang)
+                primary = {(r.number, r.name, r.formula) for r in doc.kpis}
+                if guides and primary == {(g['number'], g['indicator'], g['formula']) for g in guides}:
+                    out[key] += '\n' + SUMMARY + '\n\n' + '\n\n'.join(g['markdown'] for g in guides)
+                    doc.metadata['provider_kpi_assessment_guides'] = [
+                        {k: v for k, v in guide.items() if k != 'markdown'} for guide in guides]
+                    evidence_sections.append('kpi_guides')
+                elif guides:
+                    blockers.append('rel32_provider_schema:kpi_guide_source_identity_mismatch')
+                else:
+                    out[key] += build_kpi_assessment_guides_block(
+                        _kpi_rows_from_section(out[key]), lang=lang)
         elif key == 'governance':
             doc.governance_roles = tuple(GovernanceRoleRow(
                 r['role'], r['responsibilities'], r['accountability'], r['escalation'],
@@ -1215,6 +1229,19 @@ def _preserve_provider_structured_sections(
             blockers.extend(trace_errors)
             doc.traceability_gap_matrix = tuple(TraceabilityGapRow(
                 r['framework'], r['capability'], r['gap']) for _, r in gap_rows)
+    if evidence.get('confidence'):
+        from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+        bound = bind_provider_confidence(evidence['confidence'], lang, doc)
+        if bound:
+            out['confidence'] = bound
+            evidence_sections.append('confidence')
+    if evidence.get('environment'):
+        from release_engine_v3.pr146_environment_evidence import bind_provider_environment
+        bound = bind_provider_environment(evidence['environment'], lang, doc)
+        if bound:
+            out['environment'] = bound
+            evidence_sections.append('environment')
+    doc.metadata['provider_evidence_sections'] = evidence_sections
     return out, list(dict.fromkeys(blockers)), preserved
 
 
@@ -1339,7 +1366,8 @@ def compile_canonical_strategy_document(
         reference_blockers = list(provider_blockers)
         legacy, provider_blockers, provider_preserved = _preserve_provider_structured_sections(
             doc, legacy, provider_source, lang=lang,
-            source_traceability_reference=source_trace_reference)
+            source_traceability_reference=source_trace_reference,
+            provider_evidence_sources=backend.get('provider_evidence_sources'))
         provider_blockers.extend(reference_blockers)
         doc.metadata['provider_table_authority'] = True
         doc.metadata['provider_preserved_sections'] = provider_preserved
