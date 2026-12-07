@@ -21839,12 +21839,6 @@ def _strip_trace_comments(text):
     return _TRACE_STRIP_RE.sub('', text or '')
 
 
-_TS_PLACEHOLDER_TOKENS = (
-    '—', '-', 'TBD', 'To be defined', 'To be determined',
-    'يُحدد لاحقاً', 'يحدد لاحقا', 'يحدد لاحقاً', 'TBA',
-    'placeholder', '[insert', 'add here',
-)
-
 # Matches <!-- trace:... --> annotation comments inserted by apply_traceability_tags.
 # Defined early so _strip_trace_comments is available to all table-row parsers below.
 # Pattern uses the canonical ReDoS-safe HTML-comment form: [^-]|-(?!->) instead
@@ -21891,18 +21885,10 @@ def _strip_html_comments(text):
     return _HTML_COMMENT_RE.sub('', text or '')
 
 
-def _ts_is_placeholder(cell):
-    """True when a table cell value is a placeholder."""
-    if cell is None:
-        return True
-    s = (cell or '').strip().strip('*').strip()
-    if not s:
-        return True
-    s_low = s.lower()
-    for t in _TS_PLACEHOLDER_TOKENS:
-        if s == t or s_low == t.lower():
-            return True
-    return False
+from release_engine_v3.pr146_confidence_evidence import (
+    bound_confidence_risk_rows as _bound_confidence_risk_rows,
+    strategy_cell_is_placeholder as _ts_is_placeholder,
+)
 
 def _ts_table_rows(text, header_re, skip_header=None):
     """Yield data rows (cell lists) for the table whose header matches header_re.
@@ -23415,34 +23401,6 @@ def _count_csf_rows(conf_text):
     return n
 
 
-def _bound_confidence_risk_rows(text):
-    """Read the owned risk register by the compiler's column names, without rewriting it.
-
-    None selects the legacy ownerless table parser. An empty list is a recognized
-    register with no complete, identified risk entries.
-    """
-    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
-    _, bound, errors = _canonicalize_provider_tables(
-        _strip_trace_comments(text), 'risk_register', lang='ar', preserve_row_numbers=True)
-    if not bound and not errors:
-        return None
-    rows = []
-    for _, row in bound:
-        # Markdown decoration is presentational. A risk code must still carry
-        # its own positive integer; never generate one from its row position.
-        identifier = row['row_num'].strip()
-        if identifier.startswith('**') and identifier.endswith('**'):
-            identifier = identifier[2:-2].strip()
-        match = re.fullmatch(r'(?:R(?:ISK)?[- ]?)?(\d+)\.?', identifier, re.IGNORECASE)
-        if not match or not any(int(digit) for digit in match[1]):
-            continue
-        facts = tuple(re.sub(r'\s+', ' ', row[key]).strip() for key in
-                      ('row_num', 'risk', 'likelihood', 'impact', 'treatment', 'owner'))
-        if all(not _ts_is_placeholder(value) for value in facts):
-            rows.append(facts)
-    return rows
-
-
 def _count_risk_rows_with_mitigation(conf_text):
     """Count identified risk entries with actual likelihood, impact and treatment."""
     if not conf_text:
@@ -23692,22 +23650,8 @@ def validate_confidence_richness(sections, lang, generation_mode='consulting'):
     # 12–24 month target projection (e.g., "Level 1.8 → Level 3.2 within
     # 18 months" or "initial → managed maturity within 24 months").
     if _is_consulting_grade:
-        _maturity_current_re = _ts_re.compile(
-            r'(?:current\s+maturity|maturity\s+level|current\s+level'
-            r'|مستوى\s+النضج\s+الحالي|النضج\s+الحالي|المستوى\s+الحالي'
-            r'|initial|developing|defined|managed|optimized'
-            r'|ابتدائي|تطويري|محدد|مُدار|محسّن)',
-            _ts_re.IGNORECASE,
-        )
-        _maturity_target_re = _ts_re.compile(
-            r'(?:target\s+maturity|target\s+level|within\s+1[2-9]\s*months?'
-            r'|within\s+2[0-4]\s*months?|by\s+(?:month|year)'
-            r'|مستوى\s+النضج\s+المستهدف|المستوى\s+المستهدف'
-            r'|خلال\s+1[2-9]\s+شهر|خلال\s+2[0-4]\s+شهر)',
-            _ts_re.IGNORECASE,
-        )
-        has_current_maturity = bool(_maturity_current_re.search(conf))
-        has_target_maturity  = bool(_maturity_target_re.search(conf))
+        from release_engine_v3.pr146_confidence_evidence import confidence_maturity_presence
+        has_current_maturity, has_target_maturity = confidence_maturity_presence(conf)
         if not has_current_maturity:
             defects.append((
                 'confidence_maturity_current_missing',
@@ -43572,9 +43516,10 @@ def _pr146_confidence_rows_preserved(original, candidate):
     from collections import Counter
     # Named/reordered owned columns and risk IDs are valid source facts even
     # when the legacy five-column header matcher cannot see those rows.
-    owned_before = Counter(_bound_confidence_risk_rows(original) or [])
-    owned_after = Counter(_bound_confidence_risk_rows(candidate) or [])
-    if owned_before - owned_after:
+    def owned_risks(text):
+        return Counter(tuple(re.sub(r'\s+', ' ', value).strip() for value in row)
+                       for row in (_bound_confidence_risk_rows(text) or []))
+    if owned_risks(original) - owned_risks(candidate):
         return False
     for header, minimum in (
             (r'^\|\s*#\s*\|\s*(?:Factor|العامل)\s*\|', 4),
