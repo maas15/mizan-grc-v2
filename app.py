@@ -68226,16 +68226,19 @@ The confidence score is based on a comprehensive assessment of the organization'
         
         # The request can carry canonical IDs, localized UI labels or both.
         # Match canonical aliases before deciding which framework to remove.
-        selected_fw = _pr146_requested_framework_snapshot(data)
-        if selected_fw is None:
-            selected_fw = data.get('frameworks') or []
+        selected_fw = data.get('frameworks') or []
+        if _canonical_provider_contract:
+            requested = _pr146_requested_framework_snapshot(data)
+            if requested is not None:
+                selected_fw = requested
         if isinstance(selected_fw, str):
             selected_fw = [selected_fw]
         selected_ids = {_prcy29_normalize_framework_id(label) for label in selected_fw}
         unauthorized_names = []
         for fw_key, variants in all_known_frameworks.items():
-            if (_prcy29_normalize_framework_id(fw_key) not in selected_ids
-                    and not any(fw_key.upper() in str(value).upper() for value in selected_fw)):
+            key_pattern = (r'(?<![a-z0-9])' + re.escape(_prcy29_normalize_framework_id(fw_key))
+                           + r'(?![a-z0-9])')
+            if not any(re.search(key_pattern, value) for value in selected_ids):
                 unauthorized_names.extend(variants)
 
         if unauthorized_names:
