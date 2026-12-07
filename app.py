@@ -23415,13 +23415,41 @@ def _count_csf_rows(conf_text):
     return n
 
 
-def _count_risk_rows_with_mitigation(conf_text):
-    """Count Key Risks rows where Risk + Likelihood + Impact + Mitigation
-    are all non-placeholder. Mitigation is the last column and is
-    specifically required by prompt clause A.7.
+def _bound_confidence_risk_rows(text):
+    """Read the owned risk register by the compiler's column names, without rewriting it.
+
+    None selects the legacy ownerless table parser. An empty list is a recognized
+    register with no complete, identified risk entries.
     """
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    _, bound, errors = _canonicalize_provider_tables(
+        _strip_trace_comments(text), 'risk_register', lang='ar', preserve_row_numbers=True)
+    if not bound and not errors:
+        return None
+    rows = []
+    for _, row in bound:
+        # Markdown decoration is presentational. A risk code must still carry
+        # its own positive integer; never generate one from its row position.
+        identifier = row['row_num'].strip()
+        if identifier.startswith('**') and identifier.endswith('**'):
+            identifier = identifier[2:-2].strip()
+        match = re.fullmatch(r'(?:R(?:ISK)?[- ]?)?(\d+)\.?', identifier, re.IGNORECASE)
+        if not match or not any(int(digit) for digit in match[1]):
+            continue
+        facts = tuple(re.sub(r'\s+', ' ', row[key]).strip() for key in
+                      ('row_num', 'risk', 'likelihood', 'impact', 'treatment', 'owner'))
+        if all(not _ts_is_placeholder(value) for value in facts):
+            rows.append(facts)
+    return rows
+
+
+def _count_risk_rows_with_mitigation(conf_text):
+    """Count identified risk entries with actual likelihood, impact and treatment."""
     if not conf_text:
         return 0
+    bound = _bound_confidence_risk_rows(conf_text)
+    if bound is not None:
+        return len(bound)
     hdr = _ts_re.compile(
         r'^\|\s*#\s*\|\s*(?:Risk|المخاطر|الخطر)\s*\|',
         _ts_re.IGNORECASE,
@@ -43482,6 +43510,11 @@ def _pr146_confidence_contract_defects(text, lang, generation_mode):
     if len(csf_rows) < max(_RICHNESS_MIN_CSF_ROWS, 5):
         defects.append('confidence_csf_schema_incomplete')
     _, risk_rows, schema_errors = _canonicalize_provider_tables(text, 'risk_register', lang=lang)
+    if 'confidence_risks_insufficient' in defects and risk_rows:
+        # Report counts only. A future discrepancy can be diagnosed without
+        # logging any source cells or exposing generated risk descriptions.
+        defects.extend((f'risk_schema_rows:{len(risk_rows)}',
+                        f'risk_rows_with_mitigation:{_count_risk_rows_with_mitigation(text)}'))
     if not risk_rows or schema_errors:
         defects.append('confidence_risk_schema_incomplete')
     risk_defects, treatments = check_risk_register_schema(text)
@@ -43540,6 +43573,12 @@ def _pr146_confidence_scalar_preservation_defect(original, candidate):
 def _pr146_confidence_rows_preserved(original, candidate):
     """Keep existing substantive CSF/risk cells; a missing owner may be added."""
     from collections import Counter
+    # Named/reordered owned columns and risk IDs are valid source facts even
+    # when the legacy five-column header matcher cannot see those rows.
+    owned_before = Counter(_bound_confidence_risk_rows(original) or [])
+    owned_after = Counter(_bound_confidence_risk_rows(candidate) or [])
+    if owned_before - owned_after:
+        return False
     for header, minimum in (
             (r'^\|\s*#\s*\|\s*(?:Factor|العامل)\s*\|', 4),
             (r'^\|\s*#\s*\|\s*(?:Risk|المخاطر|الخطر)\s*\|', 5)):

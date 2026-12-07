@@ -1692,3 +1692,79 @@ def test_environment_duplicate_spellings_of_same_selected_control_do_not_compete
     check = structural_application._compute_missing_framework_references_in_env
     assert check('الالتزام بضوابط NCA CCC وNCA CSCC.', selected) == []
     assert check('الالتزام بضوابط NCA CCC.', selected) == ['nca_cscc']
+
+
+@pytest.mark.parametrize('variant', ['named-header', 'markdown-id', 'risk-id'])
+def test_bound_confidence_risks_survive_all_richness_checks_without_repair(
+        structural_application, variant):
+    """Independent canonical and DQS validation succeeded in the live failure."""
+    import re
+    from release_engine_v3.document_quality_spec import check_risk_register_schema
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    app = structural_application
+    source = _structural_confidence_fixture()
+    if variant == 'named-header':
+        source = source.replace('| # | المخاطر |', '| م | وصف المخاطر |')
+    else:
+        def label(match):
+            number = match.group(1)
+            identifier = '**' + number + '**' if variant == 'markdown-id' else 'R-' + number.zfill(2)
+            return '| ' + identifier + ' | خطر الخدمة'
+        source = re.sub(r'^\| (\d+) \| خطر الخدمة', label, source, flags=re.M)
+    _, bound, errors = _canonicalize_provider_tables(source, 'risk_register', lang='ar')
+    assert not errors and len(bound) == 6
+    assert not check_risk_register_schema(source)[0]
+    assert app._count_risk_rows_with_mitigation(source) == len(bound)
+    sections = {'confidence': source}
+    assert not app._pr146_confidence_contract_defects(source, 'ar', 'consulting')
+    assert not any(code == 'risk_register_empty' for code, _ in
+                   app.validate_arabic_strategy_semantic_richness(sections, 'ar', generation_mode='consulting'))
+    assert not _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert sections['confidence'] == source
+
+
+def test_structural_repair_cannot_replace_bound_risk_facts_under_source_header(
+        structural_application, monkeypatch):
+    app = structural_application
+    source = _structural_confidence_fixture(trajectory=False).replace(
+        '| # | المخاطر |', '| م | وصف المخاطر |')
+    candidate = _structural_confidence_fixture().replace('خطر الخدمة 3', 'خطر مختلف')
+    assert not app._pr146_confidence_contract_defects(candidate, 'ar', 'consulting')
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **kwargs: candidate)
+    sections = {'confidence': source}
+    with pytest.raises(app.RepairError, match='source_rows_removed_or_changed'):
+        _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': source}
+
+
+@pytest.mark.parametrize('mutation,expected', [
+    ('invalid-id', 0), ('blank-treatment', 0), ('other-table', 0),
+    ('short', 5), ('over-limit', 9),
+])
+def test_bound_risk_counter_keeps_incomplete_or_unrelated_source_blocked(
+        structural_application, mutation, expected):
+    import re
+    app = structural_application
+    source = _structural_confidence_fixture().replace('| # | المخاطر |', '| م | وصف المخاطر |')
+    rows = [line for line in source.splitlines() if re.match(r'^\| \d+ \| خطر', line)]
+    if mutation == 'invalid-id':
+        source = re.sub(r'^\| \d+ \| خطر', '| R-000 | خطر', source, flags=re.M)
+    elif mutation == 'blank-treatment':
+        for row in rows:
+            cells = row.split('|')
+            cells[5] = ' يُحدد لاحقاً '
+            source = source.replace(row, '|'.join(cells))
+    elif mutation == 'other-table':
+        source = source.replace('| وصف المخاطر |', '| نطاق الخدمة |')
+    elif mutation == 'short':
+        source = source.replace(rows[-1], '')
+    else:
+        source = source.replace(rows[-1], rows[-1] + '\n' + '\n'.join(
+            rows[-1].replace('6', str(number)) for number in (7, 8, 9)))
+    assert app._count_risk_rows_with_mitigation(source) == expected
+    defects = app._pr146_confidence_contract_defects(source, 'ar', 'consulting')
+    assert defects
+    if mutation in ('invalid-id', 'blank-treatment'):
+        assert 'risk_schema_rows:6' in defects and 'risk_rows_with_mitigation:0' in defects
+    if mutation in ('short', 'over-limit'):
+        assert 'risk_count_invalid' in defects
