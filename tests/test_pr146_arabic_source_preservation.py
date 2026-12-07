@@ -301,6 +301,33 @@ def _environment_additions():
                 for i in range(1, 6)))
 
 
+@pytest.mark.parametrize('shape', ['matrix', 'bullets', 'no-structure', 'two-families', 'english'])
+def test_environment_binding_keeps_accepted_narrative_and_matrix(shape):
+    from types import SimpleNamespace
+    from release_engine_v3.pr146_environment_evidence import bind_provider_environment
+
+    first = ('تدير الجهة سجلات اللوائح التنظيمية وضوابط NCA CCC وتوثق الالتزامات المرتبطة '
+             'بالعقود وتحدد جهة الاعتماد والمهل الزمنية لكل خدمة خاضعة للامتثال.')
+    source = '## 3. البيئة التنظيمية والتهديدات\n\n' + first + '\n\n' + _environment_additions()
+    if shape in ('bullets', 'no-structure'):
+        source = source.partition('\n\n|')[0]
+        if shape == 'bullets':
+            source += '\n\n' + '\n'.join(
+                f'- توثيق المتطلب التشغيلي رقم {i} ومتابعة التزام مالك خدمة الاختبار بنتيجة الضبط.'
+                for i in range(1, 4))
+    if shape == 'two-families':
+        source += '\n\n## 4. تحليل الفجوات\nنص منفصل'
+    document = SimpleNamespace(environment_context='prior')
+    result = bind_provider_environment(source, 'en' if shape == 'english' else 'ar', document)
+    if shape in ('matrix', 'bullets'):
+        assert result == source
+        assert first in document.environment_context
+        assert 'استمرارية الأعمال' in document.environment_context
+        assert '| الحالة' not in document.environment_context
+    else:
+        assert result is None and document.environment_context == 'prior'
+
+
 @pytest.mark.parametrize('reply_type', ['additions', 'own-heading', 'echo', 'thin', 'wrong-section'])
 def test_existing_partial_environment_gets_one_append_only_provider_completion(
         structural_application, monkeypatch, reply_type):
