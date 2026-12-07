@@ -62792,6 +62792,65 @@ _CANONICAL_SECTION_HEADINGS = {
     },
 }
 
+
+def _pr146_split_arabic_provider_sections(text):
+    """Route recognized Arabic top-level sections by title and retain their bodies."""
+    canonical = _CANONICAL_SECTION_HEADINGS['ar']
+    titles = {heading.split('. ', 1)[1]: key for key, heading in canonical.items()}
+    titles.update({
+        'الرؤية والأهداف': 'vision',
+        'الركائز الإستراتيجية': 'pillars',
+        'البيئة التنظيمية': 'environment',
+        'السياق التنظيمي': 'environment',
+        'السياق التنظيمي والبيئة التنظيمية': 'environment',
+        'سياق التهديدات': 'environment',
+        'خارطة التنفيذ': 'roadmap',
+        'خارطة الطريق': 'roadmap',
+        'خريطة الطريق التنفيذية': 'roadmap',
+        'مؤشرات الأداء': 'kpis',
+        'تقييم الجاهزية والمخاطر': 'confidence',
+        'تقييم الجاهزية': 'confidence',
+        'تقييم الثقة': 'confidence',
+    })
+    bodies = {}
+    current = None
+    for line in text.splitlines(keepends=True):
+        label = line.strip()
+        if label == '[SECTION]':
+            current = None
+            continue
+
+        # H3/H4, table cells and prose stay in their original section. Older
+        # responses also use bare numbered titles or plain titles after a marker.
+        h2 = re.match(r'^##(?!#)\s*', label)
+        title = label[h2.end():] if h2 else label
+        title = title.strip('*').strip()
+        number = re.match(r'^(?:\d+[.)\-–]\s*)+', title)
+        if number:
+            title = title[number.end():]
+        title = ' '.join(title.rstrip('# :：').strip('* ').split())
+        key = titles.get(title) if h2 or number or current is None else None
+        if key:
+            current = bodies.setdefault(key, [])
+            # Preserve the source line ending after each heading, including
+            # when joining fragments under a single canonical heading.
+            current.append(line[len(line.rstrip('\r\n')):])
+            continue
+        if h2 and number:
+            # An unknown numbered section has its own body. Assigning it to a
+            # previous section or a numerical slot would conceal a missing family.
+            current = None
+        elif current is not None:
+            current.append(line)
+
+    sections = {}
+    for key, lines in bodies.items():
+        body = ''.join(lines)
+        if body.strip():
+            sections[key] = canonical[key] + body
+    return sections
+
+
 # Wrong headings that are known to appear in the wrong sections (Arabic).
 # Maps (wrong_heading_fragment, section_it_appears_in) → correct_section_key.
 _MISROUTED_HEADING_SIGNALS_AR = [
@@ -65828,7 +65887,12 @@ RAW STRATEGY TO ENHANCE:
         # Parse sections - split by separator
         parts = []
         
-        if '[SECTION]' in content:
+        provider_sections = None
+        if _canonical_provider_contract and not is_board_summary:
+            # The provider can use the historical six-section numbering. Route
+            # by the title before legacy splitting, formatting or positional fill.
+            provider_sections = _pr146_split_arabic_provider_sections(content)
+        elif '[SECTION]' in content:
             parts = content.split('[SECTION]')
             print(f"DEBUG: Split by [SECTION], got {len(parts)} parts", flush=True)
         else:
@@ -65874,7 +65938,7 @@ RAW STRATEGY TO ENHANCE:
                 print(f"DEBUG: Split by English titles, got {len(parts)} parts", flush=True)
         
         # If still not enough parts, try splitting by numbered headers without ##
-        if len(parts) < 4:
+        if provider_sections is None and len(parts) < 4:
             # Try matching "1. الرؤية" or "1. Vision" at start of line
             section_split_pattern = r'(?=^[1-6]\.\s*(?:الرؤية|تحليل|الركائز|خارطة|مؤشرات|تقييم|Vision|Gap|Strategic|Implementation|Key|Confidence))'
             parts = re.split(section_split_pattern, content, flags=re.MULTILINE | re.IGNORECASE)
@@ -65882,7 +65946,7 @@ RAW STRATEGY TO ENHANCE:
             print(f"DEBUG: Split by numbered pattern, got {len(parts)} parts", flush=True)
         
         # Last resort: split by any "## " followed by a number
-        if len(parts) < 4:
+        if provider_sections is None and len(parts) < 4:
             parts = re.split(r'(?=##\s+\d)', content)
             parts = [p for p in parts if p.strip()]
             print(f"DEBUG: Split by ## + number, got {len(parts)} parts", flush=True)
@@ -66068,6 +66132,8 @@ RAW STRATEGY TO ENHANCE:
             'confidence':   '',
             '_document_type': _document_type,
         }
+        if provider_sections is not None:
+            sections.update(provider_sections)
         
         def inject_implementation_guidelines(gaps_content, lang_code):
             """Inject implementation guidelines if AI didn't include them or if some are missing."""
@@ -67024,7 +67090,7 @@ RAW STRATEGY TO ENHANCE:
             return gaps_content + guidelines
         
         # Assign parts to sections based on content detection
-        assigned = set()
+        assigned = set(provider_sections or ())
         part_to_section = {}  # Track: part_index → section_name
         print(f"DEBUG: Number of parts to assign: {len(parts)}", flush=True)
         for idx, part in enumerate(parts):
@@ -67039,7 +67105,7 @@ RAW STRATEGY TO ENHANCE:
         
         # CRITICAL FIX: If we only have 1-2 parts, the content might all be in one block
         # Try to extract sections from within the single block
-        if len(parts) <= 2 and len(assigned) < 4:
+        if 0 < len(parts) <= 2 and len(assigned) < 4:
             print("DEBUG: Few parts detected - trying to extract sections from content block", flush=True)
             full_content = '\n'.join(parts)
             

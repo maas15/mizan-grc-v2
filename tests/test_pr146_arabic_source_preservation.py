@@ -123,6 +123,92 @@ def contract_application(monkeypatch, tmp_path):
     return application
 
 
+def test_partial_strategy_is_routed_by_title_and_keeps_its_gap_table(contract_application):
+    parse = contract_application._pr146_split_arabic_provider_sections
+    body = ('\n### الفجوات المحددة:\n\n'
+            '| # | الفجوة | المسؤول |\n|---|---|---|\n'
+            '| 1 | الدليل الأول  ضمن النطاق | فريق الجودة |')
+    initial = ('# استراتيجية المنظمة\n\n'
+               '## 1. الرؤية والأهداف الاستراتيجية\nرؤية المصدر\n[SECTION]\n'
+               '## 2. الركائز الاستراتيجية\nركائز المصدر\n[SECTION]\n'
+               '## 3. تحليل الفجوات\n' + body)
+    sections = parse(initial)
+    assert set(sections) == {'vision', 'pillars', 'gaps'}
+    assert sections['gaps'] == '## 4. تحليل الفجوات\n' + body
+    assert parse(sections['gaps']) == {'gaps': sections['gaps']}
+
+
+def test_shifted_titles_keep_body_across_subheadings_and_prose(contract_application):
+    parse = contract_application._pr146_split_arabic_provider_sections
+    source = ('### تحليل الفجوات\nذكر البيئة التنظيمية في مقدمة الوثيقة.\n'
+              '## ٤. خارطة التنفيذ\n### مؤشرات الأداء\nنص مملوك للخارطة.\n'
+              '## ٥. مؤشرات الأداء الرئيسية\nنص مملوك للمؤشرات.\n'
+              '٦. تقييم الجاهزية والمخاطر\nنص مملوك للثقة.\n'
+              '## 3. عنوان غير معروف\nلا ينتمي لأي قسم.\n'
+              '[SECTION]\nالسياق التنظيمي والبيئة التنظيمية\nنص مملوك للبيئة.')
+    assert parse(source) == {
+        'roadmap': '## 5. خارطة الطريق التنفيذية\n### مؤشرات الأداء\nنص مملوك للخارطة.\n',
+        'kpis': '## 6. مؤشرات الأداء الرئيسية\nنص مملوك للمؤشرات.\n',
+        'confidence': '## 7. تقييم الثقة والمخاطر\nنص مملوك للثقة.\n',
+        'environment': '## 3. البيئة التنظيمية والتهديدات\nنص مملوك للبيئة.',
+    }
+
+
+def test_repeated_chunks_and_heading_only_families(contract_application):
+    parse = contract_application._pr146_split_arabic_provider_sections
+    source = ('## 3. تحليل الفجوات\nسطر من الجدول الأول.\n'
+              '[SECTION]\n## 4. تحليل الفجوات\nسطر من الجدول الثاني.\n'
+              '## 5. خارطة التنفيذ\n\n')
+    assert parse(source) == {
+        'gaps': '## 4. تحليل الفجوات\nسطر من الجدول الأول.\n\nسطر من الجدول الثاني.\n',
+    }
+
+
+def test_heading_change_preserves_line_endings_and_trailing_table_whitespace(contract_application):
+    body = '\r\n\r\n| 1 | نتيجة  مطابقة |  \r\n'
+    parse = contract_application._pr146_split_arabic_provider_sections
+    assert parse('## ٣. تحليل الفجوات' + body) == {'gaps': '## 4. تحليل الفجوات' + body}
+
+
+@pytest.mark.parametrize('changes,first_missing', [
+    ({}, 'environment'),
+    ({'generation_mode': 'drafting'}, 'gaps'),
+    ({'doc_subtype': 'board'}, 'gaps'),
+])
+def test_generation_repairs_first_missing_semantic_family_only_in_scope(
+        contract_application, monkeypatch, capsys, changes, first_missing):
+    from flask import session
+
+    application = contract_application
+    source = '# عنوان الوثيقة\n\n' + '\n\n[SECTION]\n\n'.join(
+        heading + '\n\n' + ('بيانات مميزة من المصدر. ' * 15)
+        for heading in ('## 1. الرؤية والأهداف الاستراتيجية', '## 2. الركائز الاستراتيجية',
+                        '## 3. تحليل الفجوات'))
+    calls = []
+
+    def offline_response(prompt, language='ar', **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return source
+        raise _PromptBoundaryReached()
+
+    monkeypatch.setattr(application, 'generate_ai_content', offline_response)
+    monkeypatch.setattr(application, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(application, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(application, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(application, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(application, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(application, 'get_ai_provider', lambda *a, **k: 'offline')
+    with application.app.test_request_context(
+            '/api/generate-strategy', method='POST', json=_contract_context(**changes)):
+        session['user_id'] = 146
+        with pytest.raises(_PromptBoundaryReached):
+            application.api_generate_strategy()
+    output = capsys.readouterr().out
+    assert f"missing sections after parse: ['{first_missing}'" in output
+    assert len(calls) == 2
+
+
 def _capture_initial_prompt(application, monkeypatch, payload):
     captured = []
 
