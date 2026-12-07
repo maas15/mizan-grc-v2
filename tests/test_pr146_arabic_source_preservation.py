@@ -1634,6 +1634,8 @@ def test_kpi_guides_only_repairs_observed_eight_of_twelve_in_one_call(
         partial_guide = partial_guide.split('| 3 | تحقق القياس 9-3')[0]
         partial_guide = partial_guide.replace('مالك القياس | دليل 9-2', '— | دليل 9-2')
         source += partial_guide + '\nملاحظة أصلية للمدقق.\n'
+        reply = '### أدلة تقييم مؤشرات الأداء\n\n' + reply.replace(
+            '\n\n#### دليل', '\n\n---\n\n#### دليل')
     sections['kpis'] = source
     calls = []
     monkeypatch.setattr(structural_application, 'generate_ai_content',

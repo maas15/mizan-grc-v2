@@ -137,13 +137,23 @@ def _complete_partial(block, table_text, new_steps, formula_line, placeholder):
     return _splice(block, edits)
 
 
+def _only_separators(text):
+    return all(not line.strip() or re.fullmatch(r'(?:-{3,}|\*{3,}|_{3,})', line.strip())
+               for line in text.splitlines())
+
+
 def merge_completion(source, reply, plan, heading_re, placeholder):
     """Bind the complete set of requested replies before changing any source."""
     pending = plan['pending']
     found = set()
     edits, additions = [], []
     matches = list(heading_re.finditer(reply))
-    if not matches or reply[:matches[0].start()].strip():
+    if not matches:
+        raise ValueError('kpi_guide_missing_response')
+    prefix = reply[:matches[0].start()].strip()
+    if prefix.startswith(SUMMARY):
+        prefix = prefix.removeprefix(SUMMARY).removeprefix(':')
+    if not _only_separators(prefix):
         raise ValueError('kpi_guide_unexpected_content')
     for i, heading in enumerate(matches):
         group = 'num_ar' if heading.group('num_ar') else 'num_en'
@@ -161,7 +171,8 @@ def merge_completion(source, reply, plan, heading_re, placeholder):
         formulas = list(FORMULA.finditer(body))
         if (not table or len(formulas) != 1 or formulas[0][1].strip() != row['formula']
                 or formulas[0].start() < table.end or body[:table.start].strip()
-                or body[table.end:formulas[0].start()].strip() or body[formulas[0].end():].strip()):
+                or body[table.end:formulas[0].start()].strip()
+                or not _only_separators(body[formulas[0].end():])):
             raise ValueError('kpi_guide_content_or_formula_invalid')
         steps = _steps(table, partial=False, placeholder=placeholder)
         if len(steps) < 4:
