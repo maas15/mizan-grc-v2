@@ -1657,13 +1657,22 @@ def test_structural_kpi_repairs_missing_guides_when_all_main_rows_are_valid(
     sections = _structural_sections()
     full = sections['kpis']
     sections['kpis'] = full.split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
-    guides = full.split('### أدلة تقييم مؤشرات الأداء')[1].strip()
+    from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
+    import json
+    heads = list(GUIDE_HEADING.finditer(full))
+    blocks = {head.group('num_ar'): full[head.start():heads[i + 1].start()
+              if i + 1 < len(heads) else len(full)].strip() for i, head in enumerate(heads)}
     calls = []
-    monkeypatch.setattr(structural_application, 'generate_ai_content',
-                        lambda prompt, **kwargs: calls.append(prompt) or guides)
+
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        ids = [row['row_num'] for row in json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])]
+        return '\n\n'.join(blocks[key] for key in ids)
+
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
     assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
-    assert sections['kpis'] == full and len(calls) == 1
-    assert 'REQUESTED_KPI_GUIDES_JSON' in calls[0] and '<existing_section>' not in calls[0]
+    assert sections['kpis'] == full and len(calls) == 3
+    assert all('<existing_section>' not in prompt for prompt in calls)
 
 
 @pytest.mark.parametrize('partial', [False, True])
@@ -1796,7 +1805,7 @@ def test_scoped_api_does_not_insert_template_guides_before_structural_repair(
         import json
         from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
         _, rows, _ = _canonicalize_provider_tables(source, 'kpi_main', lang='ar', preserve_row_numbers=True)
-        assert json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1]) == [row for _, row in rows]
+        assert json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1]) == [row for _, row in rows[:4]]
         return
     included = prompt.split('<existing_section>')[-1].split('</existing_section>')[0]
     assert not re.search(r'^#### دليل (?:تقييم|تنفيذ|تطبيق|معالجة)', included, re.M)

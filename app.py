@@ -43155,7 +43155,7 @@ def _pr146_kpi_guide_sources(text, lang):
     def normalized(value):
         return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
 
-    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER
+    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER, indicator_label
 
     # Bind actual main rows, retaining their original IDs. Formula
     # companion rows and merely numbered headings supply no authority.
@@ -43169,7 +43169,7 @@ def _pr146_kpi_guide_sources(text, lang):
         identity = match.group(group)
         row = main.get(identity)
         title = text[match.end(group):match.end()].lstrip(' :：-–')
-        if row is None or normalized(title) != normalized(row['indicator']):
+        if row is None or indicator_label(normalized(title)) != indicator_label(normalized(row['indicator'])):
             continue
         boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
         end = match.end() + boundary.start() if boundary else len(text)
@@ -43442,9 +43442,88 @@ def _pr146_complete_provider_environment(source, profile, frameworks):
     return merged
 
 
+def _pr146_structural_kpi_candidate(before, lang, request_candidate):
+    """Validate the main table before repairing only missing guide blocks."""
+    from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH, MAX_COMPLETION_CALLS
+    from release_engine_v3.pr146_kpi_guides import (
+        GUIDE_HEADING, apply_completion_edits, completion_edits,
+        guide_request, merge_main_table,
+    )
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+    candidate = before
+    supplied_guides = {}
+    calls_used = 0
+    try:
+        if not section_meets_provider_contract('kpis', candidate, lang):
+            codes = provider_section_contract_defects('kpis', candidate, lang)
+            row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
+            print(f'[KPI-SOURCE-REPAIR] stage=main rows={row_count} bound_guides={len(guides)} '
+                  f'codes={",".join(codes)}', flush=True)
+            response = request_candidate(kpi_main_only=True)
+            calls_used += 1
+            candidate = merge_main_table(before, response)
+            if not section_meets_provider_contract('kpis', candidate, lang):
+                raise ValueError('kpi_main_contract_incomplete:' + ','.join(
+                    provider_section_contract_defects('kpis', candidate, lang)))
+            if (not _pr146_provider_rows_preserved(before, candidate, 'kpis', lang)
+                    or not _pr146_structural_guides_preserved(before, candidate, 'kpis', lang)):
+                raise ValueError('kpi_main_source_changed')
+            # A provider may also return requested-source guides despite
+            # the table-only instruction. Reuse only validated proposals
+            # whose facts agree with the original section.
+            if GUIDE_HEADING.search(response):
+                if not _pr146_structural_guides_preserved(before, response, 'kpis', lang):
+                    raise ValueError('kpi_guide_source_changed')
+                _, supplied_guides = _pr146_kpi_guide_sources(response, lang)
+        if not _pr146_kpi_guides_complete(candidate, lang):
+            row_count, bound = _pr146_kpi_guide_sources(candidate, lang)
+            plan = guide_request(candidate, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
+            complete = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in bound.values())
+            headings = len(_PER_KPI_GUIDE_HEADING_RE.findall(candidate))
+            print(f'[KPI-SOURCE-REPAIR] stage=guides rows={row_count} headings={headings} '
+                  f'bound_guides={len(bound)} complete_guides={complete} '
+                  f'eligible={int(plan is not None)} codes=kpi_guide_coverage_incomplete', flush=True)
+            if not plan:
+                raise ValueError('kpi_guide_source_ambiguous')
+            pending = list(plan['pending'])
+            batches = []
+            for start in range(0, len(pending), MAX_GUIDES_PER_BATCH):
+                ids = pending[start:start + MAX_GUIDES_PER_BATCH]
+                batch = dict(plan, pending={key: plan['pending'][key] for key in ids})
+                offered = [supplied_guides.get((key, row['indicator']), [])
+                           for key, (row, _) in batch['pending'].items()]
+                cached_reply = None
+                if all(len(blocks) == 1 and blocks[0]['complete'] for blocks in offered):
+                    cached_reply = '\n\n'.join(blocks[0]['markdown'].strip() for blocks in offered)
+                batches.append((batch, cached_reply))
+            remaining_calls = sum(reply is None for _, reply in batches)
+            if calls_used + remaining_calls > MAX_COMPLETION_CALLS:
+                print(f'[KPI-SOURCE-REPAIR] stage=guide_budget used={calls_used} '
+                      f'required={remaining_calls} limit={MAX_COMPLETION_CALLS}', flush=True)
+                raise ValueError('kpi_guide_call_budget_exceeded')
+            edits, additions = [], []
+            for idx, (batch, reply) in enumerate(batches, start=1):
+                print(f'[KPI-SOURCE-REPAIR] stage=guide_batch batch={idx} '
+                      f'requested={len(batch["pending"])} cached={int(reply is not None)}', flush=True)
+                if reply is None:
+                    reply = request_candidate(kpi_guide_request=batch)
+                batch_edits, new_blocks = completion_edits(
+                    candidate, reply, batch, _PER_KPI_GUIDE_HEADING_RE, _ts_is_placeholder)
+                edits.extend(batch_edits)
+                additions.extend(new_blocks)
+            candidate = apply_completion_edits(candidate, plan, edits, additions)
+    except ValueError as exc:
+        error = RepairError(f'structural_source_repair[kpis]: kpi_guide_coverage_incomplete code={exc}')
+        error.section = 'kpis'
+        raise error from None
+    return candidate
+
+
 def _pr146_repair_structural_provider_section(
         sections, section_key, lang, context, *, validation_error=''):
-    """Use the existing structural slot once, with scoped source admission."""
+    """Repair the scoped structural section with source-preserving admission."""
     from release_engine_v3.pr146_provider_contract import (
         provider_contract_enabled, provider_section_contract_defects,
         section_meets_provider_contract,
@@ -43467,12 +43546,6 @@ def _pr146_repair_structural_provider_section(
     if complete(before):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
-    kpi_guides = None
-    if section_key == 'kpis' and section_meets_provider_contract('kpis', before, lang):
-        from release_engine_v3.pr146_kpi_guides import guide_request, merge_completion
-        _, bound = _pr146_kpi_guide_sources(before, lang)
-        kpi_guides = guide_request(
-            before, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
     gap_extension = None
     guide_state = None
     if section_key == 'gaps':
@@ -43501,8 +43574,9 @@ def _pr146_repair_structural_provider_section(
             finally:
                 shared['calls_used'] = guide_state['calls_used']
             candidate = staged['gaps']
-    if guide_state is None:
-        candidate = ai_repair_strategy_section(
+
+    def request_candidate(**options):
+        return ai_repair_strategy_section(
             section_key=section_key, sections=sections, lang=lang,
             domain_context=domain_context, org_name=context.get('org_name') or 'The Organization',
             sector=context.get('sector') or 'Government',
@@ -43510,22 +43584,18 @@ def _pr146_repair_structural_provider_section(
             generation_mode=context['generation_mode'], request_context=context,
             min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
                       if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
-            gap_table_extension=gap_extension, kpi_guide_request=kpi_guides,
+            gap_table_extension=gap_extension, **options,
             org_structure_is_none=bool(context.get('org_structure_is_none')),
             validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                               'substantive values, original gap/KPI identities and valid guides. '
                               'Complete missing guide cells without rewriting existing action facts. '
                               'Do not replace organisation-specific content with catalog text.'))
-    if gap_extension:
-        candidate = merge_gap_table_extension(before, candidate, gap_extension)
-    if kpi_guides:
-        try:
-            candidate = merge_completion(
-                before, candidate, kpi_guides, _PER_KPI_GUIDE_HEADING_RE, _ts_is_placeholder)
-        except ValueError as exc:
-            error = RepairError(f'structural_source_repair[kpis]: kpi_guide_coverage_incomplete code={exc}')
-            error.section = 'kpis'
-            raise error from None
+    if section_key == 'kpis':
+        candidate = _pr146_structural_kpi_candidate(before, lang, request_candidate)
+    elif guide_state is None:
+        candidate = request_candidate()
+        if gap_extension:
+            candidate = merge_gap_table_extension(before, candidate, gap_extension)
     trial = dict(sections)
     trial[section_key] = candidate
     scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
@@ -60769,7 +60839,8 @@ def ai_repair_strategy_section(
         min_rows: int = None,
         org_structure_is_none: bool = False,
         request_context: dict = None,
-        gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False) -> str:
+        gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
+        kpi_main_only=False) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62202,6 +62273,21 @@ def ai_repair_strategy_section(
         from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt
         prompt += '\n\n' + gap_table_extension_prompt(gap_table_extension[1], min_rows)
 
+    if canonical_contract and section_key == 'kpis' and kpi_main_only:
+        from release_engine_v3.pr146_kpi_guides import GUIDES_HEADING, GUIDE_HEADING
+        from release_engine_v3.pr146_provider_contract import provider_section_header
+        first_guide = GUIDES_HEADING.search(existing_section) or GUIDE_HEADING.search(existing_section)
+        main_source = existing_section[:first_guide.start()] if first_guide else existing_section
+        prompt = (
+            'أكمل جدول مؤشرات الأداء الرئيسية فقط. احتفظ بكل صف مقبول برقمه الأصلي '
+            'وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
+            'لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق. '
+            f'الحد الأدنى {min_rows} صفوف مؤشرات متميزة بصيغ احتساب كمية مرتبطة بمصادرها.\n'
+            + provider_section_header('kpis', lang) + '\n'
+            + json.dumps({'organization': org_name, 'sector': sector, 'maturity': maturity,
+                          'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden},
+                         ensure_ascii=False, default=str)
+            + '\n<existing_section>\n' + main_source + '\n</existing_section>')
     if canonical_contract and section_key == 'kpis' and kpi_guide_request:
         # The provider is writing only the pending guide blocks. Do not send
         # complete guides or the whole-section schema/full reprint instructions.

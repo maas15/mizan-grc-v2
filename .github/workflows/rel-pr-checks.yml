@@ -170,6 +170,7 @@ jobs:
             tests/test_pr146_final_artifact_acceptance.py \
             tests/test_pr146_gap_guides.py \
             tests/test_pr146_gap_guides_integration.py \
+            tests/test_pr146_kpi_batches.py \
             tests/test_pr146_arabic_source_preservation.py \
             tests/test_preview_review_ui_pr146.py \
             tests/test_review_export_contract_pr146.py \

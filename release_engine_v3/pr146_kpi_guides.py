@@ -1,4 +1,4 @@
-"""Complete only missing provider-authored KPI assessment guides, in one reply."""
+"""Complete only missing provider-authored KPI assessment guides, in bounded, identity-bound batches."""
 from __future__ import annotations
 
 import json
@@ -64,6 +64,69 @@ ACTION_HEADER = re.compile(
     re.I)
 
 
+def indicator_label(value):
+    """Compare the rendered label, retaining technical symbols and substantive wording."""
+    value = re.sub(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', value)
+    value = ' '.join(value.split())
+    for marker in ('**', '__', '`'):
+        if len(value) > 2 * len(marker) and value.startswith(marker) and value.endswith(marker):
+            return value[len(marker):-len(marker)].strip()
+    return value
+
+
+def main_table_span(text):
+    """Locate a single source-bound main table, excluding formula and guide tables."""
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+    cols = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+    matches = [table for table in _tables(_lines(text))
+               if _provider_column_indices(list(table.header), cols) is not None]
+    if len(matches) > 1:
+        raise ValueError('kpi_main_table_ambiguous')
+    return matches[0] if matches else None
+
+
+def _preserve_partial_main_rows(old, supplied):
+    """Bind known cells of incomplete source rows to their original numeric ID."""
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+    columns = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+    def rows_by_id(table):
+        indices = _provider_column_indices(list(table.header), columns)
+        result = {}
+        for cells in table.rows:
+            facts = {col['key']: cells[idx] for col, idx in zip(columns, indices)
+                     if idx < len(cells) and not strategy_cell_is_placeholder(cells[idx])}
+            identity = facts.get('row_num', '')
+            if identity.isdecimal() and int(identity) > 0:
+                result.setdefault(identity, []).append(facts)
+        return result
+    before, after = rows_by_id(old), rows_by_id(supplied)
+    for key, items in before.items():
+        matches = after.get(key, [])
+        if len(matches) != 1 or any(matches[0].get(field) != value
+                                   for item in items for field, value in item.items()):
+            raise ValueError('kpi_main_source_changed')
+
+
+def merge_main_table(source, response):
+    supplied = main_table_span(response)
+    if supplied is None:
+        raise ValueError('rel32_provider_schema:kpis:missing_table')
+    old = main_table_span(source)
+    replacement = response[supplied.start:supplied.end].rstrip('\r\n')
+    if old is None:
+        # There is no bound source table to replace. Keep any prose and
+        # unbound cells untouched, and insert the new table before the guides.
+        first_guide = GUIDES_HEADING.search(source) or GUIDE_HEADING.search(source)
+        pos = first_guide.start() if first_guide else len(source)
+        return source[:pos].rstrip() + '\n\n' + replacement + '\n\n' + source[pos:]
+    _preserve_partial_main_rows(old, supplied)
+    ending = source[old.start:old.end]
+    newline = ending[len(ending.rstrip('\r\n')):]
+    return source[:old.start] + replacement + newline + source[old.end:]
+
+
 def guide_request(source, lang, bound, heading_re, summary_re):
     """Eligible main rows have unique positive IDs and unambiguous existing guides."""
     _, rows, errors = _canonicalize_provider_tables(source, 'kpi_main', lang=lang, preserve_row_numbers=True)
@@ -121,7 +184,7 @@ def _action_table(text):
     return table
 
 
-def _steps(table, *, partial, placeholder):
+def _steps(table, *, partial, placeholder, proposed_steps=None):
     rows = {}
     for cells, raw in zip(table.rows, table.raw_rows):
         if partial:
@@ -131,6 +194,15 @@ def _steps(table, *, partial, placeholder):
                 cells = _cells(raw.rstrip() + '|')
             if 0 < len(cells) < 5:
                 cells = cells + ('',) * (5 - len(cells))
+        # A malformed source step number may be replaced only when its four
+        # substantive action facts match exactly one proposed numbered row.
+        if (partial and proposed_steps and len(cells) == 5 and not cells[0].isdecimal()
+                and not any(placeholder(cell) for cell in cells[1:])):
+            matches = [(step, candidate, candidate_raw)
+                       for step, (candidate, candidate_raw) in proposed_steps.items()
+                       if candidate[1:] == cells[1:]]
+            if len(matches) == 1:
+                _, cells, raw = matches[0]
         if (len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0
                 or int(cells[0]) in rows or (not partial and any(placeholder(c) for c in cells))):
             raise ValueError('kpi_guide_step_invalid')
@@ -149,7 +221,7 @@ def _complete_partial(block, table_text, new_steps, formula_line, placeholder):
     table = _action_table(block)
     edits = []
     if table:
-        previous = _steps(table, partial=True, placeholder=placeholder)
+        previous = _steps(table, partial=True, placeholder=placeholder, proposed_steps=new_steps)
         if [step for step in new_steps if step in previous] != list(previous):
             raise ValueError('kpi_guide_source_steps_missing_or_reordered')
         merged = []
@@ -188,8 +260,8 @@ def _only_separators(text):
                for line in text.splitlines())
 
 
-def merge_completion(source, reply, plan, heading_re, placeholder):
-    """Bind the complete set of requested replies before changing any source."""
+def completion_edits(source, reply, plan, heading_re, placeholder):
+    """Validate this response against its exact requested subset and source facts."""
     pending = plan['pending']
     found = set()
     edits, additions = [], []
@@ -208,7 +280,7 @@ def merge_completion(source, reply, plan, heading_re, placeholder):
             raise ValueError('kpi_guide_unrequested_or_duplicate')
         row, old = pending[key]
         name = reply[heading.end(group):heading.end()].lstrip(' :：-–').strip()
-        if name != row['indicator']:
+        if indicator_label(name) != indicator_label(row['indicator']):
             raise ValueError('kpi_guide_name_mismatch')
         found.add(key)
         end = matches[i+1].start() if i+1 < len(matches) else len(reply)
@@ -231,6 +303,11 @@ def merge_completion(source, reply, plan, heading_re, placeholder):
             additions.append(reply[heading.start():end].strip())
     if found != set(pending):
         raise ValueError('kpi_guide_missing_response')
+    return edits, additions
+
+
+def apply_completion_edits(source, plan, edits, additions):
+    """Apply all validated batches against their original source offsets."""
     insertion = '\n\n'.join(additions)
     if plan['heading_at'] == plan['add_at']:
         insertion = SUMMARY + '\n\n' + insertion
@@ -240,6 +317,12 @@ def merge_completion(source, reply, plan, heading_re, placeholder):
         edits.append((plan['add_at'], plan['add_at'], '\n\n' + insertion
                       + ('\n\n' if plan['add_at'] != len(source) else '')))
     return _splice(source, edits)
+
+
+def merge_completion(source, reply, plan, heading_re, placeholder):
+    edits, additions = completion_edits(source, reply, plan, heading_re, placeholder)
+    return apply_completion_edits(source, plan, edits, additions)
+
 
 def accepted_guide_tables(source, lang):
     """Return only a fully bound one-to-one set of original KPI guide tables."""
@@ -262,7 +345,7 @@ def accepted_guide_tables(source, lang):
         number = heading.group(group)
         row = rows_by_id.get(number)
         name = source[heading.end(group):heading.end()].lstrip(' :：-–').strip()
-        if not row or number in seen or name != row['indicator']:
+        if not row or number in seen or indicator_label(name) != indicator_label(row['indicator']):
             return []
         seen.add(number)
         boundary = re.search(r'^#{1,4}[ \t]+', source[heading.end():], re.M)
@@ -280,7 +363,7 @@ def accepted_guide_tables(source, lang):
                 or formulas[0][1].strip() != row['formula']):
             return []
         tables.append({
-            'number': number, 'indicator': name, 'title': heading[0].lstrip('#').strip(),
+            'number': number, 'indicator': row['indicator'], 'title': heading[0].lstrip('#').strip(),
             'header': list(table.header), 'rows': [list(cells) for cells in table.rows],
             'formula': row['formula'], 'markdown': markdown,
         })
