@@ -934,7 +934,7 @@ def _structural_api_prompt(application, monkeypatch, context, key='pillars', sou
         if not captured:
             captured.append(('initial', prompt))
             return seed
-        if headings[key] in prompt:
+        if headings[key] in prompt or (key == 'kpis' and 'REQUESTED_KPI_GUIDES_JSON' in prompt):
             captured.append((key, prompt))
             raise _PromptBoundaryReached()
         # On the baseline, another canonical section can be falsely classified
@@ -1611,12 +1611,100 @@ def test_structural_kpi_repairs_missing_guides_when_all_main_rows_are_valid(
     sections = _structural_sections()
     full = sections['kpis']
     sections['kpis'] = full.split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
+    guides = full.split('### أدلة تقييم مؤشرات الأداء')[1].strip()
     calls = []
     monkeypatch.setattr(structural_application, 'generate_ai_content',
-                        lambda prompt, **kwargs: calls.append(prompt) or full)
+                        lambda prompt, **kwargs: calls.append(prompt) or guides)
     assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
     assert sections['kpis'] == full and len(calls) == 1
-    assert 'تصنيف البيانات' in calls[0] and 'مخاطر الموردين' in calls[0]
+    assert 'REQUESTED_KPI_GUIDES_JSON' in calls[0] and '<existing_section>' not in calls[0]
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_kpi_guides_only_repairs_observed_eight_of_twelve_in_one_call(
+        structural_application, monkeypatch, partial):
+    import json
+    sections = _structural_sections()
+    source, tail = sections['kpis'].split('#### دليل تقييم المؤشر رقم 9:', 1)
+    reply = '#### دليل تقييم المؤشر رقم 9:' + tail
+    if partial:
+        # This source-specific note and each existing nonempty action cell
+        # survive even though the provider supplies only the four pending guides.
+        partial_guide = reply.split('#### دليل تقييم المؤشر رقم 10:')[0]
+        partial_guide = partial_guide.split('| 3 | تحقق القياس 9-3')[0]
+        partial_guide = partial_guide.replace('مالك القياس | دليل 9-2', '— | دليل 9-2')
+        source += partial_guide + '\nملاحظة أصلية للمدقق.\n'
+    sections['kpis'] = source
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or reply)
+    assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert len(calls) == 1
+    requested = json.loads(calls[0].split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
+    assert [entry['row_num'] for entry in requested] == ['9', '10', '11', '12']
+    assert 'تحقق القياس 2-1' not in calls[0] and '<existing_section>' not in calls[0]
+    assert sections['kpis'].startswith(source.split('#### دليل تقييم المؤشر رقم 9:')[0])
+    if partial:
+        assert 'ملاحظة أصلية للمدقق.' in sections['kpis']
+        assert '| 2 | تحقق القياس 9-2 | سجل الخدمة | مالك القياس | دليل 9-2 |' in sections['kpis']
+    assert structural_application._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+
+
+def test_kpi_guides_only_keeps_middle_guide_and_recovers_truncated_row(
+        structural_application, monkeypatch):
+    sections = _structural_sections()
+    full = sections['kpis']
+    first = full.index('#### دليل تقييم المؤشر رقم 9:')
+    next_guide = full.index('#### دليل تقييم المؤشر رقم 10:')
+    end = full.index('#### دليل تقييم المؤشر رقم 11:')
+    response = full[first:next_guide].rstrip() + '\n\n' + full[end:]
+    middle = full[next_guide:end]
+    partial = full[first:next_guide].split('| 3 | تحقق القياس 9-3')[0] + '| 3 | تحقق القياس 9-3'
+    sections['kpis'] = full[:first] + partial + '\n\n' + middle
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or response)
+    assert _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert len(calls) == 1 and 'تحقق القياس 10-1' not in calls[0] and middle in sections['kpis']
+    assert '| 3 | تحقق القياس 9-3 | سجل الخدمة | مالك القياس | دليل 9-3 |' in sections['kpis']
+    assert structural_application._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+
+
+@pytest.mark.parametrize('defect', ['unknown', 'wrong-name', 'duplicate', 'missing',
+                                    'extra-existing', 'wrong-formula', 'incomplete', 'changed-action',
+                                    'foreign-table'])
+def test_kpi_guides_only_rejects_unbound_or_incomplete_provider_changes(
+        structural_application, monkeypatch, defect):
+    sections = _structural_sections()
+    whole = sections['kpis']
+    start = whole.index('#### دليل تقييم المؤشر رقم 9:')
+    reply = whole[start:]
+    source = whole[:start] + reply.split('| 2 | تحقق القياس 9-2')[0]
+    sections['kpis'] = source
+    if defect == 'unknown':
+        reply = reply.replace('رقم 9:', 'رقم 99:', 1)
+    elif defect == 'wrong-name':
+        reply = reply.replace('رقم 9: ', 'رقم 9: مختلف ', 1)
+    elif defect == 'duplicate':
+        reply += '\n' + reply.split('#### دليل تقييم المؤشر رقم 10:')[0]
+    elif defect == 'missing':
+        reply = reply.split('#### دليل تقييم المؤشر رقم 12:')[0]
+    elif defect == 'extra-existing':
+        reply = whole[whole.index('#### دليل تقييم المؤشر رقم 8:'):]
+    elif defect == 'wrong-formula':
+        reply = reply.replace('**الصيغة:**', '**الصيغة:** لا تتطابق ', 1)
+    elif defect == 'incomplete':
+        reply = reply.replace('مالك القياس | دليل 9-2', '— | دليل 9-2', 1)
+    elif defect == 'changed-action':
+        reply = reply.replace('تحقق القياس 9-1','إجراء غير معتمد للمؤشر التاسع',1)
+    else:
+        reply += '\n\n| # | وصف مختلف |\n|---|---|\n| 1 | دخيل |'
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kwargs: calls.append(prompt) or reply)
+    with pytest.raises(structural_application.RepairError):
+        _run_structural_repair(structural_application, sections, 'kpis', _contract_context())
+    assert len(calls) == 1 and sections['kpis'] == source
 
 
 def test_provider_kpi_contract_binds_duplicate_check_to_typed_main_table():
@@ -1655,9 +1743,15 @@ def test_scoped_api_does_not_insert_template_guides_before_structural_repair(
         source = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
     prompt, calls = _structural_api_prompt(
         structural_application, monkeypatch, _contract_context(), key, source)
+    assert len([entry for entry in calls if entry[0] == key]) == 1
+    if key == 'kpis':
+        import json
+        from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+        _, rows, _ = _canonicalize_provider_tables(source, 'kpi_main', lang='ar', preserve_row_numbers=True)
+        assert json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1]) == [row for _, row in rows]
+        return
     included = prompt.split('<existing_section>')[-1].split('</existing_section>')[0]
     assert not re.search(r'^#### دليل (?:تقييم|تنفيذ|تطبيق|معالجة)', included, re.M)
-    assert len([entry for entry in calls if entry[0] == key]) == 1
     source_rows = [line for line in source.splitlines() if line.startswith('|')]
     included_rows = [line for line in included.splitlines() if line.startswith('|')]
     assert included_rows == source_rows

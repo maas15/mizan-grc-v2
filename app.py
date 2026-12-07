@@ -43385,11 +43385,7 @@ def _pr146_kpi_guide_sources(text, lang):
     def normalized(value):
         return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
 
-    action_header = re.compile(
-        r'^\|\s*(?:الخطوة|Step)\s*\|\s*(?:الإجراء|Action)\s*\|'
-        r'\s*(?:الأداة\s*/\s*النظام|النظام\s*/\s*الأداة|الأداة|Tool\s*/\s*System|Tool)\s*\|'
-        r'\s*(?:المسؤول|Owner)\s*\|\s*(?:الناتج|المخرج|المخرجات|Output)\s*\|\s*$',
-        re.IGNORECASE)
+    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER
 
     # Bind actual main rows, retaining their original IDs. Formula
     # companion rows and merely numbered headings supply no authority.
@@ -43408,7 +43404,7 @@ def _pr146_kpi_guide_sources(text, lang):
         boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
         end = match.end() + boundary.start() if boundary else len(text)
         block = text[match.start():end].strip()
-        actions = list(_ts_table_rows(block, action_header))
+        actions = list(_ts_table_rows(block, ACTION_HEADER))
         steps = {}
         for cells in actions:
             if len(cells) != 5 or not cells[0].isdecimal() or int(cells[0]) <= 0:
@@ -43424,7 +43420,8 @@ def _pr146_kpi_guide_sources(text, lang):
                     and formula is not None
                     and normalized(formula.group(1)) == normalized(row['formula']))
         result.setdefault((identity, normalized(row['indicator'])), []).append(
-            {'raw': normalized(block), 'steps': steps, 'complete': complete})
+            {'raw': normalized(block), 'steps': steps, 'complete': complete,
+             'start': match.start(), 'end': end, 'markdown': text[match.start():end]})
     return len(rows), result
 
 
@@ -43699,6 +43696,12 @@ def _pr146_repair_structural_provider_section(
     if complete(before):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
+    kpi_guides = None
+    if section_key == 'kpis' and section_meets_provider_contract('kpis', before, lang):
+        from release_engine_v3.pr146_kpi_guides import guide_request, merge_completion
+        _, bound = _pr146_kpi_guide_sources(before, lang)
+        kpi_guides = guide_request(
+            before, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
     gap_extension = None
     if section_key == 'gaps':
         from release_engine_v3.pr146_gap_guides import (
@@ -43713,7 +43716,7 @@ def _pr146_repair_structural_provider_section(
         generation_mode=context['generation_mode'], request_context=context,
         min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
                   if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
-        gap_table_extension=gap_extension,
+        gap_table_extension=gap_extension, kpi_guide_request=kpi_guides,
         org_structure_is_none=bool(context.get('org_structure_is_none')),
         validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                           'substantive values, original gap/KPI identities and valid guides. '
@@ -43721,6 +43724,14 @@ def _pr146_repair_structural_provider_section(
                           'Do not replace organisation-specific content with catalog text.'))
     if gap_extension:
         candidate = merge_gap_table_extension(before, candidate, gap_extension)
+    if kpi_guides:
+        try:
+            candidate = merge_completion(
+                before, candidate, kpi_guides, _PER_KPI_GUIDE_HEADING_RE, _ts_is_placeholder)
+        except ValueError as exc:
+            error = RepairError(f'structural_source_repair[kpis]: kpi_guide_coverage_incomplete code={exc}')
+            error.section = 'kpis'
+            raise error from None
     trial = dict(sections)
     trial[section_key] = candidate
     scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
@@ -60992,7 +61003,7 @@ def ai_repair_strategy_section(
         min_rows: int = None,
         org_structure_is_none: bool = False,
         request_context: dict = None,
-        gap_table_extension=None) -> str:
+        gap_table_extension=None, kpi_guide_request=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62423,6 +62434,15 @@ def ai_repair_strategy_section(
     if canonical_contract and section_key == 'gaps' and gap_table_extension:
         from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt
         prompt += '\n\n' + gap_table_extension_prompt(gap_table_extension[1], min_rows)
+
+    if canonical_contract and section_key == 'kpis' and kpi_guide_request:
+        # The provider is writing only the pending guide blocks. Do not send
+        # complete guides or the whole-section schema/full reprint instructions.
+        from release_engine_v3.pr146_kpi_guides import completion_prompt
+        prompt = completion_prompt(kpi_guide_request, {
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
+        })
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
