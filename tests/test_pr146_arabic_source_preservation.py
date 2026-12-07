@@ -176,10 +176,10 @@ def test_heading_change_preserves_line_endings_and_trailing_table_whitespace(con
     ({'doc_subtype': 'board'}, 'gaps'),
 ])
 def test_generation_repairs_first_missing_semantic_family_only_in_scope(
-        contract_application, monkeypatch, capsys, changes, first_missing):
+        structural_application, monkeypatch, capsys, changes, first_missing):
     from flask import session
 
-    application = contract_application
+    application = structural_application
     source = '# عنوان الوثيقة\n\n' + '\n\n[SECTION]\n\n'.join(
         heading + '\n\n' + ('بيانات مميزة من المصدر. ' * 15)
         for heading in ('## 1. الرؤية والأهداف الاستراتيجية', '## 2. الركائز الاستراتيجية',
