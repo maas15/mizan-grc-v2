@@ -522,3 +522,142 @@ def test_invalid_offered_overflow_cannot_credit_a_different_source_formula(
     with pytest.raises(app.RepairError, match='kpi_guide_call_budget_exceeded'):
         _run_structural_repair(app, sections, 'kpis', _contract_context())
     assert sections == {'kpis': source} and len(calls) == 1
+
+
+def _control_indicator(code, number):
+    return [str(number), f'نسبة امتثال ضوابط NCA {code}', 'KPI', '95%',
+            f'(عدد ضوابط NCA {code} المستوفاة / إجمالي ضوابط NCA {code} المنطبقة) × 100',
+            f'سجل تقييم الضوابط NCA {code}', 'شهري', 'مالك سجل القياس']
+
+
+def _replace_compliance_rows(rows):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    source = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0].strip()
+    _, original, _ = _canonicalize_provider_tables(source, 'kpi_main', lang='ar')
+    compliance_id = next(row['row_num'] for _, row in original if 'نسبة امتثال الضوابط' in row['indicator'])
+    assert rows[0][0] == compliance_id
+    lines = [line for line in source.splitlines() if not line.startswith(f'| {compliance_id} |')]
+    lines.extend('| ' + ' | '.join(row) + ' |' for row in rows)
+    return '\n'.join(lines)
+
+
+@pytest.mark.parametrize('change', ['disjoint', 'same-code', 'outside-token', 'contradictory-source',
+                                    'same-formula', 'same-label', 'missing-denominator-scope',
+                                    'source-only', 'overlapping-codes', 'scope-list-only',
+                                    'overlapping-subset', 'excluded-cohort', 'true-duplicate-with-different-target'])
+def test_compliance_populations_agree_at_provider_and_document_gates(change):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    first, second = _control_indicator('ECC', 2), _control_indicator('DCC', 13)
+    if change == 'same-code':
+        second = _control_indicator('ECC', 13)
+        second[1] += ' للمتابعة'
+    elif change == 'outside-token':
+        second = _control_indicator('DCCX', 13)
+    elif change == 'contradictory-source':
+        second[5] = first[5]
+    elif change == 'same-formula':
+        second[4] = first[4]
+    elif change == 'same-label':
+        second[1] = first[1]
+    elif change == 'missing-denominator-scope':
+        second[4] = second[4].replace('إجمالي ضوابط NCA DCC', 'إجمالي الضوابط')
+    elif change == 'source-only':
+        second[4] = '(عدد الضوابط المستوفاة / إجمالي الضوابط واجبة التطبيق) × 100'
+    elif change == 'overlapping-codes':
+        second = _control_indicator('ECC وNCA DCC', 13)
+    elif change == 'scope-list-only':
+        second[4] = 'NCA DCC / NCA DCC'
+    elif change == 'excluded-cohort':
+        second[4] = second[4].replace('ضوابط NCA DCC', 'ضوابط خارج نطاق NCA DCC')
+    elif change == 'overlapping-subset':
+        first = _control_indicator('ECC وNCA DCC', 2)
+    elif change == 'true-duplicate-with-different-target':
+        second = _control_indicator('ECC', 13)
+        second[3] = '40%'
+
+    main = _replace_compliance_rows([first, second])
+    defects = provider_section_contract_defects('kpis', main)
+    document_defects = check_duplicate_metric_labels(main, canonical_kpis=main)
+    if change == 'disjoint':
+        assert not defects and not document_defects
+    else:
+        assert 'kpi_duplicate_metric_labels' in defects and 'duplicate_compliance' in document_defects
+    if change == 'true-duplicate-with-different-target':
+        assert 'conflicting_kpi_targets' in document_defects
+
+
+def test_scoped_compliance_is_not_erased_when_a_different_family_requires_legacy_repair():
+    from release_engine.kpi_model import repair_kpi_canonical_families
+    original = _replace_compliance_rows([_control_indicator('ECC', 2), _control_indicator('DCC', 13)])
+    response, diag = repair_kpi_canonical_families({'kpis': original}, lang='ar', backend={'domain': 'cyber'})
+    for code in ('ECC', 'DCC'):
+        assert _control_indicator(code, 2)[1] in response['kpis']
+    assert not diag['duplicate_metric_labels_after']
+
+
+def test_operational_compliance_uses_bound_measure_then_requests_only_guides(structural_application):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    full = _structural_sections()['kpis']
+    _, rows, _ = _canonicalize_provider_tables(full, 'kpi_main', lang='ar')
+    name = next(row['indicator'] for _, row in rows if 'نسبة تشفير البيانات الحساسة' in row['indicator'])
+    full = full.replace(name, 'نسبة امتثال تشفير مجموعات البيانات الحساسة')
+    main = full.split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
+    assert not provider_section_contract_defects('kpis', main)
+    assert not check_duplicate_metric_labels(main, canonical_kpis=main)
+    guides = _guide_blocks(full)
+    requests = []
+
+    def provider(**kwargs):
+        assigned = list(kwargs['kpi_guide_request']['pending'])
+        requests.append(assigned)
+        return '\n\n'.join(guides[row] for row in assigned)
+
+    result = structural_application._pr146_structural_kpi_candidate(main, 'ar', provider)
+    assert requests == [[str(i) for i in range(offset, offset + 4)] for offset in (1, 5, 9)]
+    assert result.startswith(main) and structural_application._pr146_kpi_guides_complete(result, 'ar')
+    # The same encryption measurement under a second name still collides.
+    operational = next(line for line in main.splitlines() if 'نسبة امتثال تشفير' in line)
+    duplicate = operational.replace('| 10 |', '| 13 |').replace('نسبة امتثال تشفير', 'نسبة تشفير')
+    assert 'duplicate_encryption' in check_duplicate_metric_labels(
+        main + '\n' + duplicate, canonical_kpis=main + '\n' + duplicate)
+
+def test_immutable_compliance_repeats_fail_without_requesting_a_rewrite(structural_application, capsys):
+    source = _replace_compliance_rows([_control_indicator('ECC', 2), _control_indicator('ECC', 13)])
+    requests = []
+    with pytest.raises(structural_application.RepairError, match='immutable_compliance_duplicate_row_ids=2,13'):
+        structural_application._pr146_structural_kpi_candidate(source, 'ar', lambda **args: requests.append(args))
+    assert not requests
+    assert 'stage=source_conflict family=compliance row_ids=2,13' in capsys.readouterr().out
+
+
+def test_different_original_source_registers_do_not_get_declared_immutable_duplicates():
+    from release_engine_v3.pr146_provider_contract import immutable_compliance_duplicate_ids
+    rows = [_control_indicator('ECC', 2), _control_indicator('ECC', 13)]
+    rows[1][5] = 'سجل أدلة منفصل لنطاق آخر'
+    source = _replace_compliance_rows(rows)
+    assert not immutable_compliance_duplicate_ids(source, 'ar')
+
+
+def test_distinct_controls_and_findings_need_grouped_operations_in_the_formula():
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    control = _control_indicator('ECC', 2)
+    finding = ['13', 'نسبة إغلاق ملاحظات امتثال ضوابط NCA ECC', 'KPI', '95%',
+               '(عدد ملاحظات الامتثال المغلقة / إجمالي ملاحظات الامتثال) × 100',
+               'سجل ملاحظات التدقيق', 'شهري', 'المدقق الداخلي']
+    assert not provider_section_contract_defects('kpis', _replace_compliance_rows([control, finding]))
+    finding[4] = control[4]
+    assert 'kpi_duplicate_metric_labels' in provider_section_contract_defects(
+        'kpis', _replace_compliance_rows([control, finding]))
+
+
+@pytest.mark.parametrize('numerator', ['عدد ضوابط التشفير المكتملة', 'عدد الحسابات المشفرة',
+                                      'عدد الحسابات المشفرة في سجل البيانات'])
+def test_mismatched_numerator_cannot_disambiguate_compliance(numerator):
+    from release_engine.kpi_compliance import compliance_measure
+    row = {'name': 'نسبة امتثال تشفير مجموعات البيانات الحساسة',
+           'formula': f'{numerator} / إجمالي مجموعات البيانات', 'source': 'سجل البيانات'}
+    assert not compliance_measure(row).operational_family

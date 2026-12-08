@@ -212,7 +212,11 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                      + '، '.join(_KPI_FAMILY_LABELS_AR[family] for family in REQUIRED_KPI_FAMILIES)
                      + '. اختر قياس كل عائلة من سياق المنظمة. ميّز اسم القياس عن '
                        'الإطار المرجعي؛ اذكر رمز الإطار في وصف المصدر عند الحاجة '
-                       'دون تكرار مؤشر امتثال مستقل لكل إطار.')
+                       'دون تكرار المؤشر نفسه لكل إطار. استخدم مؤشراً عاماً واحداً للامتثال. '
+                       'إذا كانت مجموعتان منفصلتان فعلاً، سمّ نطاق الضوابط المعتمدة في اسم كل مؤشر '
+                       'وفي بسط حسابه ومقامه، مثل ضوابط ECC المنطبقة وضوابط DCC المنطبقة. '
+                       'يجب أن تؤيد بيانات المصدر هذا الفصل؛ اختلاف الاسم أو الهدف أو المالك وحده لا يكفي. '
+                       'في مؤشر التشفير أو التصنيف قِس الأصول أو السجلات المتأثرة في المقام، وفق البيانات الفعلية.')
         if kpi_main_only:
             return '\n'.join(lines)
         lines.extend([
@@ -318,10 +322,34 @@ def provider_pillar_contract_defects(text, lang='ar'):
     return list(dict.fromkeys(defects))[:32]
 
 
+def immutable_compliance_duplicate_ids(text, lang):
+    """Only identical, fully bound measure names, formulas and evidence sources qualify."""
+    from release_engine.kpi_model import resolve_kpi_canonical_family
+    from release_engine_v3.pr146_kpi_guides import identifiable_main_rows
+    from release_engine_v3.rel32_table_schema_binding import schema_keys
+
+    _, bound, errors = _canonicalize_provider_tables(text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+    rows = [row for _, row in bound]
+    if errors or not rows or len(identifiable_main_rows(text)) != len(rows):
+        return []
+    ids = [row['row_num'] for row in rows]
+    if (not all(key.isdecimal() and int(key) > 0 for key in ids)
+            or len(set(int(key) for key in ids)) != len(ids)):
+        return []
+    by_measure = {}
+    for row in rows:
+        if (not all(row.get(field) for field in schema_keys('kpi_main'))
+                or resolve_kpi_canonical_family(row['indicator']) != 'compliance'):
+            continue
+        # A second name, source register or formula can represent a scope
+        # that needs more evidence; keep the ordinary recovery path for it.
+        identity = tuple(row[field].strip() for field in ('indicator', 'formula', 'source'))
+        by_measure.setdefault(identity, []).append(row['row_num'])
+    return [key for members in by_measure.values() if len(members) > 1 for key in members]
+
+
 def _provider_kpi_defects(text, lang):
     """Inspect bound indicator rows, excluding guide steps and formula tables."""
-    from collections import Counter
-    from release_engine.kpi_model import resolve_kpi_canonical_family
     _, rows, _ = _canonicalize_provider_tables(text, 'kpi_main', lang=lang)
     keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
     labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
@@ -332,14 +360,14 @@ def _provider_kpi_defects(text, lang):
           for _, row in rows),
     ])
     names = [row['indicator'] for _, row in rows]
-    families = Counter(resolve_kpi_canonical_family(name) for name in names)
     duplicates = check_duplicate_metric_labels(inspection, canonical_kpis=inspection)
     defects = []
     if duplicates or len(names) != len(set(names)):
         defects.append('kpi_duplicate_metric_labels')
         # Fixed family names can be logged safely; provider labels cannot.
+        family_codes = {'soc_mttd': 'duplicate_mttd', 'incident_response_mttr': 'duplicate_mttr'}
         defects.extend('kpi_duplicate_family:' + family for family in REQUIRED_KPI_FAMILIES
-                       if families[family] > 1)
+                       if family_codes.get(family, 'duplicate_' + family) in duplicates)
     if check_kpi_row_schema(inspection):
         defects.append('kpi_row_schema_invalid')
     if check_kpi_semantic_defects(text):

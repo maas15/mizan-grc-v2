@@ -43532,7 +43532,7 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
         normalize_main_table_outer_pipes, overflow_guide_rows,
     )
     from release_engine_v3.pr146_provider_contract import (
-        provider_section_contract_defects, section_meets_provider_contract,
+        immutable_compliance_duplicate_ids, provider_section_contract_defects, section_meets_provider_contract,
     )
     supplied_guides = {}
     calls_used = 0
@@ -43544,6 +43544,16 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
             print(f'[KPI-SOURCE-REPAIR] stage=main rows={row_count} bound_guides={len(guides)} '
                   f'codes={",".join(codes)}', flush=True)
+            if ('kpi_duplicate_family:compliance' in codes
+                    and all(code == 'kpi_duplicate_metric_labels' or
+                            code.startswith('kpi_duplicate_family:') for code in codes)):
+                conflicts = immutable_compliance_duplicate_ids(before, lang)
+                if conflicts:
+                    ids = ','.join(conflicts)
+                    print(f'[KPI-SOURCE-REPAIR] stage=source_conflict family=compliance row_ids={ids}', flush=True)
+                    error = RepairError(f'structural_source_repair[kpis]: immutable_compliance_duplicate_row_ids={ids}')
+                    error.section = 'kpis'
+                    raise error
             options = {'kpi_main_only': True}
             capacity = (MAX_COMPLETION_CALLS - 1) * MAX_GUIDES_PER_BATCH
             identified = identifiable_main_rows(before)

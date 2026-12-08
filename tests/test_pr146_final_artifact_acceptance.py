@@ -276,6 +276,11 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
         from release_engine_v3.canonical_document import parse_saved_markdown_structure
         sections['kpis'] = _structural_sections()['kpis']
         if localized_kpi_headings:
+            # The accepted name describes compliance with encryption. The
+            # immutable formula measures encrypted datasets / all datasets.
+            original_name = next(row['indicator'] for _, row in _canonicalize_provider_tables(
+                sections['kpis'], 'kpi_main', lang='ar')[1] if 'نسبة تشفير البيانات الحساسة' in row['indicator'])
+            sections['kpis'] = sections['kpis'].replace(original_name, 'نسبة امتثال تشفير مجموعات البيانات الحساسة')
             sections['kpis'] = sections['kpis'].replace(
                 '#### دليل تقييم المؤشر رقم 1:', '#### دليل تقييم المؤشر رقم \u200f٠١\u200f：', 1,
             ).replace(

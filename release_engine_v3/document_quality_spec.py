@@ -375,6 +375,7 @@ def check_duplicate_metric_labels(
     """Duplicate MTTD/MTTR or other metric labels in KPI section."""
     from release_engine.kpi_model import (
         _duplicate_kpi_families_from_rows,
+        _kpi_row_cells_to_dict,
         _parse_kpi_rows,
         resolve_kpi_canonical_family,
     )
@@ -394,12 +395,14 @@ def check_duplicate_metric_labels(
                 canon_dupes.append(f'duplicate_{fam}')
         name_targets: Dict[str, List[str]] = {}
         for cells in canon_rows:
-            name = (cells[1] if len(cells) > 1 else '').strip()
-            target = (cells[2] if len(cells) > 2 else '').strip()
+            row = _kpi_row_cells_to_dict(cells)
+            name = row['name'].strip()
             if name:
-                name_targets.setdefault(name, []).append(target)
+                name_targets.setdefault(name, []).append(row['target'].strip())
         for name, targets in name_targets.items():
             if len(targets) > 1:
+                if not canon_dupes:
+                    canon_dupes.append('duplicate_metric_labels')
                 uniq = {t for t in targets if t}
                 if len(uniq) > 1:
                     canon_dupes.append('conflicting_kpi_targets')

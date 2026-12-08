@@ -1,0 +1,114 @@
+"""Compare the measured populations of provider-authored compliance KPI rows."""
+
+from dataclasses import dataclass
+import re
+import unicodedata
+
+
+@dataclass(frozen=True)
+class ComplianceMeasure:
+    framework_cohorts: frozenset = frozenset()
+    subject: str = ''
+    operational_family: str = ''
+
+
+_FRAMEWORK = re.compile(r'(?<![a-z0-9])(ecc|dcc|ccc)(?![a-z0-9])')
+_FRAMEWORK_NAMES = {
+    'ecc': ('الضوابط الاساسية للامن السيبراني', 'essential cybersecurity controls'),
+    'dcc': ('ضوابط الامن السيبراني للبيانات', 'data cybersecurity controls'),
+    'ccc': ('ضوابط الامن السيبراني للحوسبة السحابية', 'cloud cybersecurity controls'),
+}
+_EXCLUDED = re.compile(r'باستثناء|ما عدا|عدا ضوابط|خارج (?:نطاق|ضوابط)|غير (?:التابعة|الخاضعة|المشمولة)|'
+                       r'\b(?:except|excluding|outside|out of scope)\b')
+_CONTROL = re.compile(r'ضوابط|ضابط|\bcontrols?\b')
+_FINDING = re.compile(r'ملاحظ|مخالف|\b(?:audit findings?|nonconformities)\b')
+_CLOSURE = re.compile(r'اغلاق|اغلق|مغلق|معالج|\b(?:clos(?:ed|ure)|remediat\w*)\b')
+_POSITIVE_CONTROL = re.compile(r'امتثال|ممتثل|ملتزم|مطابق|مطبق|مستوف|محقق|'
+                               r'\b(?:compliant|implemented|satisfied)\b')
+_POPULATIONS = {
+    'datasets': r'بيانات|datasets?', 'databases': r'قواعد (?:ال)?بيانات|databases?',
+    'files': r'ملفات|files?', 'records': r'سجلات|records?',
+    'systems': r'انظمة|systems?', 'disks': r'اقراص|disks?', 'keys': r'مفاتيح|keys?',
+    'assets': r'اصول|assets?', 'documents': r'وثائق|documents?', 'accounts': r'حسابات|حساب|accounts?',
+    'users': r'مستخدم|users?', 'identities': r'هويات|identities', 'vulnerabilities': r'ثغر|vulnerabilit',
+}
+_OPERATIONAL = {
+    # Both operands must count the same kind of object.
+    'encryption': (r'تشفير|مشفر|encrypt', r'تشفير|مشفر|encrypt',
+                   ('datasets', 'databases', 'files', 'records', 'systems', 'disks', 'keys', 'assets')),
+    'data_classification': (r'تصنيف|مصنف|classif', r'تصنيف|مصنف|classif',
+                            ('datasets', 'files', 'records', 'assets', 'documents')),
+    'iam_mfa_pam': (r'\b(?:iam|mfa|pam)\b|مصادقة متعددة', r'\b(?:mfa|pam)\b|مصادقة متعددة',
+                    ('accounts', 'users', 'identities')),
+    'vulnerability_sla': (r'ثغر|vulnerabilit', r'ثغر|vulnerabilit', ('vulnerabilities',)),
+}
+
+
+def _text(value):
+    text = unicodedata.normalize('NFKC', str(value or '')).casefold()
+    text = ''.join(char for char in text if unicodedata.category(char) not in ('Mn', 'Cf'))
+    return ' '.join(text.translate(str.maketrans('أإآٱى', 'ااااي')).split())
+
+
+def _frameworks(text):
+    codes = set(_FRAMEWORK.findall(text))
+    codes.update(code for code, terms in _FRAMEWORK_NAMES.items() if any(term in text for term in terms))
+    return frozenset(codes)
+
+
+def _counted_population(operand):
+    # The first measured noun is the unit. A later reference to a registry
+    # or to linked records does not change a count of accounts into datasets.
+    matches = [(match.start(), population) for population, pattern in _POPULATIONS.items()
+               if (match := re.search(pattern, operand))]
+    return min(matches)[1] if matches else ''
+
+
+def compliance_measure(row):
+    """Use the label and both sides of the actual ratio, never guides or owners."""
+    name, formula, source = (_text(row.get(key)) for key in ('name', 'formula', 'source'))
+    # Framework pairs use slashes in ordinary prose. Requiring quantitative
+    # operands below prevents a list of codes from becoming a measurement.
+    sides = re.split(r'\s*(?:÷|/|مقسوم(?:ا)? علي|divided by)\s*', formula)
+    if len(sides) != 2:
+        return ComplianceMeasure()
+    numerator, denominator = sides
+    if (not re.search(r'عدد|اجمالي|مجموع|\b(?:count|number|sum|total)\b', numerator)
+            or not re.search(r'عدد|اجمالي|مجموع|كل |\b(?:count|number|all|total)\b', denominator)):
+        return ComplianceMeasure()
+
+    controls = all(_CONTROL.search(text) for text in (name, numerator, denominator))
+    if controls and _POSITIVE_CONTROL.search(numerator) and not any(_FINDING.search(side) for side in sides):
+        subject = 'controls'
+    elif (all(_FINDING.search(text) for text in (name, numerator, denominator))
+          and all(_CLOSURE.search(text) for text in (name, numerator))
+          and not any(_CONTROL.search(side) for side in sides)):
+        subject = 'findings'
+    else:
+        subject = ''
+
+    named = _frameworks(name)
+    source_codes = _frameworks(source)
+    cohorts = frozenset()
+    if (subject and named and named == _frameworks(numerator) == _frameworks(denominator)
+            and not any(_EXCLUDED.search(value) for value in (name, numerator, denominator, source))
+            and (not source_codes or named <= source_codes)):
+        cohorts = named
+
+    families = []
+    numerator_unit = _counted_population(numerator)
+    if numerator_unit and numerator_unit == _counted_population(denominator) and not any(
+            _CONTROL.search(side) for side in sides):
+        for family, (label, property_pattern, populations) in _OPERATIONAL.items():
+            if numerator_unit in populations and re.search(label, name) and re.search(property_pattern, numerator):
+                families.append(family)
+    return ComplianceMeasure(cohorts, subject, families[0] if len(families) == 1 else '')
+
+
+def distinct_compliance_rows(first, second, left, right):
+    """Different wording, targets and evidence owners cannot separate the same measure."""
+    if any(_text(first.get(key)) == _text(second.get(key)) for key in ('name', 'formula')):
+        return False
+    return bool((left.subject and right.subject and left.subject != right.subject)
+                or (left.framework_cohorts and right.framework_cohorts
+                    and left.framework_cohorts.isdisjoint(right.framework_cohorts)))

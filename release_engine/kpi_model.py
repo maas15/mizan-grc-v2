@@ -182,21 +182,36 @@ def _kpi_table_uses_type_column(lines: List[str], rows: List[List[str]]) -> bool
     return False
 
 
+def _kpi_measure_family(row):
+    family = resolve_kpi_canonical_family(row['name'])
+    if family == 'compliance':
+        from release_engine.kpi_compliance import compliance_measure
+        measure = compliance_measure(row)
+        return measure.operational_family or family, measure
+    return family, None
+
+
 def _duplicate_kpi_families_from_rows(
         rows: List[List[str]]) -> Tuple[List[str], List[str]]:
-    """Return (duplicate_families, duplicate_metric_labels)."""
-    by_family: Dict[str, List[str]] = {}
+    """Return only families and labels with a genuinely overlapping pair."""
+    from release_engine.kpi_compliance import distinct_compliance_rows
+    from itertools import combinations
+
+    by_family = {}
     for cells in rows:
-        name = cells[1] if len(cells) > 1 else ''
-        fam = resolve_kpi_canonical_family(name)
-        if not fam:
-            continue
-        by_family.setdefault(fam, []).append(name)
-    dup_fams = [f for f, names in by_family.items() if len(names) > 1]
-    dup_labels: List[str] = []
-    for fam in dup_fams:
-        dup_labels.extend(by_family[fam])
-    return dup_fams, list(dict.fromkeys(dup_labels))
+        row = _kpi_row_cells_to_dict(cells)
+        family, measure = _kpi_measure_family(row)
+        if family:
+            by_family.setdefault(family, []).append((row, measure))
+
+    duplicate_families, duplicate_labels = [], []
+    for family, members in by_family.items():
+        for (first, left), (second, right) in combinations(members, 2):
+            if family == 'compliance' and distinct_compliance_rows(first, second, left, right):
+                continue
+            duplicate_families.append(family)
+            duplicate_labels.extend((first['name'], second['name']))
+    return list(dict.fromkeys(duplicate_families)), list(dict.fromkeys(duplicate_labels))
 
 
 def _canonical_registry_row(fam: str, num: int, *, typed: bool) -> Dict[str, str]:
@@ -264,36 +279,40 @@ def repair_kpi_canonical_families(
     dup_fams_before, dup_labels_before = _duplicate_kpi_families_from_rows(rows)
     typed = _kpi_table_uses_type_column(lines, rows)
 
-    merged: Dict[str, Dict[str, str]] = {}
+    merged = {}
     dropped: List[str] = []
     merged_fams: List[str] = []
-    order: List[str] = []
 
     for cells in rows:
         row = _kpi_row_cells_to_dict(cells)
         name = row.get('name', '')
-        fam = resolve_kpi_canonical_family(name) or f'__name__:{name}'
-        if fam in merged:
+        family, measure = _kpi_measure_family(row)
+        group = (family or f'__name__:{name}',)
+        if family == 'compliance' and measure and measure.subject:
+            # Preserve known distinct populations when another family requires
+            # a legacy repair. Unresolved overlaps remain for the final gate.
+            group = (family, measure.framework_cohorts, measure.subject)
+        if group in merged:
             dropped.append(name)
-            if fam not in merged_fams and not fam.startswith('__name__:'):
-                merged_fams.append(fam)
+            if family and family not in merged_fams:
+                merged_fams.append(family)
             if cyber_registry_allowed:
-                merged[fam] = _pick_stronger_kpi_row(merged[fam], row, fam)
+                merged[group] = _pick_stronger_kpi_row(merged[group], row, family)
             else:
-                merged[fam] = _pick_stronger_kpi_row(
-                    merged[fam], row, f'__name__:{name}')
+                merged[group] = _pick_stronger_kpi_row(
+                    merged[group], row, f'__name__:{name}')
         else:
-            merged[fam] = row
-            order.append(fam)
+            merged[group] = row
 
     canonical_rows: List[Dict[str, str]] = []
-    for i, fam in enumerate(order, 1):
-        row = dict(merged[fam])
+    for i, (group, original_row) in enumerate(merged.items(), 1):
+        family = group[0]
+        row = dict(original_row)
         if (
-                fam in KPI_CANONICAL_REGISTRY
+                family in KPI_CANONICAL_REGISTRY
                 and cyber_registry_allowed
                 and str(lang or 'ar').lower().startswith('ar')):
-            row = _canonical_registry_row(fam, i, typed=typed)
+            row = _canonical_registry_row(family, i, typed=typed)
         else:
             row['num'] = str(i)
         try:
@@ -379,8 +398,8 @@ def repair_kpi_canonical_families(
                 formula_count += 1
 
     families_after = [
-        resolve_kpi_canonical_family(c[1] if len(c) > 1 else '')
-        for c in rows_after]
+        _kpi_measure_family(_kpi_row_cells_to_dict(cells))[0]
+        for cells in rows_after]
     families_after = [f for f in families_after if f]
     blockers: List[str] = []
     if dup_fams_after:
