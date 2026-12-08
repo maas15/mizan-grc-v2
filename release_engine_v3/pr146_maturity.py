@@ -40,6 +40,16 @@ _TARGET = re.compile(
     r'(?: (?:المرحلي|النهائي|بعيد المدى|على المدى (?:البعيد|الطويل)))?'
     + _VALUE)
 
+# A number printed as "(٣)" after a maturity-role label still denotes the
+# named level. Do not remove parentheses from arbitrary evidence or durations.
+_ROLE_PAREN_LEVEL = re.compile(
+    r'(?P<prefix>(?:(?:مستوى النضج|النضج|المستوى) (?:الحالي|الراهن|المنشود|المستهدف|المتوقع)'
+    r'|(?:نستهدف|تستهدف|يستهدف) (?:بلوغ )?(?:المستوى|مستوى))'
+    r'(?: (?:المرحلي|النهائي))?[\s*:：«»"=،–-]*(?:هو\s+)?'
+    r'(?:(?:المستوى|مستوى|المستوي|مستوي)(?: رقم)?\s*)?)'
+    r'\(\s*(?P<number>[1-5](?:\.[0-9]+)?)\s*\)')
+_LEVEL_ALIAS = re.compile(r'\s*\(\s*(?:(?:المستوى|مستوى)\s+)?' + _LEVEL
+                          + r'\s*(?:/\s*5)?\s*\)')
 # Arabic commonly omits the repeated word "level" in "from level two to three".
 _TRANSITION = re.compile(
     r'من (?:المستوى|مستوى)' + _VALUE.replace('?P<level>', '?P<start>') +
@@ -137,7 +147,7 @@ _EVIDENCE_START = re.compile(r'بشرط|شريطة|مشروط|رهنا|على ا
 _INTERIM = re.compile(r'(?:هدف|الهدف|مستهدف|المستهدف|مستوى|المستوى|معلم|انتقال) مرحلي'
                       r'|(?:مرحلة|المرحلة|محطة|المحطة|خطوة) (?:مرحلية|وسيطة|المرحلية|الوسيطة)'
                       r'|(?:المستهدف|الهدف|المستوى|المعلم) المرحلي')
-_EXPLICIT_ROLE = re.compile(r'(?:مستوى النضج|المستوى|النضج) (?:المنشود|المستهدف)\s*[:：]?\s*\w+')
+_EXPLICIT_ROLE = re.compile(r'(?:مستوى النضج|المستوى|النضج) (?:المنشود|المستهدف)[\s*]*[:：]?[\s*]*\w+')
 
 
 @dataclass
@@ -199,9 +209,24 @@ def _compatible(existing, proposed):
 
 def _goals(sentence):
     # The explicit and transition forms may share a target token.
-    matches = {m.end('level'): m for m in _TRANSITION.finditer(sentence)}
-    matches.update({m.end('level'): m for m in _TARGET.finditer(sentence)})
+    transitions = list(_TRANSITION.finditer(sentence))
+    origins = {m.span('start') for m in transitions}
+    matches = {m.end('level'): m for m in transitions}
+    # The role label may introduce a whole transition. Its first number
+    # belongs to "from level ...", never to a second target.
+    matches.update({m.end('level'): m for m in _TARGET.finditer(sentence)
+                    if m.span('level') not in origins})
     return [matches[end] for end in sorted(matches) if 1 <= _level(matches[end]['level']) <= 5]
+
+
+def _contradictory_parenthetical(sentence, match):
+    tail = sentence[match.end('level'):]
+    alias = _LEVEL_ALIAS.match(tail)
+    if alias:
+        return _level(alias['level']) != _level(match['level'])
+    # A separately named parenthesis explicitly marked "level" is another
+    # rating claim, not a way to turn an unknown label into its neighbor.
+    return bool(re.match(r'\s*\(\s*(?:المستوى|مستوى)\s+[^()]+\)', tail))
 
 
 def _has_evidence(support):
@@ -218,10 +243,14 @@ def projection_facts(source):
     current, milestones = set(), []
     unknown_target = False
     for block in _blocks(source):
+        block = _ROLE_PAREN_LEVEL.sub(lambda m: m['prefix'].rstrip() + ' ' + m['number'], block)
         current.update(_levels(_CURRENT, block))
         sentences = _SENTENCE.split(block)
         for i, sentence in enumerate(sentences):
             goals = _goals(sentence)
+            if any(_contradictory_parenthetical(sentence, match)
+                   for match in [*_CURRENT.finditer(sentence), *goals]):
+                unknown_target = True
             if _EXPLICIT_ROLE.search(sentence) and not goals and not _PLACEHOLDER.search(sentence):
                 unknown_target = True
             for j, goal in enumerate(goals):

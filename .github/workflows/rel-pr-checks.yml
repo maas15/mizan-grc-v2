@@ -172,6 +172,7 @@ jobs:
             tests/test_pr146_gap_guides_integration.py \
             tests/test_pr146_kpi_batches.py \
             tests/test_pr146_arabic_source_preservation.py \
+            tests/test_pr146_maturity_transition.py \
             tests/test_preview_review_ui_pr146.py \
             tests/test_review_export_contract_pr146.py \
             tests/test_pdf_mixed_font_render_pr146.py \
