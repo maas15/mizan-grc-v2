@@ -170,7 +170,8 @@ def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
     ])
 
 
-def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False, kpi_main_only=False):
+def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False, kpi_main_only=False,
+                              new_kpi_table=False):
     """One authoritative Arabic structural contract, with no strategy content."""
     schema = PROVIDER_SECTION_SCHEMAS[section_key]
     minimum = PROVIDER_SECTION_MIN_ROWS[section_key]
@@ -210,9 +211,23 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                      'المؤشر نفسه بصياغة أخرى. لكل نسبة مئوية بسط ومقام '
                      'واضحان من نطاق القياس نفسه، مع معادلة فعلية خاصة بالمؤشر. '
                      'لا تستخدم صيغة عامة ولا تبدل صيغة منع التسرب بصيغة التشفير.')
-        lines.append('راجع صفوف جدول المؤشرات قبل تسليم القسم. لكل عائلة مطلوبة '
+        families = [_KPI_FAMILY_LABELS_AR[family] for family in REQUIRED_KPI_FAMILIES]
+        if new_kpi_table:
+            # A new table has no inherited framework-specific measures to reconcile.
+            # Separate this task from repairing an existing pair of distinct denominators.
+            lines.append('خطة الجدول الجديد: خصص صفاً واحداً لكل نتيجة تشغيلية أدناه، وبالترتيب. '
+                         'لا تنسخ عناوين الخطة إلى الجدول؛ صغ اسم كل مؤشر ومعادلته من حقائق الجهة.')
+            lines.extend(f'{number}. {family}' for number, family in enumerate(families, 1))
+            lines.append('اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد. '
+                         'غطِ التزامات الأطر الأخرى بقياس العمل المنفذ نفسه في صف العائلة المعنية. '
+                         'عند طلب مؤشرات سحابية، حدّد ما تعدّه فعلياً: الخدمات ذات توزيع مسؤوليات موثق، '
+                         'أو مجموعات البيانات ذات موقع استضافة متحقق منه، أو الحسابات المميزة التي اكتملت مراجعتها. '
+                         'سمِّ الشيء المعدود نفسه في بسط النسبة ومقامها ومصدر إثباته. '
+                         'أضف نتيجة مستقلة إذا تطلبتها الجهة ولم يغطها صف قائم؛ لا تكرر نسبة الامتثال باسم كل إطار.')
+        else:
+            lines.append('راجع صفوف جدول المؤشرات قبل تسليم القسم. لكل عائلة مطلوبة '
                      'قياس مستقل، مع احتساب الصفوف الأصلية ضمن القائمة: '
-                     + '، '.join(_KPI_FAMILY_LABELS_AR[family] for family in REQUIRED_KPI_FAMILIES)
+                     + '، '.join(families)
                      + '. اختر قياس كل عائلة من سياق المنظمة. ميّز اسم القياس عن '
                        'الإطار المرجعي؛ اذكر رمز الإطار في وصف المصدر عند الحاجة '
                        'دون تكرار المؤشر نفسه لكل إطار. استخدم مؤشراً عاماً واحداً للامتثال. '
@@ -329,7 +344,8 @@ def provider_pillar_contract_defects(text, lang='ar'):
 
 
 def immutable_compliance_duplicate_ids(text, lang):
-    """Only identical, fully bound measure names, formulas and evidence sources qualify."""
+    """Prove an unchanged compliance measure from its original row and register."""
+    from release_engine.kpi_compliance import compliance_measure
     from release_engine.kpi_model import resolve_kpi_canonical_family
     from release_engine_v3.pr146_kpi_guides import identifiable_main_rows
     from release_engine_v3.rel32_table_schema_binding import schema_keys
@@ -347,9 +363,14 @@ def immutable_compliance_duplicate_ids(text, lang):
         if (not all(row.get(field) for field in schema_keys('kpi_main'))
                 or resolve_kpi_canonical_family(row['indicator']) != 'compliance'):
             continue
-        # A second name, source register or formula can represent a scope
-        # that needs more evidence; keep the ordinary recovery path for it.
-        identity = tuple(row[field].strip() for field in ('indicator', 'formula', 'source'))
+        # A differently worded title still measures the same thing when both
+        # labels, both sides of the identical equation and the evidence register
+        # bind the same control population. A title alone cannot prove this.
+        measure = compliance_measure({'name': row['indicator'], 'formula': row['formula'],
+                                      'source': row['source']})
+        population = ((measure.subject, measure.framework_cohorts)
+                      if measure.framework_cohorts else row['indicator'].strip())
+        identity = (population, row['formula'].strip(), row['source'].strip())
         by_measure.setdefault(identity, []).append(row['row_num'])
     return [key for members in by_measure.values() if len(members) > 1 for key in members]
 

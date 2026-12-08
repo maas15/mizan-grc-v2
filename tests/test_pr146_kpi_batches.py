@@ -643,6 +643,60 @@ def test_different_original_source_registers_do_not_get_declared_immutable_dupli
     assert not immutable_compliance_duplicate_ids(source, 'ar')
 
 
+def test_same_control_scope_and_equation_with_two_titles_cannot_be_reprinted_into_distinct_measures(
+        structural_application):
+    first, second = _control_indicator('ECC', 2), _control_indicator('ECC', 13)
+    second[1] += ' للمتابعة الفصلية'
+    source = _replace_compliance_rows([first, second])
+    with pytest.raises(structural_application.RepairError, match='immutable_compliance_duplicate_row_ids=2,13'):
+        structural_application._pr146_structural_kpi_candidate(
+            source, 'ar', lambda **kwargs: pytest.fail('No missing value or new denominator to request'))
+
+
+def test_new_main_table_plans_independent_measures_and_reuses_first_guides(structural_application, monkeypatch):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    main, _, _ = full.partition('### أدلة تقييم مؤشرات الأداء')
+    blocks = _guide_blocks(full)
+    calls = []
+    def provider(prompt, **kwargs):
+        if not calls:
+            assert 'خطة الجدول الجديد' in prompt and 'دليلي أول مؤشرين' in prompt
+            assert 'لا تُعد إرسال أدلة تقييم المؤشرات' not in prompt
+            assert 'اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد' in prompt
+            assert 'موقع استضافة متحقق منه' in prompt
+            calls.append(['1', '2'])
+            return main + '\n### أدلة تقييم مؤشرات الأداء\n\n' + blocks['1'] + '\n\n' + blocks['2']
+        requested = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
+        ids = [row['row_num'] for row in requested]
+        calls.append(ids)
+        return '\n\n'.join(blocks[key] for key in ids)
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    context = _contract_context()
+    domain = app.get_strategy_domain_context(context['domain'], 'ar', selected_frameworks=context['frameworks'])
+    raw = app.ai_repair_strategy_section(
+        'kpis', {'kpis': ''}, 'ar', domain, kpi_main_only=True, generation_mode='consulting',
+        request_context=context)
+    staged = app._pr146_missing_kpi_section('', raw, 'ar')
+    sections = {'kpis': staged}
+    assert _run_structural_repair(app, sections, 'kpis', context)
+    assert len(calls) == 4 and [i for batch in calls for i in batch] == list(blocks)
+    assert _guide_blocks(sections['kpis']) == blocks
+
+
+def test_source_binding_reports_field_names_without_reporting_cell_contents(capsys):
+    from release_engine_v3.pr146_kpi_guides import merge_main_table
+    main = _structural_sections()['kpis'].partition('### أدلة تقييم مؤشرات الأداء')[0]
+    row = next(line for line in main.splitlines() if line.startswith('| 3 |'))
+    cells = row.split('|')
+    cells[-2] = ' مالك مختلف للاختبار '
+    with pytest.raises(ValueError, match='kpi_main_source_changed'):
+        merge_main_table(main, main.replace(row, '|'.join(cells)))
+    output = capsys.readouterr().out
+    assert 'row_id=3' in output and 'differing_columns=owner' in output
+    assert 'للاختبار' not in output and row.split('|')[2].strip() not in output
+
+
 def test_distinct_controls_and_findings_need_grouped_operations_in_the_formula():
     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
     control = _control_indicator('ECC', 2)

@@ -62616,12 +62616,23 @@ def ai_repair_strategy_section(
                       '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
                       'ثم سطر **الصيغة:** بالصيغة الأصلية. احتفظ بكل حقيقة مصدرية سليمة في الخطوات الموجودة. '
                       'لا تُضف أي جدول تلخيصي أو جدول منفصل للصيغ أو للعائلات أو للمؤشرات الأخرى.')
+        new_table = not existing_section.strip() and not kpi_main_defects and not kpi_main_guides
+        if new_table:
+            mode = 'اكتب جدول مؤشرات الأداء الرئيسية فقط في الجزء الأول من الرد.'
+            guide_rule = ('بعد الانتهاء من كل صفوف الجدول، أرفق دليلي أول مؤشرين فقط. '
+                          'انسخ اسم المؤشر ورقمه وصيغته من الصف نفسه. '
+                          'استخدم ### أدلة تقييم مؤشرات الأداء ثم #### دليل تقييم المؤشر رقم N: اسم المؤشر '
+                          'في سطر مستقل قبل كل جدول خطوات. اكتب أربع خطوات مكتملة لكل دليل ثم سطر **الصيغة:**.\n'
+                          '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|')
+        source_rule = (' استند إلى حقائق الجهة والأهداف الواردة أدناه. '
+                       if new_table else
+                       ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. ')
         prompt = (
-            mode + ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
+            mode + source_rule
             + guide_rule + ' لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
             'ابدأ الرد بهذا العنوان المستقل ثم رأس الجدول المبين أدناه حرفياً:\n'
             + _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n'
-            + provider_section_contract('kpis', lang, kpi_main_only=True) + '\n'
+            + provider_section_contract('kpis', lang, kpi_main_only=True, new_kpi_table=new_table) + '\n'
             + json.dumps({'organization': org_name, 'sector': sector, 'maturity': maturity,
                           'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
                           'objectives': sections.get('vision', ''), 'diagnostic_context': diagnostic_context},

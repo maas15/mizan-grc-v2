@@ -282,6 +282,14 @@ def _preserve_partial_main_rows(old, supplied):
                        if new_id is not None and (not fixed or new_id == key)
                        and len(rows) == 1 and item.items() <= rows[0].items()]
             if len(matches) != 1 or matches[0] in matched_ids:
+                # Raw cell values may include private operational details. Report
+                # only the bound numeric ID, schema keys and shape of the reply.
+                same_id = after.get(key, [])
+                differing = ([field for field, value in item.items() if same_id[0].get(field) != value]
+                             if fixed and len(same_id) == 1 else [])
+                print(f'[KPI-SOURCE-REPAIR] stage=source_binding row_id={key or "unbound"} '
+                      f'proposed_rows_at_id={len(same_id)} matching_rows={len(matches)} '
+                      f'differing_columns={",".join(differing)}', flush=True)
                 raise ValueError('kpi_main_source_changed')
             matched_ids.add(matches[0])
 
