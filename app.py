@@ -43499,10 +43499,20 @@ def _unresolved_placeholder_response(hits, lang):
     }), 422
 
 
-def _pr146_complete_provider_environment(source, profile, frameworks):
-    """Request missing environmental evidence and append it to the provider's source."""
+def _pr146_environment_framework_names(frameworks):
     display = {code: names[0] for code, names in _PRCY29_FRAMEWORK_TEXT_TOKENS}
-    selected = [display.get(_prcy29_normalize_framework_id(value), value) for value in frameworks or ()]
+    return [display.get(_prcy29_normalize_framework_id(value), value) for value in frameworks or ()]
+
+
+def _pr146_environment_needs_completion(source, frameworks):
+    return (bool(validate_environment_richness({'environment': source}, 'ar', 'consulting'))
+            or bool(_compute_missing_framework_references_in_env(
+                source, _pr146_environment_framework_names(frameworks), 'Cyber Security')))
+
+
+def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=False):
+    """Request missing environmental evidence and append it to the provider's source."""
+    selected = _pr146_environment_framework_names(frameworks)
     missing_topics = [key for key, present in _check_environment_topic_coverage(source).items()
                       if not present]
     paragraphs = max(0, 3 - _count_substantive_paragraphs(source))
@@ -43532,6 +43542,17 @@ def _pr146_complete_provider_environment(source, profile, frameworks):
         instructions.append('اذكر المتطلبات المنطبقة للأطر التالية بأسمائها الصريحة: '
                             + '، '.join(missing_frameworks))
     instructions.extend(['ملف المنظمة والنص الحالي مراجع للحقائق:', str(profile), source])
+    has_matrix = _env_has_structured_table(source)
+    if retry:
+        instructions.extend([
+            'أكمل الأجزاء الناقصة فقط. احتفظ بكل خلية وفقرة أصلية. أرجع الإضافة وحدها '
+            'دون إعادة القسم أو كتابة مصفوفة بديلة. افصل الفقرات السردية بسطر فارغ.',
+            'ENVIRONMENT_MISSING_PARTS_JSON:', json.dumps({
+                'missing_paragraphs': paragraphs, 'missing_topics': missing_topics,
+                'missing_structure': not has_matrix and _count_env_bullets(source) < _RICHNESS_MIN_ENV_BULLETS,
+                'missing_frameworks': missing_frameworks,
+            }, ensure_ascii=False),
+        ])
     try:
         raw = generate_ai_content('\n'.join(instructions), language='ar',
                                   task_type='generate', content_type='strategy')
@@ -43549,6 +43570,8 @@ def _pr146_complete_provider_environment(source, profile, frameworks):
                 or set(supplied) != {'environment'}):
             raise RepairError('environment_supplement_wrong_section')
         added = supplied['environment'].partition('\n')[2].strip()
+        if has_matrix and source.partition('\n')[2].strip() not in added:
+            raise RepairError('environment_supplement_source_rewritten')
     # Some providers echo an original paragraph despite the append-only request.
     # Keep the exact original and drop exact echoes from the returned blocks.
     source_blocks = {block.strip() for block in re.split(r'\n\s*\n', source)}
@@ -43556,11 +43579,41 @@ def _pr146_complete_provider_environment(source, profile, frameworks):
                   if block.strip() and block.strip() not in source_blocks]
     if not new_blocks:
         raise RepairError('environment_supplement_empty')
+    # An existing source matrix is authoritative. The append-only contract
+    # never requests a second matrix when the source already supplies one.
+    if has_matrix and any(line.count('|') >= 2 for block in new_blocks for line in block.splitlines()):
+        raise RepairError('environment_supplement_source_rewritten')
     merged = source + '\n\n' + '\n\n'.join(new_blocks)
-    if (validate_environment_richness({'environment': merged}, 'ar', 'consulting')
-            or _compute_missing_framework_references_in_env(merged, selected, 'Cyber Security')):
+    defects = [code for code, _ in validate_environment_richness(
+        {'environment': merged}, 'ar', 'consulting')]
+    if _compute_missing_framework_references_in_env(merged, selected, 'Cyber Security'):
+        defects.append('environment_framework_reference_missing')
+    if defects:
+        print(f'[ENVIRONMENT-SOURCE-REPAIR] attempt={2 if retry else 1} '
+              f'candidate_codes={",".join(defects)}', flush=True)
         raise RepairError('environment_supplement_incomplete')
     return merged
+
+
+def _pr146_recover_provider_environment(source, profile, frameworks):
+    try:
+        return _pr146_complete_provider_environment(source, profile, frameworks)
+    except RepairError as exc:
+        if str(exc) not in {
+                'environment_supplement_empty', 'environment_supplement_incomplete',
+                'environment_supplement_invalid', 'environment_supplement_wrong_section',
+                'environment_supplement_source_rewritten'}:
+            raise
+        print(f'[ENVIRONMENT-SOURCE-REPAIR] rejected={exc} attempt=1', flush=True)
+    return _pr146_complete_provider_environment(source, profile, frameworks, retry=True)
+
+
+def _pr146_environment_repair_response(error):
+    print(f'[ENVIRONMENT-SOURCE-REPAIR] refused={error}', flush=True)
+    return jsonify({
+        'success': False, 'strategy_id': None, 'blocking_errors': [str(error)],
+        'error': 'تعذّر استكمال قسم البيئة مع الحفاظ على بياناته الأصلية.',
+    }), 422
 
 
 def _pr146_structural_kpi_candidate(before, lang, request_candidate):
@@ -67635,9 +67688,13 @@ RAW STRATEGY TO ENHANCE:
         def _trivial(key):
             return len(sections.get(key, '').strip()) < _MIN_SECTION_CHARS
 
+        environment_frameworks = (_pr146_requested_framework_snapshot(_provider_contract_context)
+                                  if _canonical_provider_contract else None)
+        if environment_frameworks is None:
+            environment_frameworks = data.get('frameworks') or []
         _partial_environment = bool(
             _canonical_provider_contract and sections.get('environment', '').strip()
-            and validate_environment_richness(sections, lang, _generation_mode))
+            and _pr146_environment_needs_completion(sections['environment'], environment_frameworks))
         _missing_sections = [s for s in section_order
                              if _trivial(s) or (s == 'environment' and _partial_environment)]
 
@@ -67804,9 +67861,13 @@ RAW STRATEGY TO ENHANCE:
                 if _canonical_provider_contract:
                     try:
                         if _ms == 'environment' and _partial_environment:
-                            sections[_ms] = _pr146_complete_provider_environment(
-                                sections[_ms], org_context_block_ar,
-                                _missing_domain_context.get('selected_frameworks'))
+                            try:
+                                sections[_ms] = _pr146_recover_provider_environment(
+                                    sections[_ms], org_context_block_ar, environment_frameworks)
+                            except TokenQuotaExceededError as exc:
+                                return _strategy_quota_response(exc)
+                            except RepairError as exc:
+                                return _pr146_environment_repair_response(exc)
                             continue
                         _missing_kpis = _ms == 'kpis'
                         _ms_raw = ai_repair_strategy_section(
@@ -67884,6 +67945,18 @@ RAW STRATEGY TO ENHANCE:
         # board-level synthesis and reintroduce technical step-by-step content.
         if _canonical_provider_contract and not is_board_summary:
             if sections.get('environment'):
+                # A previously absent environment may have just been supplied
+                # as a whole section. Validate that source before capturing it.
+                source_environment = sections['environment']
+                if (not _partial_environment
+                        and _pr146_environment_needs_completion(source_environment, environment_frameworks)):
+                    try:
+                        sections['environment'] = _pr146_recover_provider_environment(
+                            source_environment, org_context_block_ar, environment_frameworks)
+                    except TokenQuotaExceededError as exc:
+                        return _strategy_quota_response(exc)
+                    except RepairError as exc:
+                        return _pr146_environment_repair_response(exc)
                 try:
                     sections['environment'] = _pr146_repair_environment_placeholders(
                         sections['environment'], _provider_contract_context)
@@ -78203,6 +78276,21 @@ The confidence score is based on a comprehensive assessment of the organization'
                         })
                     except Exception:
                         _env_depth_present = []
+                    # A later legacy pass may damage formatting in an already
+                    # accepted provider section. Restore the same source that
+                    # will be frozen, rather than paying for a full rewrite.
+                    if (_env_depth_present and _canonical_provider_contract
+                            and _provider_evidence_sources.get('environment')):
+                        source_environment = _provider_evidence_sources['environment']
+                        if not validate_environment_richness(
+                                {'environment': source_environment}, lang, _generation_mode):
+                            sections['environment'] = source_environment
+                            _richness_defects = [defect for defect in _richness_defects
+                                                 if defect[0] not in _ENV_DEPTH_DEFECT_TAGS]
+                            _env_depth_present = []
+                        else:
+                            return _pr146_environment_repair_response(
+                                RepairError('environment_source_snapshot_incomplete'))
                     if _env_depth_present:
                         try:
                             _env_dctx = get_strategy_domain_context(

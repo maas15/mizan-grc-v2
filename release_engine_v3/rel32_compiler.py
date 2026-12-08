@@ -1241,6 +1241,10 @@ def _preserve_provider_structured_sections(
         if bound:
             out['environment'] = bound
             evidence_sections.append('environment')
+        elif lang == 'ar':
+            # The source may contain matrix cells that the legacy narrative
+            # compiler discards. Never report success after losing that source.
+            blockers.append('rel32_provider_schema:environment:unbound_source')
     doc.metadata['provider_evidence_sections'] = evidence_sections
     return out, list(dict.fromkeys(blockers)), preserved
 

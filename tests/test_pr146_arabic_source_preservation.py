@@ -3204,3 +3204,65 @@ def test_vision_provider_claims_preserve_existing_rows_in_targeted_repair(
         'Cyber Security', 'NCA ECC, NCA DCC, NCA CCC', 'جهة الاختبار', 'allocated',
         'developing', generation_mode='consulting', request_context=_contract_context())
     assert sections['vision'] == original
+
+
+def _partial_environment_with_source_matrix():
+    regulatory = ('تحدد اللوائح التنظيمية NCA ECC وNCA DCC وNCA CCC مسؤوليات الجهة وملاك '
+                  'خدماتها في حماية المعلومات وتوثيق التفويض وقياس الامتثال وفق سجل الموقع.')
+    threat, business, matrix = _environment_additions().split('\n\n')
+    original = '## 3. البيئة التنظيمية والتهديدات\n\n' + '\n\n'.join((regulatory, threat, matrix))
+    return original, business
+
+
+def test_partial_environment_retries_only_missing_parts_and_keeps_every_original_cell(
+        structural_application, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from release_engine_v3.pr146_environment_evidence import bind_provider_environment
+
+    app = structural_application
+    original, business = _partial_environment_with_source_matrix()
+    assert app._count_substantive_paragraphs(original) == 2
+    assert app.validate_environment_richness({'environment': original}, 'ar') == [
+        ('environment_paragraphs_insufficient', '2/3 substantive paragraphs')]
+    calls = []
+
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return 'ملخص الحالة.'
+        manifest = json.loads(prompt.split('ENVIRONMENT_MISSING_PARTS_JSON:\n')[-1])
+        assert manifest == {'missing_paragraphs': 1, 'missing_topics': [],
+                            'missing_structure': False, 'missing_frameworks': []}
+        assert original in prompt
+        return business
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    accepted = app._pr146_recover_provider_environment(original, 'ملف الجهة', _CONTRACT_FRAMEWORKS)
+    assert len(calls) == 2
+    assert accepted == original + '\n\n' + business
+    assert bind_provider_environment(accepted, 'ar', SimpleNamespace()) == accepted
+
+
+@pytest.mark.parametrize('kind', ['changed-matrix', 'replaced-prose', 'truncated', 'quota'])
+def test_environment_retry_never_accepts_full_rewrites_or_spends_a_third_call(
+        structural_application, monkeypatch, kind):
+    app = structural_application
+    original, business = _partial_environment_with_source_matrix()
+    changed_matrix = original[original.index('| # |'):].replace('سجل الخدمة 2', 'معلومة مغايرة')
+    calls = []
+
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return 'سطر وجيز.'
+        if kind == 'quota':
+            raise app.TokenQuotaExceededError(100, 100)
+        return {'changed-matrix': business + '\n\n' + changed_matrix,
+                'replaced-prose': original.splitlines()[0] + '\n\n' + business,
+                'truncated': 'موجز قصير للغاية.'}[kind]
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    with pytest.raises(app.TokenQuotaExceededError if kind == 'quota' else app.RepairError):
+        app._pr146_recover_provider_environment(original, 'ملف الجهة', _CONTRACT_FRAMEWORKS)
+    assert len(calls) == 2

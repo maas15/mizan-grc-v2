@@ -287,7 +287,17 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
                 '#### دليل تقييم المؤشر رقم 2:', '#### KPI #2 Assessment Guide:', 1,
             )
         sections['confidence'] = _structural_confidence_fixture()
-        sections['environment'] += '\n\n' + _environment_additions()
+        if not localized_kpi_headings:
+            threat, business, matrix = _environment_additions().split('\n\n')
+            original = sections['environment'] + '\n\n' + threat + '\n\n' + matrix
+            replies = iter(('استجابة قصيرة.', business))
+            with monkeypatch.context() as provider:
+                provider.setattr(application, 'generate_ai_content', lambda *a, **kw: next(replies))
+                sections['environment'] = application._pr146_recover_provider_environment(
+                    original, 'ملف الجهة', SELECTED_FRAMEWORKS)
+            assert sections['environment'] == original + '\n\n' + business
+        else:
+            sections['environment'] += '\n\n' + _environment_additions()
         if localized_kpi_headings:
             # A full source observation legitimately occupies five native 8pt lines.
             sections['environment'] = sections['environment'].replace(
@@ -1058,3 +1068,21 @@ def test_model_fields_cannot_approve_an_unmeasured_environment_pdf_cell():
     model = {'_verified_pdf_environment_cells': {(0, 2)},
              'blocks': {'environment_context': {'tables': [table]}}}
     assert not evaluate_vertical_stack_gate(model)['pdf_table_vertical_stack_warnings']
+
+
+def test_environment_source_that_loses_matrix_must_not_seal_or_export():
+    from tests.test_pr146_arabic_source_preservation import (
+        _partial_environment_with_source_matrix, _structural_sections,
+    )
+
+    sections = _structural_sections()
+    original, business = _partial_environment_with_source_matrix()
+    accepted = original + '\n\n' + business
+    sections['environment'] = accepted
+    stale = _build(sections, provider_evidence_sources={'environment': original})
+    assert any('rel32_provider_schema:environment:unbound_source' in error
+               for error in stale['blocking_errors'])
+    assert not stale.get('sealed')
+    complete = _build(sections, provider_evidence_sources={'environment': accepted})
+    assert complete.get('sealed') and not complete['blocking_errors']
+    assert complete['sections']['environment'].strip() == accepted
