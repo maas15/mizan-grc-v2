@@ -359,8 +359,9 @@ def test_existing_partial_environment_gets_one_append_only_provider_completion(
 
 
 @pytest.mark.parametrize('partial_environment', [False, True])
+@pytest.mark.parametrize('kpi_envelope', ['bare', 'preface-fence-subtitle', 'ancillary', 'mixed'])
 def test_missing_sections_use_requested_families_and_existing_source(
-        contract_application, monkeypatch, partial_environment):
+        contract_application, monkeypatch, partial_environment, kpi_envelope):
     app = contract_application
     source = 'وصف نتائج المنظمة وتبريرها بمؤشرات ومصادر قياس واضحة. ' * 7
     heads = app._CANONICAL_SECTION_HEADINGS['ar']
@@ -386,7 +387,13 @@ def test_missing_sections_use_requested_families_and_existing_source(
             return heads['confidence'] + '\n' + source
         if key == 'kpis':
             main = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0]
-            return main[main.index('|'):].strip()
+            table = main[main.index('|'):].strip()
+            return {
+                'bare': table,
+                'preface-fence-subtitle': 'إليك جدول القياس.\n```markdown\n### مؤشرات الأداء:\n' + table + '\n```',
+                'ancillary': '### أدلة تقييم مؤشرات الأداء\n\n| الخطوة | الإجراء |\n|---|---|\n| 1 | جمع الأدلة |',
+                'mixed': '### تحليل الفجوات\n\n' + table,
+            }[kpi_envelope]
         raise _PromptBoundaryReached()
 
     monkeypatch.setattr(app, 'generate_ai_content', transport)
@@ -416,8 +423,11 @@ def test_missing_sections_use_requested_families_and_existing_source(
     assert not observations[-1][1].get('roadmap')
     assert not any(entry[4] for entry in observations)
     assert [entry[0] for entry in observations if entry[5]] == ['kpis']
-    assert observations[-1][1]['kpis'].startswith(heads['kpis'] + '\n\n|')
-    assert '#### دليل تقييم' not in observations[-1][1]['kpis']
+    if kpi_envelope in ('ancillary', 'mixed'):
+        assert not observations[-1][1].get('kpis')
+    else:
+        assert observations[-1][1]['kpis'].startswith(heads['kpis'] + '\n\n|')
+        assert '#### دليل تقييم' not in observations[-1][1]['kpis']
 
 
 @pytest.mark.parametrize('section', ['gaps', 'kpis'])
@@ -1408,10 +1418,15 @@ def test_structural_confidence_actual_detector_accepts_complete_owned_schema(
                      section_meets_provider_contract=section_meets_provider_contract)
     exec(compile(ast.Module(body=[detector], type_ignores=[]), application.__file__, 'exec'), namespace)
     sections = {'confidence': _structural_confidence_fixture(owner=owner, trajectory=trajectory)}
+    if scoped:
+        sections['kpis'] = _structural_sections()['kpis']
     before = dict(sections)
     passed, broken = namespace['_validate_strategy_structure'](sections, 'ar')
     assert passed is expected
     assert ('confidence' not in broken) is expected
+    if scoped:
+        _, missing = namespace['_validate_strategy_structure'](dict(sections, kpis=''), 'ar')
+        assert missing['kpis'] == 'canonical_provider_kpi_main_missing'
     assert sections == before
 
 

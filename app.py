@@ -43466,9 +43466,9 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
             print(f'[KPI-SOURCE-REPAIR] stage=main rows={row_count} bound_guides={len(guides)} '
                   f'codes={",".join(codes)}', flush=True)
-            response = request_candidate(kpi_main_only=True)
+            response = _pr146_kpi_main_reply(request_candidate(kpi_main_only=True), lang)
             calls_used += 1
-            candidate = merge_main_table(before, response)
+            candidate = merge_main_table(before or _CANONICAL_SECTION_HEADINGS[lang]['kpis'], response)
             if not section_meets_provider_contract('kpis', candidate, lang):
                 raise ValueError('kpi_main_contract_incomplete:' + ','.join(
                     provider_section_contract_defects('kpis', candidate, lang)))
@@ -62315,12 +62315,18 @@ def ai_repair_strategy_section(
             'وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
             'لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق. '
             'لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
+            'ابدأ الرد بهذا العنوان المستقل ثم رأس الجدول المبين أدناه حرفياً:\n'
+            + _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n'
             + provider_section_contract('kpis', lang, kpi_main_only=True) + '\n'
             + json.dumps({'organization': org_name, 'sector': sector, 'maturity': maturity,
                           'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
                           'objectives': sections.get('vision', ''), 'diagnostic_context': diagnostic_context},
                          ensure_ascii=False, default=str)
             + '\n<existing_section>\n' + main_source + '\n</existing_section>')
+        if (validation_error or '').startswith('canonical_provider_kpi_main_missing'):
+            prompt += ('\nلم يُستخرج أي جدول رئيسي من الرد السابق. ابدأ بسطر العنوان ثم جدول Markdown '
+                       'واحد من ثمانية أعمدة بصف فواصل وصفوف بيانات فعلية. أدلة التقييم '
+                       'والمعادلات المرافقة وحدها لا توفر صفوف مؤشرات الأداء المطلوبة.')
     if canonical_contract and section_key == 'kpis' and kpi_guide_request:
         # The provider is writing only the pending guide blocks. Do not send
         # complete guides or the whole-section schema/full reprint instructions.
@@ -62951,6 +62957,94 @@ def _pr146_split_arabic_provider_sections(text):
         if body.strip():
             sections[key] = canonical[key] + body
     return sections
+
+
+def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
+    """Read one source-bound KPI table from a single-section provider response."""
+    from release_engine_v3.pr146_gap_guides import _lines, _tables
+    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER, GUIDE_HEADING, GUIDES_HEADING, main_table_span
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables, _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+
+    text = (response or '').strip()
+    fences = list(re.finditer(r'^[ \t]*(`{3,}|~{3,})([^\n]*)$', text, re.M))
+    if fences:
+        if (len(fences) != 2 or fences[0][1] != fences[1][1]
+                or fences[0][2].strip().casefold() not in ('', 'markdown', 'md')
+                or fences[1][2].strip()):
+            raise ValueError('kpi_main_fence_invalid')
+        text = (text[:fences[0].start()] + text[fences[0].end():fences[1].start()]
+                + text[fences[1].end():]).strip()
+
+    table = main_table_span(text)
+    if table is None:
+        raise ValueError('rel32_provider_schema:kpis:missing_table')
+    if set(_pr146_split_arabic_provider_sections(text)) - {'kpis'}:
+        raise ValueError('kpi_main_wrong_section')
+    for heading in re.finditer(r'^[ \t]*(#{1,6})[ \t]+([^\n]+)', text, re.M):
+        title = heading[2].strip().strip('*')
+        title = re.sub(r'[ \t]*\(KPIs?\)[ \t]*[:：]?$', '', title, flags=re.I)
+        owner = _pr146_split_arabic_provider_sections('## ' + title + '\nbody')
+        kpi_label = re.fullmatch(
+            r'(?:القسم (?:السادس|[6٦]) *[:：-] *)?(?:جدول )?مؤشرات الأداء(?: الرئيسية)?'
+            r'|Key Performance Indicators|KPIs?', title.rstrip(' :：'), re.I)
+        if set(owner) - {'kpis'} or (len(heading[1]) <= 2 and 'kpis' not in owner and not kpi_label):
+            raise ValueError('kpi_main_wrong_section')
+    raw_table = text[table.start:table.end].rstrip('\r\n')
+    _, rows, errors = _canonicalize_provider_tables(
+        raw_table, 'kpi_main', lang=lang, preserve_row_numbers=True)
+    row_shape_ok = table.separator_valid and all(len(row) == len(table.header) for row in table.rows)
+    complete_rows = bool(row_shape_ok and rows and not errors)
+    if not complete_rows:
+        from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
+        columns = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+        by_key = dict(zip((col['key'] for col in columns), _provider_column_indices(list(table.header), columns)))
+        id_col, name_col = by_key['row_num'], by_key['indicator']
+        identified = any(len(row) > max(id_col, name_col) and row[id_col].isdecimal()
+                         and not strategy_cell_is_placeholder(row[name_col]) for row in table.rows)
+        if not (retain_partial and identified):
+            raise ValueError('kpi_main_rows_invalid' if row_shape_ok else 'kpi_main_table_malformed')
+    # Main-only responses sometimes also include provider-authored guides.
+    # Retain the guide source for its existing identity, formula and step gates.
+    guide = GUIDES_HEADING.search(text) or GUIDE_HEADING.search(text)
+    if guide and guide.start() < table.end:
+        raise ValueError('kpi_main_table_inside_guides')
+    for companion in _tables(_lines(text)):
+        if companion.start == table.start:
+            continue
+        if (guide and companion.start > guide.start()
+                and ACTION_HEADER.fullmatch('| ' + ' | '.join(companion.header) + ' |')):
+            continue
+        if _provider_column_indices(list(companion.header), REL32_TABLE_SCHEMAS['kpi_formula']['columns']) is None:
+            raise ValueError('kpi_main_unrelated_table')
+    guides = text[guide.start():] if guide else ''
+    print(f'[KPI-SOURCE-INTAKE] complete_rows={len(rows)} source_rows={len(table.rows)} '
+          f'cols={len(table.header)} partial={int(not complete_rows)} '
+          f'guide_headings={len(GUIDE_HEADING.findall(guides))}', flush=True)
+    return raw_table + ('\n\n' + guides if guides else '')
+
+
+def _pr146_missing_kpi_section(before, response, lang):
+    """Preserve the existing section while adding only the requested provider table."""
+    from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING, GUIDES_HEADING, merge_main_table
+    clean = _pr146_kpi_main_reply(response, lang, retain_partial=True)
+    heading = _CANONICAL_SECTION_HEADINGS[lang]['kpis']
+    source = (before or '').strip()
+    if not source.startswith(heading):
+        first, _, body = source.partition('\n')
+        label = re.sub(r'^#{1,6}\s+', '', first)
+        if 'kpis' in _pr146_split_arabic_provider_sections('## ' + label + '\nbody'):
+            source = body.strip()
+        source = heading + ('\n\n' + source if source else '')
+    result = merge_main_table(source, clean).rstrip()
+    supplied = GUIDE_HEADING.search(clean)
+    if supplied and not GUIDE_HEADING.search(source):
+        start = supplied.start()
+        summary = GUIDES_HEADING.search(clean)
+        if summary and not GUIDES_HEADING.search(source):
+            start = summary.start()
+        result += '\n\n' + clean[start:]
+    return result
 
 
 # Wrong headings that are known to appear in the wrong sections (Arabic).
@@ -67476,29 +67570,29 @@ RAW STRATEGY TO ENHANCE:
                                 sections[_ms], org_context_block_ar,
                                 _missing_domain_context.get('selected_frameworks'))
                             continue
-                        _empty_kpis = _ms == 'kpis' and not (sections.get(_ms) or '').strip()
+                        _missing_kpis = _ms == 'kpis'
                         _ms_raw = ai_repair_strategy_section(
                             section_key=_ms, sections=sections, lang=lang,
                             domain_context=_missing_domain_context, org_name=_org_val,
                             sector=_sector_val, maturity=maturity,
                             generation_mode=_generation_mode,
                             diagnostic_context="\n".join((org_context_block_ar, gaps_table, _diagnostic_context)),
-                            kpi_main_only=_empty_kpis,
+                            kpi_main_only=_missing_kpis,
                             first_guide_batch=(_ms == 'gaps'
                                                and not (sections.get(_ms) or '').strip()),
                             org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
                             request_context=_provider_contract_context)
-                        if _empty_kpis and _ms_raw.lstrip().startswith('|'):
-                            # A bare table has no section title for the family parser.
-                            # Admit it only under the requested KPI schema.
-                            from release_engine_v3.pr146_kpi_guides import main_table_span
+                        if _missing_kpis:
                             try:
-                                _main = main_table_span(_ms_raw)
+                                sections[_ms] = _pr146_missing_kpi_section(
+                                    sections.get(_ms, ''), _ms_raw, lang)
                             except ValueError as exc:
-                                raise RepairError(str(exc)) from exc
-                            if (_main and not _ms_raw[:_main.start].strip()
-                                    and not re.search(r'^#{1,2}[ \t]+', _ms_raw, re.M)):
-                                _ms_raw = _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n\n' + _ms_raw
+                                _reply_lines = (_ms_raw or '').splitlines()
+                                print(f'[KPI-SOURCE-INTAKE] stage=missing rejected={exc} '
+                                      f'response_chars={len(_ms_raw or "")} lines={len(_reply_lines)} '
+                                      f'pipe_lines={sum(line.count("|") >= 2 for line in _reply_lines)}',
+                                      flush=True)
+                            continue
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
                             sections[_ms] = _returned[_ms]
@@ -68645,7 +68739,9 @@ The confidence score is based on a comprehensive assessment of the organization'
             for sec_key, groups in _REQUIRED_TABLE_GROUPS.items():
                 content = secs.get(sec_key, '').strip()
                 if not content:
-                    continue  # Completeness gate handles truly empty sections
+                    if _canonical_provider_contract and sec_key == 'kpis':
+                        broken[sec_key] = 'canonical_provider_kpi_main_missing'
+                    continue
                 if _canonical_provider_contract and sec_key in ('pillars', 'gaps', 'kpis'):
                     if (not section_meets_provider_contract(sec_key, content, lang_code)
                             or sec_key == 'kpis' and not _pr146_kpi_guides_complete(content, lang_code)):

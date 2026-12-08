@@ -132,28 +132,31 @@ def _preserve_partial_main_rows(old, supplied):
     def rows_by_id(table):
         indices = _provider_column_indices(list(table.header), columns)
         result = {}
-        for cells in table.rows:
+        for raw, cells in zip(table.raw_rows, table.rows):
+            if not cells and raw.lstrip().startswith('|'):
+                cells = _cells(raw.rstrip() + '|')
+            if not table.separator_valid and cells and all(re.fullmatch(r'[: -]*', v) for v in cells):
+                continue
+            if table is old and any(not strategy_cell_is_placeholder(value)
+                                    for idx, value in enumerate(cells) if idx not in indices):
+                raise ValueError('kpi_main_unbound_source_cell')
             facts = {col['key']: cells[idx] for col, idx in zip(columns, indices)
                      if idx < len(cells) and not strategy_cell_is_placeholder(cells[idx])}
-            identity = facts.get('row_num', '')
-            if identity.isdecimal() and int(identity) > 0:
+            identity = _numeric_id(facts.pop('row_num', ''))
+            if facts:
                 result.setdefault(identity, []).append(facts)
         return result
     before, after = rows_by_id(old), rows_by_id(supplied)
+    matched_ids = set()
     for key, items in before.items():
-        if len(items) == 1:
-            matches = after.get(key, [])
-            if len(matches) != 1 or any(matches[0].get(field) != value
-                                       for field, value in items[0].items()):
-                raise ValueError('kpi_main_source_changed')
-            continue
-        # Duplicate source numbers cannot bind an individual row. The known
-        # cells must each identify one distinct proposed row even if renumbered.
-        matched_ids = set()
         for item in items:
-            matches = [new_id for new_id, rows in after.items() for row in rows
-                       if all(row.get(field) == value for field, value in item.items()
-                              if field != 'row_num')]
+            # A valid unique source ID binds the proposal to the same row.
+            # Otherwise the source facts themselves must match exactly one
+            # independently numbered proposal; its ID cannot be reused.
+            fixed = key is not None and len(items) == 1
+            matches = [new_id for new_id, rows in after.items()
+                       if new_id is not None and (not fixed or new_id == key)
+                       and len(rows) == 1 and item.items() <= rows[0].items()]
             if len(matches) != 1 or matches[0] in matched_ids:
                 raise ValueError('kpi_main_source_changed')
             matched_ids.add(matches[0])
