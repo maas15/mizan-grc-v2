@@ -63277,6 +63277,7 @@ def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
     from release_engine_v3.pr146_gap_guides import _lines, _tables
     from release_engine_v3.pr146_kpi_guides import (
         ACTION_HEADER, GUIDE_HEADING, GUIDES_HEADING, main_table_span, normalize_main_table_outer_pipes,
+        reject_unrelated_main_table,
     )
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables, _provider_column_indices
     from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
@@ -63332,7 +63333,7 @@ def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
                 and ACTION_HEADER.fullmatch('| ' + ' | '.join(companion.header) + ' |')):
             continue
         if _provider_column_indices(list(companion.header), REL32_TABLE_SCHEMAS['kpi_formula']['columns']) is None:
-            raise ValueError('kpi_main_unrelated_table')
+            reject_unrelated_main_table(companion.header, text[:companion.start], 'companion')
     guides = text[guide.start():] if guide else ''
     print(f'[KPI-SOURCE-INTAKE] complete_rows={len(rows)} source_rows={len(table.rows)} '
           f'cols={len(table.header)} partial={int(not complete_rows)} '

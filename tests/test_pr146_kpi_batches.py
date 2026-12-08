@@ -661,3 +661,115 @@ def test_mismatched_numerator_cannot_disambiguate_compliance(numerator):
     row = {'name': 'نسبة امتثال تشفير مجموعات البيانات الحساسة',
            'formula': f'{numerator} / إجمالي مجموعات البيانات', 'source': 'سجل البيانات'}
     assert not compliance_measure(row).operational_family
+
+
+def _fourteen_measured_rows():
+    first, second = _control_indicator('ECC', 2), _control_indicator('DCC', 13)
+    for row in (first, second):
+        row[4] = row[4].replace('المستوفاة', 'المنفّذة')
+    main = _replace_compliance_rows([first, second])
+    training = ['7', 'نسبة إكمال الموظفين تدريب التوعية الأمنية', 'KPI', '97%',
+                'عدد الموظفين الذين أكملوا تدريب التوعية / إجمالي الموظفين المستهدفين بالتدريب × 100',
+                'سجل دورات تدريب الموظفين', 'ربع سنوي', 'مدير التعلم']
+    clicks = ['14', 'معدل النقر على روابط التصيد في رسائل المحاكاة', 'KRI', '≤ 3%',
+              'عدد رسائل محاكاة التصيد التي نقر المستلمون على روابطها / إجمالي رسائل المحاكاة المسلمة × 100',
+              'سجل رسائل محاكاة التصيد', 'شهري', 'مدير التوعية']
+    text = lambda row: '| ' + ' | '.join(row) + ' |'
+    main = '\n'.join(text(training) if line.startswith('| 7 |') else line for line in main.splitlines())
+    return main + '\n' + text(clicks), training, clicks
+
+
+@pytest.mark.parametrize('mutation', [
+    '', 'same_event', 'label_only', 'wrong_units', 'unbound_denominator', 'same_label', 'negative_control',
+    'second_count_only', 'filtered_denominator',
+])
+def test_fourteen_independent_measures_require_bound_outcomes_and_populations(mutation):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    main, training, clicks = _fourteen_measured_rows()
+    if mutation == 'same_event':
+        main = main.replace(clicks[1], training[1] + ' السنوي').replace(clicks[4], training[4])
+    elif mutation == 'label_only':
+        main = main.replace(clicks[4], training[4])
+    elif mutation == 'wrong_units':
+        main = main.replace('عدد رسائل محاكاة التصيد', 'عدد الموظفين الذين تلقوا رسائل محاكاة التصيد')
+    elif mutation == 'unbound_denominator':
+        main = main.replace('إجمالي رسائل المحاكاة المسلمة', 'إجمالي الحالات')
+    elif mutation == 'second_count_only':
+        main = main.replace('عدد رسائل محاكاة التصيد', 'عدد الأنظمة مع عدد رسائل محاكاة التصيد')
+    elif mutation == 'filtered_denominator':
+        main = main.replace('إجمالي رسائل المحاكاة المسلمة', 'إجمالي رسائل المحاكاة المسلمة التي حصل النقر عليها')
+    elif mutation == 'same_label':
+        main = main.replace(clicks[1], training[1])
+    elif mutation == 'negative_control':
+        main = main.replace('ضوابط NCA DCC المنفّذة', 'ضوابط NCA DCC غير المنفّذة')
+    provider_defects = provider_section_contract_defects('kpis', main)
+    document_defects = check_duplicate_metric_labels(main, canonical_kpis=main)
+    if not mutation:
+        assert not provider_defects and not document_defects
+    else:
+        family = 'compliance' if mutation == 'negative_control' else 'awareness_phishing'
+        assert 'kpi_duplicate_family:' + family in provider_defects
+        assert 'duplicate_' + family in document_defects
+
+
+def test_distinct_awareness_outcomes_survive_legacy_repair_of_another_family():
+    from release_engine.kpi_model import repair_kpi_canonical_families
+    main, training, clicks = _fourteen_measured_rows()
+    extra = next(line for line in main.splitlines() if line.startswith('| 1 |')).replace('| 1 |','| 15 |',1)
+    result, _ = repair_kpi_canonical_families({'kpis': main+'\n'+extra}, lang='ar', backend={'domain': 'cyber'})
+    for row in (training, clicks):
+        assert row[1] in result['kpis'] and row[4] in result['kpis']
+
+
+@pytest.mark.parametrize('level', ['####', '###'])
+def test_extended_action_headers_in_main_with_requested_overflow_keep_independent_facts(
+        structural_application, monkeypatch, level):
+    app = structural_application
+    source, main, blocks = _fourteen_kpis_with_partial_main()
+    sections, calls = {'kpis': source}, []
+    header = '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |'
+    alias = '| رقم الخطوة | الإجراء | الأداة أو النظام | المسؤول عن التنفيذ | الناتج المتوقع |'
+    def provider(prompt, **kwargs):
+        overflow = 'REQUESTED_MAIN_KPI_GUIDES_JSON:\n' in prompt
+        key = 'REQUESTED_MAIN_KPI_GUIDES_JSON:\n' if overflow else 'REQUESTED_KPI_GUIDES_JSON:\n'
+        wanted = [r['row_num'] for r in json.loads(prompt.split(key)[1])]
+        calls.append(wanted)
+        selected = '\n\n'.join(blocks[i].replace(header,alias).replace('#### ',level+' ',1) for i in wanted)
+        return (main+'\n\n' if overflow else '') + selected
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+    guides = accepted_guide_tables(sections['kpis'], 'ar')
+    assert len(calls)==4 and len(guides)==14
+    for g in guides:
+        assert g['markdown'] == blocks[g['number']]
+
+
+@pytest.mark.parametrize('bad_header', [
+    '| رقم الخطوة | الإجراء | أداة خارجية ذات محتوى خاص | المسؤول عن التنفيذ | الناتج المتوقع |',
+    '| رقم الخطوة | الإجراء | الناتج المتوقع | المسؤول عن التنفيذ | الأداة أو النظام |',
+    '| الرقم | الحالة | العنصر |',
+])
+def test_extra_or_wrongly_bound_guide_table_logs_structure_only(structural_application, capsys, bad_header):
+    _, main, blocks = _fourteen_kpis_with_partial_main()
+    canonical = '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |'
+    bad = blocks['57'].replace(canonical,bad_header)
+    if len(bad_header.strip('|').split('|')) == 3:
+        bad = bad.replace('|---|---|---|---|---|','|---|---|---|')
+    with pytest.raises(ValueError, match='kpi_main_unrelated_table'):
+        structural_application._pr146_kpi_main_reply(main+'\n\n'+bad,'ar')
+    out=capsys.readouterr().out
+    assert 'rejected=kpi_main_unrelated_table' in out and 'numbered_guide_before=1' in out
+    assert bad_header not in out and 'ذات محتوى خاص' not in out
+
+
+@pytest.mark.parametrize('alter', ['id', 'label'])
+def test_alternate_guide_heading_cannot_bind_when_its_source_row_differs(structural_application, alter):
+    _, main, blocks = _fourteen_kpis_with_partial_main()
+    guide = blocks['57'].replace('#### ', '### ', 1)
+    if alter == 'id':
+        guide = guide.replace('رقم 57:', 'رقم 999:', 1)
+    else:
+        guide = guide.replace('رقم 57:', 'رقم 57: اسم آخر', 1)
+    with pytest.raises(ValueError, match='kpi_guide_unbound_source_heading'):
+        structural_application._pr146_kpi_main_reply(main+'\n\n'+guide,'ar')

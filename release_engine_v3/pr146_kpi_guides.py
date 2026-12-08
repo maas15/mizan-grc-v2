@@ -112,11 +112,67 @@ def heading_indicator(heading):
     return indicator_label(_heading_label(heading))
 
 
+_ARABIC_STEP_HEADER = ('الخطوة', 'الإجراء', 'الأداة / النظام', 'المسؤول', 'الناتج')
+_STEP_LABELS = (
+    {'الخطوة', 'رقم الخطوة'},
+    {'الإجراء', 'الإجراء التنفيذي'},
+    {'الأداة / النظام', 'النظام / الأداة', 'الأداة أو النظام', 'النظام أو الأداة', 'الأداة'},
+    {'المسؤول', 'المسؤول عن التنفيذ'},
+    {'الناتج', 'المخرج', 'المخرجات', 'الناتج المتوقع', 'المخرج المتوقع', 'المخرجات المتوقعة'},
+)
+
+
+def _normalize_numbered_step_headers(text, rows_by_id=None):
+    """Normalize structural headings only in numbered guides; keep all source step cells."""
+    lines = text.splitlines(keepends=True)
+    in_guide = False
+    for i, line in enumerate(lines):
+        if line.startswith('### '):
+            alternate = '#' + line
+            guide = GUIDE_HEADING.fullmatch(alternate.rstrip('\r\n'))
+            if guide:
+                if rows_by_id is None:
+                    rows_by_id = unique_kpi_rows(identifiable_main_rows(text))
+                row = heading_row(guide, rows_by_id)
+                if row is None or heading_indicator(guide) != indicator_label(row['indicator']):
+                    raise ValueError('kpi_guide_unbound_source_heading')
+                line = lines[i] = alternate
+        if re.match(r'^#{1,4}[ \t]+', line):
+            in_guide = bool(GUIDE_HEADING.match(line.rstrip('\r\n')))
+            continue
+        if not in_guide or '|' not in line or i+1 >= len(lines):
+            continue
+        labels = tuple(indicator_label(cell) for cell in _cells(line.rstrip('\r\n')))
+        separator = _cells(lines[i + 1].strip())
+        if (len(labels) != 5 or not all(value in allowed for value, allowed in zip(labels, _STEP_LABELS))
+                or len(separator) != 5
+                or not all(re.fullmatch(r':?-{3,}:?', cell) for cell in separator)):
+            continue
+        # Preserve previously accepted headers verbatim; canonicalize only
+        # the explicitly equivalent forms needed by the existing downstream readers.
+        if not ACTION_HEADER.fullmatch(line.rstrip('\r\n')):
+            ending = line[len(line.rstrip('\r\n')):]
+            lines[i] = '| ' + ' | '.join(_ARABIC_STEP_HEADER) + ' |' + ending
+    return ''.join(lines)
+
+
+def reject_unrelated_main_table(header, preceding_text, phase):
+    """Only structural counts from provider replies may be written to diagnostics."""
+    positional_roles = sum(indicator_label(cell) in allowed
+                           for cell, allowed in zip(header, _STEP_LABELS))
+    has_guide = bool(GUIDE_HEADING.search(preceding_text))
+    print(f'[KPI-SOURCE-INTAKE] rejected=kpi_main_unrelated_table phase={phase} '
+          f'columns={len(header)} numbered_guide_before={int(has_guide)} '
+          f'matching_step_roles={positional_roles}', flush=True)
+    raise ValueError('kpi_main_unrelated_table')
+
+
 def normalize_main_table_outer_pipes(text):
     """Complete only optional Markdown boundaries on a uniquely bound KPI table."""
     from release_engine_v3.rel32_compiler import _provider_column_indices
     from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
     columns = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+    text = _normalize_numbered_step_headers(text)
     lines = text.splitlines(keepends=True)
 
     def with_edges(line):
@@ -134,7 +190,7 @@ def normalize_main_table_outer_pipes(text):
         return body + ending
 
     starts = []
-    unrelated = False
+    first_unrelated = None
     for index in range(len(lines) - 1):
         if not re.match(r'^\s*\|?\s*:?-{3,}', lines[index + 1]):
             continue
@@ -149,13 +205,15 @@ def normalize_main_table_outer_pipes(text):
             starts.append((index, header, indices))
         elif (_provider_column_indices(list(header), REL32_TABLE_SCHEMAS['kpi_formula']['columns']) is None
               and not ACTION_HEADER.fullmatch('| ' + ' | '.join(header) + ' |')):
-            unrelated = True
+            if first_unrelated is None:
+                first_unrelated = (index, header)
     if len(starts) > 1:
         raise ValueError('kpi_main_table_ambiguous')
     if not starts:
         return text
-    if unrelated:
-        raise ValueError('kpi_main_unrelated_table')
+    if first_unrelated is not None:
+        index, header = first_unrelated
+        reject_unrelated_main_table(header, ''.join(lines[:index]), 'header_scan')
     index, header, indices = starts[0]
     id_col = indices[next(i for i, col in enumerate(columns) if col['key'] == 'row_num')]
     changed = list(lines)
@@ -448,6 +506,8 @@ def _only_separators(text):
 def completion_edits(source, reply, plan, heading_re, placeholder):
     """Validate this response against its exact requested subset and source facts."""
     pending = plan['pending']
+    reply = _normalize_numbered_step_headers(reply, unique_kpi_rows(
+        row for row, _ in pending.values()))
     found = set()
     edits, additions = [], []
     matches = list(heading_re.finditer(reply))

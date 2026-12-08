@@ -188,6 +188,9 @@ def _kpi_measure_family(row):
         from release_engine.kpi_compliance import compliance_measure
         measure = compliance_measure(row)
         return measure.operational_family or family, measure
+    if family == 'awareness_phishing':
+        from release_engine.kpi_compliance import awareness_outcome
+        return family, awareness_outcome(row)
     return family, None
 
 
@@ -209,6 +212,11 @@ def _duplicate_kpi_families_from_rows(
         for (first, left), (second, right) in combinations(members, 2):
             if family == 'compliance' and distinct_compliance_rows(first, second, left, right):
                 continue
+            if family == 'awareness_phishing' and left and right and left != right:
+                # Identical labels or formulas still require resolution even
+                # if peripheral wording happens to mention another activity.
+                if first['name'] != second['name'] and first['formula'] != second['formula']:
+                    continue
             duplicate_families.append(family)
             duplicate_labels.extend((first['name'], second['name']))
     return list(dict.fromkeys(duplicate_families)), list(dict.fromkeys(duplicate_labels))
@@ -292,6 +300,8 @@ def repair_kpi_canonical_families(
             # Preserve known distinct populations when another family requires
             # a legacy repair. Unresolved overlaps remain for the final gate.
             group = (family, measure.framework_cohorts, measure.subject)
+        elif family == 'awareness_phishing' and measure:
+            group = (family, measure)
         if group in merged:
             dropped.append(name)
             if family and family not in merged_fams:

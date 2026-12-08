@@ -1,4 +1,4 @@
-"""Compare the measured populations of provider-authored compliance KPI rows."""
+"""Compare the measured populations of provider-authored cyber KPI rows."""
 
 from dataclasses import dataclass
 import re
@@ -24,7 +24,10 @@ _CONTROL = re.compile(r'ضوابط|ضابط|\bcontrols?\b')
 _FINDING = re.compile(r'ملاحظ|مخالف|\b(?:audit findings?|nonconformities)\b')
 _CLOSURE = re.compile(r'اغلاق|اغلق|مغلق|معالج|\b(?:clos(?:ed|ure)|remediat\w*)\b')
 _POSITIVE_CONTROL = re.compile(r'امتثال|ممتثل|ملتزم|مطابق|مطبق|مستوف|محقق|'
+                               r'(?:ال)?منفذ(?:ة|ه|ات)?(?!\w)|'
                                r'\b(?:compliant|implemented|satisfied)\b')
+_NEGATIVE_CONTROL = re.compile(r'غير\s+(?:ال)?(?:مطبق|مستوف|محقق|منفذ|مطابق|ممتثل|ملتزم)|'
+                               r'لم\s+(?:يتم|تنفذ|تطبق)|لم\s+تستوف|\b(?:not|unimplemented|noncompliant)\b')
 _POPULATIONS = {
     'datasets': r'بيانات|datasets?', 'databases': r'قواعد (?:ال)?بيانات|databases?',
     'files': r'ملفات|files?', 'records': r'سجلات|records?',
@@ -78,7 +81,8 @@ def compliance_measure(row):
         return ComplianceMeasure()
 
     controls = all(_CONTROL.search(text) for text in (name, numerator, denominator))
-    if controls and _POSITIVE_CONTROL.search(numerator) and not any(_FINDING.search(side) for side in sides):
+    if (controls and _POSITIVE_CONTROL.search(numerator) and not _NEGATIVE_CONTROL.search(numerator)
+            and not any(_FINDING.search(side) for side in sides)):
         subject = 'controls'
     elif (all(_FINDING.search(text) for text in (name, numerator, denominator))
           and all(_CLOSURE.search(text) for text in (name, numerator))
@@ -112,3 +116,43 @@ def distinct_compliance_rows(first, second, left, right):
     return bool((left.subject and right.subject and left.subject != right.subject)
                 or (left.framework_cohorts and right.framework_cohorts
                     and left.framework_cohorts.isdisjoint(right.framework_cohorts)))
+
+
+def awareness_outcome(row):
+    """Differentiate course completion by people from clicks on simulated messages."""
+    name, formula = (_text(row.get(field)) for field in ('name', 'formula'))
+    sides = re.split(r'\s*(?:÷|/|مقسوم(?:ا)? علي|divided by)\s*', formula)
+    if len(sides) != 2:
+        return ''
+    num, den = sides
+    if not (re.search(r'عدد|اجمالي|مجموع|\b(?:number|count|total)\b', num)
+            and re.search(r'عدد|اجمالي|مجموع|\b(?:number|count|total)\b', den)):
+        return ''
+    course = r'تدريب|تدرب|دور[ةات]|training|course'
+    complete = r'اكمل|اكمال|اتم|اتمام|استكمل|استكمال|complet'
+    click = r'نقر|ضغط|click'
+    scam = r'تصيد|phish'
+    simulation = r'محاكا|simulat'
+    people = r'موظف|عاملين|عاملون|متدرب|مستهدفين|employees?|personnel|trainees?'
+    message = r'رسائل|رسال[ةات]|messages?|e-?mails?'
+
+    def counts(text, noun):
+        # The first counted unit must be this population. A named register,
+        # subject or recipient later in the operand cannot change its unit.
+        count = re.search(r'(?:عدد|اجمالي|مجموع|\b(?:number of|count of|total))\s+', text)
+        return bool(count and re.match(r'(?:ال|the )?(?:' + noun + ')', text[count.end():]))
+
+    if any(_EXCLUDED.search(value) or re.search(r'لم\s+|غير\s+|\bnot\b', value)
+           for value in (name, num, den)):
+        return ''
+    if (re.search(course, name) and re.search(complete, name)
+            and re.search(course, num) and re.search(complete, num) and not re.search(complete, den)
+            and all(counts(side, people) for side in sides)):
+        return 'training_completion'
+    if (re.search(click, name) and re.search(scam, name)
+            and re.search(click, num) and re.search(scam, num) and not re.search(click, den)
+            and re.search(simulation, num) and re.search(simulation, den)
+            and re.search(r'مسلم|مرسل|مستلم|deliver|sent|receiv', den)
+            and all(counts(side, message) for side in sides)):
+        return 'simulation_clicks'
+    return ''
