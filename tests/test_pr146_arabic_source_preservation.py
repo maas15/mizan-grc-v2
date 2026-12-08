@@ -2150,3 +2150,98 @@ def test_structural_gap_quota_refusal_on_followup_batch_is_terminal(
                        [row['gap_id'] for row in specs[8:12]]]
     assert sections == {'gaps': source}
     assert context['_pr146_gap_guide_state'] == {'calls_used': 2}
+
+
+def _single_unlinked_risk():
+    risk = 'استخدام حساب الموظف بعد مغادرته'
+    treatment = 'طلب إلغاء الحساب يوم المغادرة وفحص وقت الإغلاق مع رئيس القسم عند كل حالة'
+    row = f'| R-٤٢ | {risk} | متوسط | عالٍ |  {treatment}   | رئيس القسم |'
+    text = _structural_confidence_fixture().replace(
+        '\n\n**مسار تطور النضج:', '\n' + row + '\n\n**مسار تطور النضج:').replace('\n', '\r\n')
+    action = 'يربط إجراء إدارة الهوية كل طلب إلغاء الحساب بأمر إنهاء الخدمة ويثبت المالك تاريخ سحب الوصول'
+    evidence = 'كشف طلبات إنهاء الخدمة المطابقة مع أوقات تعطيل الحسابات'
+    reply = f'| R-٤٢ | {risk} | إدارة الهوية | {action} | {evidence} |'
+    suffix = f' — إدارة الهوية: {action}. دليل التحقق: {evidence}'
+    return text, treatment, reply, suffix
+
+
+def test_single_risk_control_completion_survives_binding_without_rewriting_source(
+        structural_application, monkeypatch):
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    source, treatment, reply, suffix = _single_unlinked_risk()
+    app = structural_application
+    assert set(app._pr146_confidence_contract_defects(source, 'ar', 'consulting')) == {
+        'risk_missing_control_family', 'risk_missing_control_family_row:7'}
+    sections = {'confidence': source, 'vision': 'untouched'}
+    prompts = []
+    monkeypatch.setattr(app, 'generate_ai_content', lambda prompt, **kw: prompts.append(prompt) or reply)
+    assert _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert len(prompts) == 1 and treatment in prompts[0] and 'R-٤٢' in prompts[0]
+    assert 'متابعة أدلة الخدمة 1' not in prompts[0] and '78%' not in prompts[0]
+    expected = source.replace(treatment + '   |', treatment + suffix + '   |')
+    assert sections == {'confidence': expected, 'vision': 'untouched'}
+    assert app._pr146_confidence_contract_defects(expected, 'ar', 'consulting') == []
+    doc = CanonicalStrategyDocument()
+    assert bind_provider_confidence(expected, 'ar', doc) == expected
+    assert doc.confidence_score == '78%' and len(doc.metadata['provider_critical_success_factors']) == 5
+    row = doc.risk_register[6]
+    assert (row.number, row.treatment, row.owner, row.theme) == (
+        'R-٤٢', treatment + suffix, 'رئيس القسم', 'iam')
+    assert not _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert len(prompts) == 1
+
+
+@pytest.mark.parametrize('bad', [
+    'ordinal', 'wrong-name', 'rewrite', 'extra-row', 'unrecognized', 'framework-only',
+    'unrelated', 'empty-evidence', 'generic-evidence', 'unlinked-evidence', 'family-mismatch',
+    'duplicate-id',
+])
+def test_single_risk_control_completion_refuses_unbound_or_unsupported_evidence(
+        structural_application, monkeypatch, bad):
+    source, _, reply, _ = _single_unlinked_risk()
+    cells = [cell.strip() for cell in reply.strip('|').split('|')]
+    if bad == 'ordinal':
+        cells[0] = '7'
+    elif bad == 'wrong-name':
+        cells[1] = 'خطر آخر'
+    elif bad == 'unrecognized':
+        cells[2] = 'عائلة افتراضية'
+    elif bad == 'framework-only':
+        cells[2] = 'NCA ECC'
+    elif bad == 'unrelated':
+        cells[3] = 'يفحص المهندس نواتج التدقيق ربع السنوي ويعالج جميع الانحرافات فوراً'
+    elif bad == 'empty-evidence':
+        cells[4] = 'TBD'
+    elif bad == 'generic-evidence':
+        cells[4] = 'نوع الدليل غير محدد في هذه المرحلة'
+    elif bad == 'unlinked-evidence':
+        cells[4] = 'يحتفظ بالوثيقة المناسبة لكل حالة'
+    elif bad == 'family-mismatch':
+        cells[4] += ' ضمن استثناءات نظام الرصد SOC'
+    elif bad == 'duplicate-id':
+        source = source.replace('| 1 | خطر الخدمة 1', '| 42 | خطر الخدمة 1')
+    answer = '| ' + ' | '.join(cells) + ' |'
+    if bad == 'rewrite':
+        answer = source.replace('78%', '83%').replace('متابعة أدلة الخدمة 1', 'عامل مختلف')
+    elif bad == 'extra-row':
+        answer += '\n' + answer
+    sections, calls = {'confidence': source}, []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kw: calls.append(prompt) or answer)
+    with pytest.raises(structural_application.RepairError, match='risk_control_'):
+        _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': source} and len(calls) == (0 if bad == 'duplicate-id' else 1)
+
+
+def test_api_routes_single_risk_defect_to_one_source_row(structural_application, monkeypatch):
+    source, treatment, _, _ = _single_unlinked_risk()
+    # The real provider adapter cleans its answer before routing. CRLF documents
+    # must still contain their original complete six-column risk register.
+    cleaned = structural_application.clean_ai_response(source)
+    assert cleaned == source
+    prompt, calls = _structural_api_prompt(
+        structural_application, monkeypatch, _contract_context(), key='confidence', source=cleaned)
+    assert len([key for key, _ in calls if key == 'confidence']) == 1
+    assert treatment in prompt and 'R-٤٢' in prompt and 'عائلة الضوابط' in prompt
+    assert 'متابعة أدلة الخدمة 1' not in prompt and 'مبررات التقييم' not in prompt

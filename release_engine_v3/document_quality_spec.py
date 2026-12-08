@@ -835,8 +835,16 @@ def check_risk_register_schema(
     defects: List[str] = []
     lines, hdr, rows = _parse_risk_rows(confidence or '')
     treat_idx = 4
+    risk_idx, owner_idx = 1, None
     if hdr >= 0:
-        treat_idx = _treatment_col_idx(lines[hdr])
+        from release_engine_v3.rel32_compiler import _provider_column_indices, _provider_table_cells
+        from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+        named = _provider_column_indices(
+            _provider_table_cells(lines[hdr]), REL32_TABLE_SCHEMAS['risk_register']['columns'])
+        if named:
+            risk_idx, treat_idx, owner_idx = named[1], named[4], named[5]
+        else:
+            treat_idx = _treatment_col_idx(lines[hdr])
     treatments: List[Dict[str, str]] = []
     if not rows:
         treatments = _parse_flat_risk_register(confidence or '')
@@ -848,10 +856,12 @@ def check_risk_register_schema(
     seen_treatments: Dict[str, int] = {}
     if rows:
         for cells in rows:
-            risk = cells[1] if len(cells) > 1 else (cells[0] if cells else '')
+            risk = cells[risk_idx] if len(cells) > risk_idx else (cells[0] if cells else '')
             treatment = cells[treat_idx] if len(cells) > treat_idx else ''
             owner = ''
-            if 'المالك' in treatment:
+            if owner_idx is not None and len(cells) > owner_idx and cells[owner_idx]:
+                owner = cells[owner_idx]
+            elif 'المالك' in treatment:
                 owner = treatment.split('المالك', 1)[-1].strip(' :：-')
             elif len(cells) > treat_idx + 1:
                 owner = cells[treat_idx + 1]

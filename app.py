@@ -8366,6 +8366,12 @@ def clean_ai_response(text):
     if not text:
         return text
     
+    # Markdown repairs below are line-oriented. A residual carriage return
+    # splits valid provider table rows and can discard their separator.
+    uses_crlf = '\r\n' in text and text.count('\r\n') == text.count('\n')
+    if uses_crlf:
+        text = text.replace('\r\n', '\n')
+
     # Patterns to remove
     patterns = [
         # English FINAL CRITICAL REMINDER and ALL text after it until next section or end
@@ -8546,7 +8552,8 @@ def clean_ai_response(text):
         return m.group(1) + good
     text = _phase_hdr_re.sub(_fix_phase_hdr, text)
     
-    return text.strip()
+    text = text.strip()
+    return text.replace('\n', '\r\n') if uses_crlf else text
 
 
 def _ensure_table_blank_lines(text):
@@ -43539,7 +43546,9 @@ def _pr146_repair_structural_provider_section(
             return False
         return section_meets_provider_contract(section_key, text, lang)
     before = str(sections.get(section_key) or '')
-    if complete(before):
+    confidence_defects = (_pr146_confidence_contract_defects(before, lang, context['generation_mode'])
+                          if is_confidence else None)
+    if confidence_defects == [] or (not is_confidence and complete(before)):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
     gap_extension = None
@@ -43586,7 +43595,23 @@ def _pr146_repair_structural_provider_section(
                               'substantive values, original gap/KPI identities and valid guides. '
                               'Complete missing guide cells without rewriting existing action facts. '
                               'Do not replace organisation-specific content with catalog text.'))
-    if section_key == 'kpis':
+    risk_target = None
+    if is_confidence:
+        from release_engine_v3.pr146_risk_control import (
+            RiskControlError, append_control_evidence, missing_control_target,
+        )
+        try:
+            risk_target = missing_control_target(before, confidence_defects)
+            if risk_target:
+                reply = request_candidate(risk_control_target=risk_target)
+                candidate = append_control_evidence(before, risk_target, reply)
+            else:
+                candidate = request_candidate()
+        except RiskControlError as exc:
+            error = RepairError(f'structural_source_repair[confidence]: {exc}')
+            error.section = 'confidence'
+            raise error from None
+    elif section_key == 'kpis':
         candidate = _pr146_structural_kpi_candidate(before, lang, request_candidate)
     elif guide_state is None:
         candidate = request_candidate()
@@ -43606,7 +43631,9 @@ def _pr146_repair_structural_provider_section(
             defects or ['provider_contract_incomplete'])
     elif scalar_defect:
         reason = scalar_defect
-    elif is_confidence and not _pr146_confidence_rows_preserved(before, candidate):
+    # The targeted path constructs its candidate with a single insertion into
+    # the exact source. Full-section responses must still preserve complete rows.
+    elif is_confidence and risk_target is None and not _pr146_confidence_rows_preserved(before, candidate):
         reason = 'source_rows_removed_or_changed'
     elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
         reason = 'source_rows_removed_or_changed'
@@ -60836,7 +60863,7 @@ def ai_repair_strategy_section(
         org_structure_is_none: bool = False,
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
-        kpi_main_only=False) -> str:
+        kpi_main_only=False, risk_control_target=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62289,6 +62316,13 @@ def ai_repair_strategy_section(
         # complete guides or the whole-section schema/full reprint instructions.
         from release_engine_v3.pr146_kpi_guides import completion_prompt
         prompt = completion_prompt(kpi_guide_request, {
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
+        })
+
+    if canonical_confidence and risk_control_target:
+        from release_engine_v3.pr146_risk_control import control_prompt
+        prompt = control_prompt(risk_control_target, {
             'organization': org_name, 'sector': sector, 'maturity': maturity,
             'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
         })
@@ -68652,6 +68686,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                     broken[sec_key] = '; '.join(_sec_group_reasons)
             return len(broken) == 0, broken
 
+        # Legacy formatting can insert a new ordinal before a provider's real risk ID.
+        # Validate the captured source that the final compiler will actually consume.
+        if _provider_evidence_sources.get('confidence'):
+            sections['confidence'] = _provider_evidence_sources['confidence']
         _struct_valid, _struct_broken = _validate_strategy_structure(sections, lang)
 
         # ── Draft-mode status banner ─────────────────────────────────────────
