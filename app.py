@@ -43748,6 +43748,7 @@ def _pr146_repair_structural_provider_section(
     trial[section_key] = candidate
     scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
                      if is_confidence else None)
+    from release_engine_v3.pr146_pillar_repair import multi_pillar_extensions_preserved
     reason = None
     if not complete(candidate):
         defects = (_pr146_confidence_contract_defects(candidate, lang, context['generation_mode'])
@@ -43762,7 +43763,8 @@ def _pr146_repair_structural_provider_section(
     # the exact source. Full-section responses must still preserve complete rows.
     elif is_confidence and not risk_patched and not _pr146_confidence_rows_preserved(before, candidate):
         reason = 'source_rows_removed_or_changed'
-    elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
+    elif (not _pr146_provider_rows_preserved(before, candidate, section_key, lang)
+          and not (section_key == 'pillars' and multi_pillar_extensions_preserved(before, candidate))):
         reason = 'source_rows_removed_or_changed'
     elif not _pr146_structural_guides_preserved(before, candidate, section_key, lang):
         reason = 'source_identities_or_guide_facts_changed'
@@ -62436,7 +62438,7 @@ def ai_repair_strategy_section(
         elif augment_pillar_blocks:
             pillar_plan = multi_pillar_repair_plan(existing_section)
             if pillar_plan:
-                prompt = multi_pillar_prompt(pillar_plan, pillar_context)
+                prompt = multi_pillar_prompt(pillar_plan, pillar_context, existing_section)
 
     if canonical_contract and section_key == 'gaps' and gap_table_extension:
         from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt

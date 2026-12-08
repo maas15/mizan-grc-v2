@@ -1168,6 +1168,53 @@ def test_multi_pillar_rebinds_named_source_aliases_preserving_companion_column(
     assert len(_parse_pillar_initiative_rows(sections['pillars'])) == 12
 
 
+@pytest.mark.parametrize('target', [1, 2, 4])
+def test_single_incomplete_non_third_pillar_accepts_owned_json_rows(
+        structural_application, monkeypatch, target):
+    import json
+    import re
+    from release_engine_v3.pr146_pillar_repair import _initiative_table
+    from tests.fixtures.pr146_provider_strategy import provider_sections
+    app = structural_application
+    parts = re.split(r'(?=^### )', provider_sections()['pillars'], flags=re.M)
+    span, _, idx, rows = _initiative_table(parts[target])
+    lastline = parts[target][span[0]:span[1]].splitlines()[-1]
+    parts[target] = parts[target].replace(lastline, '', 1)
+    response = {'pillars': [{'number': target, 'rows': [dict(zip(idx, rows[-1]))]}]}
+    def provider(prompt, *args, **kwargs):
+        manifest = json.loads(prompt.split('PILLAR_REPAIRS_JSON:\n')[1])
+        assert [(r['number'], r['rows_needed']) for r in manifest['targets']] == [(target, 1)]
+        return json.dumps(response, ensure_ascii=False)
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    sections = {'pillars': ''.join(parts)}
+    assert _run_structural_repair(app, sections, 'pillars', _contract_context())
+    assert all(part in sections['pillars'] for i, part in enumerate(parts) if i != target)
+    assert lastline in sections['pillars']
+
+
+def test_pillar_additive_repair_extends_only_weak_original_fields(
+        structural_application, monkeypatch):
+    import json
+    from release_engine_v3.pr146_pillar_repair import _initiative_table, multi_pillar_extensions_preserved
+    app = structural_application
+    source, replies, blocks = _multiple_incomplete_provider_pillars()
+    _, _, _, rows = _initiative_table(blocks[4])
+    short, short_output = 'اختبار النسخ الاحتياطية', 'توثيق'
+    source = source.replace(rows[0][1], short, 1).replace(rows[0][2], short_output, 1)
+    replies[-1]['row_updates'] = [{'row_id': 1, 'fields': {
+        'description': 'ضمن دورة معلومة للتحقق من سلامة النتائج عند انتهاء الاختبار',
+        'deliverable': 'سجل نتائج الاسترجاع مع أزمنة التنفيذ وحالات الاختبار'}}]
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k:
+                        json.dumps({'pillars': replies}, ensure_ascii=False))
+    sections = {'pillars': source}
+    assert _run_structural_repair(app, sections, 'pillars', _contract_context())
+    result = sections['pillars']
+    assert short + ' ضمن دورة' in result and short_output + ' سجل نتائج' in result
+    assert multi_pillar_extensions_preserved(source, result)
+    assert not multi_pillar_extensions_preserved(source, result.replace(rows[0][3], 'مالك بديل', 1))
+    assert not multi_pillar_extensions_preserved(source, result.replace(short + ' ضمن', 'بديل ضمن', 1))
+
+
 def _structural_deficient_source(key):
     import re
     sections = _structural_sections()
