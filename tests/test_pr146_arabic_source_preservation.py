@@ -2400,3 +2400,120 @@ def test_maturity_date_elsewhere_or_unknown_declared_target_cannot_be_borrowed(
     with pytest.raises(structural_application.RepairError, match='source_target_unbound'):
         _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
     assert sections == before
+
+
+@pytest.mark.parametrize('phrase', [
+    'قد تظل الصلاحيات غير محددة المدة نشطة بعد نقل الموظف، ولذلك يراجعها المالك شهرياً.',
+    'هوية المهاجم غير محددة حتى تكتمل مراجعة سجلات النفاذ.',
+    'يستدعي أثر غير محدد النطاق اختبار الاستعادة قبل استئناف الخدمة.',
+])
+def test_environment_factual_arabic_survives_without_a_provider_call(
+        structural_application, monkeypatch, phrase):
+    from release_engine_v3.pr146_environment_placeholders import environment_placeholders
+    source = '\r\n'.join([
+        '## 3. البيئة التنظيمية والتهديدات', '', phrase, '',
+        '| البُعد | المصدر |', '|---|---|', f'| صلاحيات مميزة | {phrase} |',
+    ])
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda *args, **kwargs: pytest.fail('No missing field'))
+    assert not environment_placeholders(source)
+    assert structural_application._pr146_repair_environment_placeholders(
+        source, _contract_context()) == source
+
+
+def test_environment_placeholder_scan_keeps_source_boundaries():
+    from release_engine_v3.pr146_environment_placeholders import environment_placeholders
+    source = '\r\n'.join([
+        '## 3. البيئة التنظيمية والتهديدات', '',
+        '**القطاع:** غير محدد', '',
+        '| البُعد | المصدر / الإشارة | المالك |', '|---|---|---|',
+        '| صلاحيات غير محددة المدة | غير محدد | مالك الخدمة |',
+        '| عطل الربط | سجل الخدمة | مسؤول العمليات |',
+    ])
+    hits = environment_placeholders(source)
+    assert len(hits) == 2
+    assert [item['kind'] for item in hits] == ['field', 'cell']
+    assert [source[item['start']:item['end']].strip() for item in hits] == ['غير محدد'] * 2
+    assert hits[0]['id'] != hits[1]['id']
+    assert hits[0]['start'] < hits[1]['start']
+    assert 'القطاع' in hits[0]['label'] and 'المصدر' in hits[1]['label']
+
+
+def _environment_placeholder_fixture():
+    return ('## 3. البيئة التنظيمية والتهديدات\r\n\r\n**القطاع:** غير محدد\r\n\r\n'
+            'قد يستمر تفويض غير محدد المدة؛ يحتفظ مالك الخدمة بسجل المراجعات.\r\n\r\n'
+            '| البُعد | المصدر / الإشارة | المالك |\r\n|---|---|---|\r\n'
+            '| امتيازات الحسابات | غير محدد | فريق الحماية |\r\n'
+            '| انقطاع الخدمة | سجل الاختبار ٣١ | مسؤول التشغيل |\r\n')
+
+
+def test_environment_repairs_bind_to_the_supplied_facts_and_only_change_missing_values(
+        structural_application, monkeypatch):
+    import json
+    from release_engine_v3.pr146_environment_placeholders import environment_placeholders
+    source = _environment_placeholder_fixture()
+    context = dict(_contract_context(), sector='الخدمات العامة')
+    action = 'مراجعة سجل التفويض وتوثيق نتيجة التحقق مع مالك العملية'
+    calls = []
+
+    def provider(prompt, *args, **kwargs):
+        payload = json.loads(prompt.split('ENVIRONMENT_PLACEHOLDERS_JSON:\n')[-1])
+        calls.append(payload)
+        assert len(payload['fields']) == 1
+        field = payload['fields'][0]
+        assert 'المصدر' in field['label']
+        repairs = [{'id': field['id'], 'verification_action': action}]
+        return json.dumps({'repairs': repairs}, ensure_ascii=False)
+
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
+    repaired = structural_application._pr146_repair_environment_placeholders(source, context)
+    assert len(calls) == 1
+    assert not environment_placeholders(repaired)
+    assert '**القطاع:** الخدمات العامة' in repaired
+    row = next(line for line in repaired.splitlines() if line.startswith('| امتيازات الحسابات'))
+    replacement = row.split('|')[2].strip()
+    assert action in replacement
+    assert 'لم تتوفر معلومة موثقة في بيانات التقييم' in replacement
+    # Every other character is owned by the source, including CRLF, the valid
+    # negative narrative, row identity, the owner and the complete second row.
+    assert repaired == source.replace('**القطاع:** غير محدد', '**القطاع:** الخدمات العامة').replace(
+        '| امتيازات الحسابات | غير محدد |', f'| امتيازات الحسابات | {replacement} |')
+
+
+@pytest.mark.parametrize('invalid', ['new_value', 'wrong_field', 'wrong_id', 'duplicate', 'empty'])
+def test_environment_repair_rejects_unbound_or_invented_facts(
+        structural_application, monkeypatch, invalid):
+    import json
+    source = _environment_placeholder_fixture()
+    context = dict(_contract_context(), sector='الخدمات العامة')
+
+    def provider(prompt, *args, **kwargs):
+        fields = json.loads(prompt.split('ENVIRONMENT_PLACEHOLDERS_JSON:\n')[-1])['fields']
+        field = next(f for f in fields if 'المصدر' in f['label'])
+        repair = {'id': field['id'], 'verification_action': 'مراجعة المصدر مع المالك للتحقق من سجل الخدمة.'}
+        if invalid == 'new_value':
+            repair = {'id': field['id'], 'value': 'اعتمد المجلس الربط يوم الأحد.'}
+        elif invalid == 'wrong_field':
+            repair = {'id': field['id'], 'source_key': 'sector'}
+        elif invalid == 'wrong_id':
+            repair['id'] = 'unknown-slot'
+        others = [{'id': f['id'], 'source_key': 'sector'} for f in fields if f['id'] != field['id']]
+        repairs = [] if invalid == 'empty' else others + [repair] * (2 if invalid == 'duplicate' else 1)
+        return json.dumps({'repairs': repairs}, ensure_ascii=False)
+
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
+    with pytest.raises(structural_application.RepairError):
+        structural_application._pr146_repair_environment_placeholders(source, context)
+
+
+def test_required_environment_facts_use_only_original_request_without_regeneration(
+        structural_application, monkeypatch):
+    source = '**القطاع:** غير محدد\n\nتُراجع أدلة استمرارية الخدمات كل ثلاثة أشهر.'
+    app = structural_application
+    monkeypatch.setattr(app, 'generate_ai_content',
+                        lambda *args, **kwargs: pytest.fail('Must not infer a missing sector'))
+    context = dict(_contract_context(), sector='الخدمات العامة')
+    assert app._pr146_repair_environment_placeholders(source, context) == source.replace(
+        'غير محدد', 'الخدمات العامة')
+    with pytest.raises(app.RepairError):
+        app._pr146_repair_environment_placeholders(source, dict(context, sector=''))
