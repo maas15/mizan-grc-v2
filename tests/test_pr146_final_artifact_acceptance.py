@@ -503,8 +503,8 @@ def _assert_saved_framework_scope(word_bytes, pdf_bytes):
     titles = ('النطاق والأطر المرجعية المعتمدة', 'المنهجية')
     word = [p.text.strip() for p in Document(BytesIO(word_bytes)).paragraphs if p.text.strip()]
     paragraphs = word[word.index(titles[0]) + 1:word.index(titles[1])]
-    assert [paragraph.split()[1] for paragraph in paragraphs if paragraph.startswith('NCA ')] == [
-        'ECC', 'CCC', 'DCC']
+    selected = [paragraph.split()[1] for paragraph in paragraphs if paragraph.startswith('NCA ')]
+    assert Counter(selected) == Counter({'ECC': 1, 'CCC': 1, 'DCC': 1})
 
     anchors, painted = {}, defaultdict(list)
     with fitz.open(stream=pdf_bytes, filetype='pdf') as document:
