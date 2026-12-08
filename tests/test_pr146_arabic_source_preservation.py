@@ -1030,6 +1030,144 @@ def _structural_sections():
     return sections
 
 
+def _multiple_incomplete_provider_pillars(*, partial=False):
+    import re
+    from release_engine_v3.pr146_pillar_repair import _initiative_table
+    from tests.fixtures.pr146_provider_strategy import provider_sections
+
+    pieces = re.split(r'(?=^### )', provider_sections()['pillars'], flags=re.M)
+    keep = {1: 0, 2: 0, 3: 3, 4: 2}
+    replies = []
+    for n in range(1, 5):
+        body = pieces[n].replace('### ', f'### الركيزة {n}: ', 1)
+        if n == 3:
+            body = body.replace('الهوية وحماية البيانات', 'إدارة الهوية والوصول وحماية البيانات', 1)
+        span, header, indices, rows = _initiative_table(body)
+        k = keep[n]
+        if n == 3:
+            pieces[n] = body
+            continue
+        response = {'number': n, 'rows': [dict(zip(indices, cells)) for cells in rows[k:]]}
+        start, end = span
+        old = body[start:end].splitlines()
+        if partial and n == 2:
+            # A real initiative arrived with a named description and no owner
+            # or deliverable columns. Preserve both supplied cells and bind
+            # only the missing fields to this exact initiative row.
+            k = 1
+            response['rows'] = [dict(zip(indices, cells)) for cells in rows[k:]]
+            response['row_updates'] = [{'row_id': 1, 'fields': {
+                'owner': rows[0][3], 'deliverable': rows[0][2]}}]
+            kept = 'المبادرة | الوصف\n---|---\n' + ' | '.join(rows[0][:2])
+        elif k:
+            kept = '\n'.join(old[:2 + k])
+        else:
+            kept = ''
+        pieces[n] = body[:start] + kept + '\n\n' + body[end:]
+        replies.append(response)
+    return ''.join(pieces), replies, pieces
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_multiple_pillar_deficits_share_one_additive_provider_call(
+        structural_application, monkeypatch, partial):
+    import json
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from release_engine_v3.document_quality_spec import _parse_pillar_initiative_rows
+    app = structural_application
+    source, replies, before = _multiple_incomplete_provider_pillars(partial=partial)
+    sections = {'pillars': source}
+    calls = []
+    def provider(prompt, *args, **kwargs):
+        request = json.loads(prompt.split('PILLAR_REPAIRS_JSON:\n')[-1])
+        calls.append(request)
+        assert [(x['number'], x['rows_needed']) for x in request['targets']] == [
+            (1, 3), (2, 2 if partial else 3), (4, 1)]
+        assert request['targets'][2]['source_rows'][0]['facts']['initiative'] in before[4]
+        return json.dumps({'pillars': replies}, ensure_ascii=False)
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    assert _run_structural_repair(app, sections, 'pillars', _contract_context())
+    assert len(calls) == 1 and section_meets_provider_contract('pillars', sections['pillars'])
+    assert before[3] in sections['pillars']
+    assert all(line in sections['pillars'] for line in before[4].splitlines() if line.strip())
+    assert len(_parse_pillar_initiative_rows(sections['pillars'])) == 12
+    if partial:
+        for value in replies[1]['row_updates'][0]['fields'].values():
+            assert value in sections['pillars']
+
+
+@pytest.mark.parametrize('defect', ['wrong_pillar', 'missing_row', 'source_owner', 'sibling_name', 'filler'])
+def test_multi_pillar_patch_rejects_changed_source_facts_or_wrong_targets(
+        structural_application, monkeypatch, defect):
+    import json
+    from release_engine_v3.pr146_pillar_repair import _initiative_table
+    app = structural_application
+    source, replies, before = _multiple_incomplete_provider_pillars()
+    if defect == 'wrong_pillar':
+        replies[0]['number'] = 3
+    elif defect == 'missing_row':
+        replies[0]['rows'].pop()
+    elif defect == 'source_owner':
+        replies[2]['row_updates'] = [{'row_id': 1, 'fields': {'owner': 'مالك بديل'}}]
+    elif defect == 'sibling_name':
+        replies[0]['rows'][0]['initiative'] = _initiative_table(before[3])[3][0][0]
+    else:
+        replies[0]['rows'][0]['deliverable'] = '-'
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs:
+                        json.dumps({'pillars': replies}, ensure_ascii=False))
+    sections = {'pillars': source}
+    with pytest.raises(app.RepairError):
+        _run_structural_repair(app, sections, 'pillars', _contract_context())
+    assert sections == {'pillars': source}
+
+
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_complete_pillar_reply_contributes_only_unambiguous_additions_and_keeps_source_rows(
+        structural_application, monkeypatch, ambiguous):
+    import re
+    from release_engine_v3.pr146_pillar_repair import _initiative_table
+    from tests.fixtures.pr146_provider_strategy import provider_sections
+
+    app = structural_application
+    source, _, original = _multiple_incomplete_provider_pillars()
+    sections = {'pillars': source}
+    parts = re.split(r'(?=^### )', provider_sections()['pillars'], flags=re.M)
+    _, _, idx, rows = _initiative_table(parts[4])
+    owner = rows[0][idx['owner']]
+    parts[4] = parts[4].replace(owner, 'مالك آخر لم يرد في المصدر', 1)
+    if ambiguous:
+        parts[4] = parts[4].replace(rows[0][idx['initiative']], 'مبادرة بديلة مستقلة', 1)
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs: ''.join(parts))
+    if ambiguous:
+        with pytest.raises(app.RepairError, match='ambiguous_additions'):
+            _run_structural_repair(app, sections, 'pillars', _contract_context())
+        assert sections == {'pillars': source}
+    else:
+        assert _run_structural_repair(app, sections, 'pillars', _contract_context())
+        assert 'مالك آخر لم يرد في المصدر' not in sections['pillars']
+        assert owner in sections['pillars'] and original[3] in sections['pillars']
+
+
+def test_multi_pillar_rebinds_named_source_aliases_preserving_companion_column(
+        structural_application, monkeypatch):
+    import json
+    from release_engine_v3.document_quality_spec import _parse_pillar_initiative_rows
+    app = structural_application
+    source, replies, before = _multiple_incomplete_provider_pillars(partial=True)
+    source = source.replace('المبادرة | الوصف\n---|---\n',
+                            'المبادرات المقترحة | تفاصيل المبادرة | أولوية التنفيذ\n---|---|---\n', 1)
+    lines = source.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith('المبادرات المقترحة'))
+    lines[index + 2] += ' | الأولوية المعتمدة في محضر الحالة'
+    source = '\n'.join(lines)
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs:
+                        json.dumps({'pillars': replies}, ensure_ascii=False))
+    sections = {'pillars': source}
+    assert _run_structural_repair(app, sections, 'pillars', _contract_context())
+    assert 'أولوية التنفيذ' in sections['pillars'] and 'الأولوية المعتمدة في محضر الحالة' in sections['pillars']
+    assert len(_parse_pillar_initiative_rows(sections['pillars'])) == 12
+
+
 def _structural_deficient_source(key):
     import re
     sections = _structural_sections()

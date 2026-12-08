@@ -62410,14 +62410,22 @@ def ai_repair_strategy_section(
             )
 
     pillar_bounds = None
+    pillar_plan = None
     if canonical_contract and section_key == 'pillars':
-        from release_engine_v3.pr146_pillar_repair import third_pillar_prompt, third_pillar_repair_bounds
+        from release_engine_v3.pr146_pillar_repair import (
+            multi_pillar_prompt, multi_pillar_repair_plan, third_pillar_prompt, third_pillar_repair_bounds,
+        )
         pillar_bounds = third_pillar_repair_bounds(existing_section)
+        pillar_context = {
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
+        }
         if pillar_bounds is not None:
-            prompt = third_pillar_prompt(existing_section, {
-                'organization': org_name, 'sector': sector, 'maturity': maturity,
-                'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
-            })
+            prompt = third_pillar_prompt(existing_section, pillar_context)
+        else:
+            pillar_plan = multi_pillar_repair_plan(existing_section)
+            if pillar_plan:
+                prompt = multi_pillar_prompt(pillar_plan, pillar_context)
 
     if canonical_contract and section_key == 'gaps' and gap_table_extension:
         from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt
@@ -62541,6 +62549,14 @@ def ai_repair_strategy_section(
             f"{contaminated[:6]}"
         )
 
+    if pillar_plan:
+        from release_engine_v3.pr146_pillar_repair import merge_multi_pillar_repair
+        try:
+            return merge_multi_pillar_repair(existing_section, pillar_plan, cleaned)
+        except ValueError as exc:
+            error = RepairError('ai_repair[pillars]: ' + str(exc))
+            error.section = 'pillars'
+            raise error from exc
     if pillar_bounds is not None:
         from release_engine_v3.pr146_pillar_repair import merge_third_pillar
         try:
