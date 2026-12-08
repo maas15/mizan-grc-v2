@@ -47,9 +47,9 @@ GUIDE_HEADING = re.compile(
         r'[\s\u00a0\u200e\u200f]+'
         r'(?:ال)?مؤشر'
         r'(?:[\s\u00a0\u200e\u200f]+(?:رقم|#))?'
-        r'[\s\u00a0]*(?P<num_ar>\d+)'
+        r'[ \t\u00a0\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*(?P<num_ar>\d+)'
     r')'
-    r'[^\n]*$',
+    r'(?P<label>[^\r\n]*)\r?$',
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -72,6 +72,44 @@ def indicator_label(value):
         if len(value) > 2 * len(marker) and value.startswith(marker) and value.endswith(marker):
             return value[len(marker):-len(marker)].strip()
     return value
+
+
+def _numeric_id(value):
+    """Compare decimal presentations without rewriting the source row ID."""
+    if value and value.isdecimal():
+        return ''.join(str(int(digit)) for digit in value).lstrip('0') or None
+    return None
+
+
+def unique_kpi_rows(rows):
+    """Index only unique positive IDs, including across digit presentations."""
+    unique = {}
+    duplicates = set()
+    for row in rows:
+        key = _numeric_id(row['row_num'])
+        if key is None or key in duplicates:
+            continue
+        if key in unique:
+            unique.pop(key)
+            duplicates.add(key)
+        else:
+            unique[key] = row
+    return unique
+
+
+def heading_row(heading, rows_by_id):
+    key = _numeric_id(heading.group('num_ar') or heading.group('num_en'))
+    return rows_by_id.get(key)
+
+
+def _heading_label(heading):
+    # Keep the provider's label intact after the structural separator.
+    return re.sub(r'^[ \t\u00a0\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*'
+                  r'(?::|：|[-–—](?=\s))?[ \t\u00a0]*', '', heading.group('label')).rstrip()
+
+
+def heading_indicator(heading):
+    return indicator_label(_heading_label(heading))
 
 
 def main_table_span(text):
@@ -146,16 +184,20 @@ def guide_request(source, lang, bound, heading_re, summary_re):
     ids = [row['row_num'] for _, row in rows]
     if errors:
         raise ValueError('kpi_guide_main_schema_invalid')
-    if any(not key.isdecimal() or int(key) < 1 for key in ids):
+    if any(_numeric_id(key) is None for key in ids):
         raise ValueError('kpi_guide_main_id_invalid')
-    if len({int(key) for key in ids}) != len(ids):
+    rows_by_id = unique_kpi_rows(row for _, row in rows)
+    if len(rows_by_id) != len(ids):
         raise ValueError('kpi_guide_main_id_duplicate')
     if len(summary_re.findall(source)) > 1:
         raise ValueError('kpi_guide_summary_duplicate')
     if any(len(blocks) != 1 for blocks in bound.values()):
         raise ValueError('kpi_guide_duplicate_source_block')
-    if len(bound) != len(heading_re.findall(source)):
-        raise ValueError('kpi_guide_unbound_source_heading')
+    headings = list(heading_re.finditer(source))
+    if len(bound) != len(headings):
+        reason = ('unknown_id' if any(heading_row(h, rows_by_id) is None for h in headings)
+                  else 'indicator_label_mismatch')
+        raise ValueError('kpi_guide_unbound_source_heading:' + reason)
     by_id = {key: blocks[0] for (key, _), blocks in bound.items()}
     pending = {}
     for _, row in rows:
@@ -290,14 +332,14 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
         prefix = prefix.removeprefix(SUMMARY).removeprefix(':')
     if not _only_separators(prefix):
         raise ValueError('kpi_guide_unexpected_content')
+    rows_by_id = unique_kpi_rows(row for row, _ in pending.values())
     for i, heading in enumerate(matches):
-        group = 'num_ar' if heading.group('num_ar') else 'num_en'
-        key = heading.group(group)
-        if key not in pending or key in found:
+        row = heading_row(heading, rows_by_id)
+        if row is None or row['row_num'] in found:
             raise ValueError('kpi_guide_unrequested_or_duplicate')
-        row, old = pending[key]
-        name = reply[heading.end(group):heading.end()].lstrip(' :：-–').strip()
-        if indicator_label(name) != indicator_label(row['indicator']):
+        key = row['row_num']
+        _, old = pending[key]
+        if heading_indicator(heading) != indicator_label(row['indicator']):
             raise ValueError('kpi_guide_name_mismatch')
         found.add(key)
         end = matches[i+1].start() if i+1 < len(matches) else len(reply)
@@ -347,23 +389,21 @@ def accepted_guide_tables(source, lang):
         return []
     _, main, errors = _canonicalize_provider_tables(
         source, 'kpi_main', lang=lang, preserve_row_numbers=True)
-    ids = [row['row_num'] for _, row in main]
-    if (errors or not ids or len(ids) != len(set(ids))
+    rows_by_id = unique_kpi_rows(row for _, row in main)
+    if (errors or not main or len(main) != len(rows_by_id)
             or len(GUIDES_HEADING.findall(source)) != 1):
         return []
-    rows_by_id = {row['row_num']: row for _, row in main}
     headings = list(GUIDE_HEADING.finditer(source))
-    if len(headings) != len(ids):
+    if len(headings) != len(main):
         return []
     seen = set()
     tables = []
     for heading in headings:
-        group = 'num_ar' if heading.group('num_ar') else 'num_en'
-        number = heading.group(group)
-        row = rows_by_id.get(number)
-        name = source[heading.end(group):heading.end()].lstrip(' :：-–').strip()
-        if not row or number in seen or indicator_label(name) != indicator_label(row['indicator']):
+        row = heading_row(heading, rows_by_id)
+        if (row is None or row['row_num'] in seen
+                or heading_indicator(heading) != indicator_label(row['indicator'])):
             return []
+        number = row['row_num']
         seen.add(number)
         boundary = re.search(r'^#{1,4}[ \t]+', source[heading.end():], re.M)
         end = heading.end() + boundary.start() if boundary else len(source)
@@ -379,8 +419,19 @@ def accepted_guide_tables(source, lang):
         if (len(steps) < 4 or len(formulas) != 1
                 or formulas[0][1].strip() != row['formula']):
             return []
+        # The output document uses one Arabic guide-heading family. This
+        # keeps English or localized source headings from being mistaken for
+        # new KPI main tables by the preview/export quality readers.
+        title = f'دليل تقييم المؤشر رقم {number}:'
+        if heading[0].rstrip('\r').startswith(f'#### {title} '):
+            title = heading[0].lstrip('#').strip()
+        else:
+            # Preserve the source label and entire guide body, changing just
+            # the structural heading prefix after exact source binding.
+            title += ' ' + _heading_label(heading)
+            markdown = '#### ' + title + markdown[len(heading[0].rstrip('\r')):]
         tables.append({
-            'number': number, 'indicator': row['indicator'], 'title': heading[0].lstrip('#').strip(),
+            'number': number, 'indicator': row['indicator'], 'title': title,
             'header': list(table.header), 'rows': [list(cells) for cells in table.rows],
             'formula': row['formula'], 'markdown': markdown,
         })

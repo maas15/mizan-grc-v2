@@ -43149,28 +43149,26 @@ def _pr146_trace_repair_preserves_source(original, candidate, reference, lang):
 
 def _pr146_kpi_guide_sources(text, lang):
     """Bind provider-authored assessment steps and formulas to their exact KPI."""
-    from collections import Counter
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
 
     def normalized(value):
         return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
 
-    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER, indicator_label
+    from release_engine_v3.pr146_kpi_guides import (
+        ACTION_HEADER, heading_indicator, heading_row, indicator_label, unique_kpi_rows,
+    )
 
     # Bind actual main rows, retaining their original IDs. Formula
     # companion rows and merely numbered headings supply no authority.
     _, rows, _ = _canonicalize_provider_tables(
         text, 'kpi_main', lang=lang, preserve_row_numbers=True)
-    counts = Counter(row['row_num'] for _, row in rows)
-    main = {row['row_num']: row for _, row in rows if counts[row['row_num']] == 1}
+    main = unique_kpi_rows(row for _, row in rows)
     result = {}
     for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
-        group = 'num_ar' if match.group('num_ar') else 'num_en'
-        identity = match.group(group)
-        row = main.get(identity)
-        title = text[match.end(group):match.end()].lstrip(' :：-–')
-        if row is None or indicator_label(normalized(title)) != indicator_label(normalized(row['indicator'])):
+        row = heading_row(match, main)
+        if row is None or heading_indicator(match) != indicator_label(normalized(row['indicator'])):
             continue
+        identity = row['row_num']
         boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)
         end = match.end() + boundary.start() if boundary else len(text)
         block = text[match.start():end].strip()
@@ -62273,17 +62271,17 @@ def ai_repair_strategy_section(
 
     if canonical_contract and section_key == 'kpis' and kpi_main_only:
         from release_engine_v3.pr146_kpi_guides import GUIDES_HEADING, GUIDE_HEADING
-        from release_engine_v3.pr146_provider_contract import provider_section_header
         first_guide = GUIDES_HEADING.search(existing_section) or GUIDE_HEADING.search(existing_section)
         main_source = existing_section[:first_guide.start()] if first_guide else existing_section
         prompt = (
             'أكمل جدول مؤشرات الأداء الرئيسية فقط. احتفظ بكل صف مقبول برقمه الأصلي '
             'وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
             'لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق. '
-            f'الحد الأدنى {min_rows} صفوف مؤشرات متميزة بصيغ احتساب كمية مرتبطة بمصادرها.\n'
-            + provider_section_header('kpis', lang) + '\n'
+            'لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
+            + provider_section_contract('kpis', lang, kpi_main_only=True) + '\n'
             + json.dumps({'organization': org_name, 'sector': sector, 'maturity': maturity,
-                          'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden},
+                          'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
+                          'objectives': sections.get('vision', ''), 'diagnostic_context': diagnostic_context},
                          ensure_ascii=False, default=str)
             + '\n<existing_section>\n' + main_source + '\n</existing_section>')
     if canonical_contract and section_key == 'kpis' and kpi_guide_request:
@@ -67426,16 +67424,29 @@ RAW STRATEGY TO ENHANCE:
                                 sections[_ms], org_context_block_ar,
                                 _missing_domain_context.get('selected_frameworks'))
                             continue
+                        _empty_kpis = _ms == 'kpis' and not (sections.get(_ms) or '').strip()
                         _ms_raw = ai_repair_strategy_section(
                             section_key=_ms, sections=sections, lang=lang,
                             domain_context=_missing_domain_context, org_name=_org_val,
                             sector=_sector_val, maturity=maturity,
                             generation_mode=_generation_mode,
                             diagnostic_context="\n".join((org_context_block_ar, gaps_table, _diagnostic_context)),
-                            first_guide_batch=(_ms in ('gaps', 'kpis')
+                            kpi_main_only=_empty_kpis,
+                            first_guide_batch=(_ms == 'gaps'
                                                and not (sections.get(_ms) or '').strip()),
                             org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
                             request_context=_provider_contract_context)
+                        if _empty_kpis and _ms_raw.lstrip().startswith('|'):
+                            # A bare table has no section title for the family parser.
+                            # Admit it only under the requested KPI schema.
+                            from release_engine_v3.pr146_kpi_guides import main_table_span
+                            try:
+                                _main = main_table_span(_ms_raw)
+                            except ValueError as exc:
+                                raise RepairError(str(exc)) from exc
+                            if (_main and not _ms_raw[:_main.start].strip()
+                                    and not re.search(r'^#{1,2}[ \t]+', _ms_raw, re.M)):
+                                _ms_raw = _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n\n' + _ms_raw
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
                             sections[_ms] = _returned[_ms]

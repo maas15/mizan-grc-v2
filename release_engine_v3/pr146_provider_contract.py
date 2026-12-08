@@ -168,7 +168,7 @@ def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
     ])
 
 
-def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False):
+def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False, kpi_main_only=False):
     """One authoritative Arabic structural contract, with no strategy content."""
     schema = PROVIDER_SECTION_SCHEMAS[section_key]
     minimum = PROVIDER_SECTION_MIN_ROWS[section_key]
@@ -211,6 +211,8 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                      + '. اختر قياس كل عائلة من سياق المنظمة. ميّز اسم القياس عن '
                        'الإطار المرجعي؛ اذكر رمز الإطار في وصف المصدر عند الحاجة '
                        'دون تكرار مؤشر امتثال مستقل لكل إطار.')
+        if kpi_main_only:
+            return '\n'.join(lines)
         lines.extend([
             'أدرج العنوان التالي مرة واحدة فقط:',
             '### أدلة تقييم مؤشرات الأداء',

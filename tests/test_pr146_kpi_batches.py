@@ -170,3 +170,95 @@ def test_source_heading_only_repairs_require_no_provider_call(
     else:
         assert _run_structural_repair(app, sections, 'kpis', _contract_context())
         assert sections['kpis'] == full and len(accepted_guide_tables(full, 'ar')) == 12
+
+
+@pytest.mark.parametrize('presentation', ['arabic_digits_bidi', 'english_prefix', 'padded_digits', 'em_dash'])
+def test_retains_four_unambiguously_bound_guides_instead_of_regenerating(
+        structural_application, monkeypatch, presentation):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    blocks = _guide_blocks(full)
+    source = full[:full.index('#### دليل تقييم المؤشر رقم 5:')].rstrip()
+    for n in range(1, 5):
+        original = f'#### دليل تقييم المؤشر رقم {n}: '
+        if presentation == 'arabic_digits_bidi':
+            localized = str(n).translate(str.maketrans('0123456789', '٠١٢٣٤٥٦٧٨٩'))
+            alias = f'#### دليل تقييم المؤشر رقم \u200f{localized}\u200f： '
+        elif presentation == 'english_prefix':
+            alias = f'#### KPI #{n} Assessment Guide: '
+        elif presentation == 'em_dash':
+            alias = f'#### دليل تقييم المؤشر رقم {n} — '
+        else:
+            alias = f'#### دليل تقييم المؤشر رقم 0{n}: '
+        source = source.replace(original, alias)
+    requested = []
+
+    def provider(prompt, **kwargs):
+        keys = [entry['row_num'] for entry in json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])]
+        requested.append(keys)
+        return '\n\n'.join(blocks[key] for key in keys)
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    sections = {'kpis': source}
+    assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert requested == [['5', '6', '7', '8'], ['9', '10', '11', '12']]
+    assert sections['kpis'].startswith(source)
+    assert app._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+    assert [table['number'] for table in accepted_guide_tables(sections['kpis'], 'ar')] == list(blocks)
+
+
+@pytest.mark.parametrize('conflict', ['wrong_title', 'duplicate_alias', 'wrong_id'])
+def test_localized_heading_still_cannot_reassign_or_duplicate_a_guide(
+        structural_application, monkeypatch, conflict):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    header = '#### دليل تقييم المؤشر رقم 1: '
+    if conflict == 'wrong_title':
+        source = full.replace(header, '#### دليل تقييم المؤشر رقم ٠١: مؤشر مختلف ', 1)
+        expected = 'kpi_guide_unbound_source_heading:indicator_label_mismatch'
+    elif conflict == 'wrong_id':
+        source = full.replace(header, '#### دليل تقييم المؤشر رقم ٩٩: ', 1)
+        expected = 'kpi_guide_unbound_source_heading:unknown_id'
+    else:
+        source = full + '\n\n' + _guide_blocks(full)['1'].replace(header, '#### دليل تقييم المؤشر رقم ٠١: ')
+        expected = 'kpi_guide_duplicate_source_block'
+
+    def unexpected_generation(*args, **kwargs):
+        pytest.fail('Ambiguous guide identity must not trigger generation')
+
+    monkeypatch.setattr(app, 'generate_ai_content', unexpected_generation)
+    sections = {'kpis': source}
+    with pytest.raises(app.RepairError, match=expected):
+        _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert sections == {'kpis': source}
+    assert accepted_guide_tables(source, 'ar') == []
+
+
+@pytest.mark.parametrize('change_formula', [False, True])
+def test_completion_reply_can_localize_an_id_but_cannot_change_its_formula(
+        structural_application, monkeypatch, change_formula):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    source = full[:full.index('#### دليل تقييم المؤشر رقم 12:')].rstrip()
+    last = _guide_blocks(full)['12'].replace(
+        '#### دليل تقييم المؤشر رقم 12:', '#### دليل تقييم المؤشر رقم ١٢：', 1)
+    requested = []
+
+    def provider(prompt, **kwargs):
+        requested.extend(row['row_num'] for row in
+                         json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1]))
+        if change_formula:
+            return last.rsplit('**الصيغة:**', 1)[0] + '**الصيغة:** (5 / 8) × 100'
+        return last
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    sections = {'kpis': source}
+    if change_formula:
+        with pytest.raises(app.RepairError, match='kpi_guide_content_or_formula_invalid'):
+            _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections == {'kpis': source}
+    else:
+        assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections['kpis'].startswith(source)
+        assert accepted_guide_tables(sections['kpis'], 'ar')[-1]['number'] == '12'
+    assert requested == ['12']

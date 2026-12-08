@@ -379,11 +379,14 @@ def test_missing_sections_use_requested_families_and_existing_source(
         key = kwargs['section_key']
         sections = dict(kwargs['sections'])
         observations.append((key, sections, kwargs['domain_context'], kwargs['diagnostic_context'],
-                             kwargs['first_guide_batch']))
+                             kwargs['first_guide_batch'], kwargs['kpi_main_only']))
         if key == 'environment':
             return heads[key] + '\n' + source
         if key == 'roadmap':
             return heads['confidence'] + '\n' + source
+        if key == 'kpis':
+            main = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0]
+            return main[main.index('|'):].strip()
         raise _PromptBoundaryReached()
 
     monkeypatch.setattr(app, 'generate_ai_content', transport)
@@ -401,7 +404,8 @@ def test_missing_sections_use_requested_families_and_existing_source(
         with pytest.raises(_PromptBoundaryReached):
             app.api_generate_strategy()
     assert [obs[0] for obs in observations] == (
-        ['roadmap', 'kpis'] if partial_environment else ['environment', 'roadmap', 'kpis'])
+        ['roadmap', 'kpis', 'confidence'] if partial_environment
+        else ['environment', 'roadmap', 'kpis', 'confidence'])
     if partial_environment:
         assert 'تلتزم الجهة' in observations[0][1]['environment']
         assert 'استمرارية الأعمال' in observations[0][1]['environment']
@@ -410,7 +414,10 @@ def test_missing_sections_use_requested_families_and_existing_source(
     assert 'Cloud service ownership' in observations[0][3]
     assert observations[-1][1]['environment'].splitlines()[0] == heads['environment']
     assert not observations[-1][1].get('roadmap')
-    assert [entry[0] for entry in observations if entry[4]] == ['kpis']
+    assert not any(entry[4] for entry in observations)
+    assert [entry[0] for entry in observations if entry[5]] == ['kpis']
+    assert observations[-1][1]['kpis'].startswith(heads['kpis'] + '\n\n|')
+    assert '#### دليل تقييم' not in observations[-1][1]['kpis']
 
 
 @pytest.mark.parametrize('section', ['gaps', 'kpis'])

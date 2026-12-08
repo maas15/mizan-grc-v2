@@ -262,9 +262,11 @@ def _isolated_provider(monkeypatch):
     _clear_saved_artifact_caches()
 
 
-@pytest.mark.parametrize('noncatalog_source', (False, True), ids=('catalog', 'accepted-source-name'))
+@pytest.mark.parametrize('noncatalog_source,localized_kpi_headings', [
+    (False, False), (True, False), (True, True),
+], ids=('catalog', 'accepted-source-name', 'localized-kpi-headings'))
 def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
-        monkeypatch, tmp_path, noncatalog_source):
+        monkeypatch, tmp_path, noncatalog_source, localized_kpi_headings):
     sections = provider_sections("ar")
     source_headers, source_rows = {}, {}
     evidence = {}
@@ -273,6 +275,12 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             _structural_sections, _structural_confidence_fixture, _environment_additions)
         from release_engine_v3.canonical_document import parse_saved_markdown_structure
         sections['kpis'] = _structural_sections()['kpis']
+        if localized_kpi_headings:
+            sections['kpis'] = sections['kpis'].replace(
+                '#### دليل تقييم المؤشر رقم 1:', '#### دليل تقييم المؤشر رقم \u200f٠١\u200f：', 1,
+            ).replace(
+                '#### دليل تقييم المؤشر رقم 2:', '#### KPI #2 Assessment Guide:', 1,
+            )
         sections['confidence'] = _structural_confidence_fixture()
         sections['environment'] += '\n\n' + _environment_additions()
         evidence = {k: sections[k] for k in ('kpis', 'confidence', 'environment')}
