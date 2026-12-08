@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from release_engine.rel27_export_checks import (
     REQUIRED_PILLAR_NAME_VARIANTS,
+    is_identity_data_pillar_heading,
     ROADMAP_FAMILIES,
     check_kpi_canonical,
     check_roadmap_coverage,
@@ -743,13 +744,23 @@ def _parse_pillar_initiative_rows(chunk: str) -> List[Dict[str, str]]:
 def _cyber_pillar_title(heading: str) -> Optional[str]:
     """Resolve the same full capability names accepted in rendered documents."""
     for canonical, variants in zip(REQUIRED_PILLAR_TITLES, REQUIRED_PILLAR_NAME_VARIANTS):
+        if variants == REQUIRED_PILLAR_NAME_VARIANTS[2]:
+            if is_identity_data_pillar_heading(heading):
+                return canonical
+            continue
         if any(variant in heading for variant in variants):
             return canonical
     return None
 
 
 def missing_cyber_pillar_numbers(pillars: str) -> List[int]:
-    headings = re.findall(r'^###\s+[^\n]+', pillars or '', re.MULTILINE)
+    text = pillars or ''
+    major = list(re.finditer(r'^##[ \t]+([^\n]+)', text, re.MULTILINE))
+    if major:
+        text = '\n'.join(
+            text[head.end():major[i + 1].start() if i + 1 < len(major) else len(text)]
+            for i, head in enumerate(major) if 'ركائز' in head[1] or 'pillar' in head[1].lower())
+    headings = re.findall(r'^###[ \t]+[^\n]+', text, re.MULTILINE)
     present = {_cyber_pillar_title(heading) for heading in headings}
     return [index for index, title in enumerate(REQUIRED_PILLAR_TITLES, 1)
             if title not in present]

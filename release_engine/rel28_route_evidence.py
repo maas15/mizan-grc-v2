@@ -8,7 +8,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from release_engine.rel27_export_checks import (
-    REQUIRED_PILLAR_NAME_VARIANTS,
+    _pillar_variant_present,
     check_export_model_drift,
     check_kpi_canonical,
     check_roadmap_coverage,
@@ -123,29 +123,6 @@ def pillar_body_after_heading(blob: str, *, domain: str = '') -> str:
 
 def _pillar_section_after_heading(blob: str) -> str:
     return pillar_body_after_heading(blob)
-
-
-def _pillar_variant_present(section: str, variants: Tuple[str, ...]) -> bool:
-    """True when any variant appears in section (incl. PDF reversed Arabic)."""
-    if any(v in section for v in variants):
-        return True
-    try:
-        from release_engine_v3.rel33_pdf_evidence_norm import (
-            arabic_token_present,
-        )
-        for v in variants:
-            if arabic_token_present(section or '', v):
-                return True
-            # Mixed Arabic+Latin titles (e.g. … MLOps): match Arabic span alone.
-            ar_only = ''.join(
-                ch if (ord(ch) > 127 or ch.isspace()) else ' '
-                for ch in (v or '')).strip()
-            ar_only = ' '.join(ar_only.split())
-            if ar_only and arabic_token_present(section or '', ar_only):
-                return True
-    except Exception:  # noqa: BLE001
-        pass
-    return False
 
 
 def check_pillars_after_strategic_heading(

@@ -1329,3 +1329,135 @@ def test_pillar_parser_counts_all_legitimate_main_tables_for_upper_bound():
     assert len(_parse_pillar_initiative_rows(candidate)) == 15
     assert 'pillar_initiative_count_invalid:6' in check_pillar_positive_model(candidate, domain='cyber')
     assert not section_meets_provider_contract('pillars', candidate)
+
+
+_THIRD_TITLE = 'الهوية وحماية البيانات'
+_ACCESS_DATA = 'إدارة الهوية والوصول وحماية البيانات'
+_THIRD_HEAD = '### الركيزة 3: ' + _THIRD_TITLE
+
+
+@pytest.mark.parametrize('heading', [
+    '### الركيزة 3: إدارة الهوية والوصول وحماية البيانات',
+    '### الركيزة ٣: حماية البيانات وإدارة الهوية والوصول',
+    '### الركيزة الثالثة: إدارة الهويّات الرقمية والصلاحيات وأمن البيانات الحساسة',
+    '### الركيزة 3: إدارة الهوية والوصول (IAM) وحماية البيانات — NCA DCC',
+    '### الركيزة 3: إدارة الهويات والتحكم في الوصول وحماية البيانات',
+    '### الركيزة ٣: حماية الهويات الرقمية والبيانات',
+    '### ' + _THIRD_TITLE,  # Existing unnumbered native catalog.
+])
+def test_third_pillar_semantic_heading_preserves_native_provider_source(heading):
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+    from release_engine_v3.pr146_provider_contract import (
+        provider_pillar_contract_defects, section_meets_provider_contract,
+    )
+    sections = _pillar_diagnostic_sections()
+    source = sections['pillars'].replace(_THIRD_HEAD, heading)
+    assert not provider_pillar_contract_defects(source)
+    assert section_meets_provider_contract('pillars', source)
+    for check in (check_missing_pillars, check_pillars_after_strategic_heading):
+        assert check(source, domain='cyber') == []
+        flat = re.sub(r'^#{2,3} ', '', source, flags=re.MULTILINE)
+        assert check(flat, domain='cyber') == []
+    sections['pillars'] = source
+    answer = compile_canonical_strategy_document(sections, _context())
+    assert answer.passed, answer.blocking_errors
+    assert any(p.heading == heading[4:] for p in answer.document.pillars)
+    assert sum(p.pillar_family == heading[4:] for p in answer.document.pillar_initiatives) == 3
+
+
+@pytest.mark.parametrize('wrong_heading', [
+    '### الركيزة 3: إدارة الهوية والصلاحيات',
+    '### الركيزة 3: حماية البيانات',
+    '### الركيزة 3: الاستجابة للحوادث',
+    '### الركيزة 2: ' + _ACCESS_DATA,
+    '### الركيزة 4: ' + _THIRD_TITLE,
+    '### ' + _ACCESS_DATA,  # Expanded alias requires the explicit ordinal.
+    '### الركيزة 3: إعادة تقييم غياب إدارة الهوية والوصول وحماية البيانات',
+])
+def test_third_pillar_cannot_borrow_ordinal_or_capabilities(wrong_heading):
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+    from release_engine_v3.pr146_provider_contract import (
+        provider_pillar_contract_defects, section_meets_provider_contract,
+    )
+    source = _pillar_diagnostic_sections()['pillars'].replace(_THIRD_HEAD, wrong_heading)
+    source += '\n\nدعم ' + _ACCESS_DATA + '\n| ' + _THIRD_TITLE + ' |'
+    assert 'pillar_required_title_missing:3' in provider_pillar_contract_defects(source)
+    assert not section_meets_provider_contract('pillars', source)
+    assert check_missing_pillars(source, domain='cyber') == ['missing_pillars']
+    assert check_pillars_after_strategic_heading(source, domain='cyber') == ['missing_pillars_after_heading']
+
+
+@pytest.mark.parametrize('was_missing', [True, False])
+def test_single_block_third_pillar_repair_preserves_siblings_and_rows(
+        source_repair_application, monkeypatch, was_missing):
+    sections = _pillar_diagnostic_sections()
+    expected = sections['pillars']
+    start, end = expected.index(_THIRD_HEAD), expected.index('### الركيزة 4:')
+    third = expected[start:end].rstrip()
+    original_third = '' if was_missing else expected[start:end].replace(_THIRD_TITLE, 'عنوان غير محدد', 1)
+    sections['pillars'] = expected[:start] + original_third + expected[end:]
+    calls = []
+    def response(prompt, **kwargs):
+        calls.append(prompt)
+        return third
+    monkeypatch.setattr(source_repair_application, 'generate_ai_content', response)
+    result = _pillar_diagnostic_synthesize(source_repair_application, sections, _source_contract_context())
+    assert result['rebuilt'] and sections['pillars'] == expected
+    assert len(calls) == 1 and 'أكمل الركيزة الثالثة فقط' in calls[0]
+    assert not _pillar_diagnostic_synthesize(
+        source_repair_application, sections, _source_contract_context())['rebuilt']
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('damage', ['other-block', 'narrative', 'row', 'sibling-row', 'missing-table'])
+def test_targeted_pillar_failure_retains_entire_source(source_repair_application, monkeypatch, damage):
+    app = source_repair_application
+    sections = _pillar_diagnostic_sections()
+    original = sections['pillars']
+    third = original[original.index(_THIRD_HEAD):original.index('### الركيزة 4:')].strip()
+    sections['pillars'] = original.replace(_THIRD_HEAD, '### الركيزة 3: عنوان غير محدد')
+    before = deepcopy(sections)
+    response = third
+    if damage == 'other-block':
+        response = original
+    elif damage == 'narrative':
+        response = response.replace('تربط حماية الهوية', 'تعزز حماية الهوية')
+    elif damage == 'row':
+        lines = response.splitlines()
+        cells = lines[-1].split('|')
+        cells[-2] = ' مالك جديد '
+        lines[-1] = '|'.join(cells)
+        response = '\n'.join(lines)
+    elif damage == 'sibling-row':
+        response += '\n' + original.splitlines()[-1]
+    else:
+        response = response.partition('|')[0]
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs: response)
+    with pytest.raises(app.RepairError, match='pillar_3_'):
+        _pillar_diagnostic_synthesize(app, sections, _source_contract_context())
+    assert sections == before
+
+
+def test_third_pillar_heading_cannot_come_from_another_section():
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+    from release_engine_v3.pr146_provider_contract import provider_pillar_contract_defects
+    source = _pillar_diagnostic_sections()['pillars'].replace(_THIRD_HEAD, '### الركيزة 3: الهوية')
+    source += '\n\n## 4. تحليل الفجوات\n\n### الركيزة 3: ' + _ACCESS_DATA
+    assert 'pillar_required_title_missing:3' in provider_pillar_contract_defects(source)
+    for text in (source, re.sub(r'^#{2,3} ', '', source, flags=re.MULTILINE)):
+        assert check_missing_pillars(text, domain='cyber') == ['missing_pillars']
+        assert check_pillars_after_strategic_heading(text, domain='cyber') == ['missing_pillars_after_heading']
+
+
+def test_third_pillar_rendered_framework_prefix_and_reversed_glyphs():
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+    source = _pillar_diagnostic_sections()['pillars']
+    flat = re.sub(r'^#{2,3} ', '', source, flags=re.MULTILINE)
+    for title in ('NCA DCC — ' + _THIRD_TITLE, ('الركيزة 3: ' + _ACCESS_DATA)[::-1]):
+        candidate = flat.replace(_THIRD_HEAD[4:], title)
+        assert not check_missing_pillars(candidate, domain='cyber')
+        assert not check_pillars_after_strategic_heading(candidate, domain='cyber')

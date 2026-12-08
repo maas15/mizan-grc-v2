@@ -62292,6 +62292,16 @@ def ai_repair_strategy_section(
                 "the section schema and domain-isolation rules."
             )
 
+    pillar_bounds = None
+    if canonical_contract and section_key == 'pillars':
+        from release_engine_v3.pr146_pillar_repair import third_pillar_prompt, third_pillar_repair_bounds
+        pillar_bounds = third_pillar_repair_bounds(existing_section)
+        if pillar_bounds is not None:
+            prompt = third_pillar_prompt(existing_section, {
+                'organization': org_name, 'sector': sector, 'maturity': maturity,
+                'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
+            })
+
     if canonical_contract and section_key == 'gaps' and gap_table_extension:
         from release_engine_v3.pr146_gap_guides import gap_table_extension_prompt
         prompt += '\n\n' + gap_table_extension_prompt(gap_table_extension[1], min_rows)
@@ -62395,6 +62405,14 @@ def ai_repair_strategy_section(
             f"{contaminated[:6]}"
         )
 
+    if pillar_bounds is not None:
+        from release_engine_v3.pr146_pillar_repair import merge_third_pillar
+        try:
+            return merge_third_pillar(existing_section, pillar_bounds, cleaned)
+        except ValueError as exc:
+            error = RepairError(f'ai_repair[pillars]: {exc}')
+            error.section = 'pillars'
+            raise error from exc
     return cleaned
 
 
