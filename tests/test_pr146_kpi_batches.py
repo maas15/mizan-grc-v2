@@ -1008,3 +1008,29 @@ def test_fourteen_source_kpis_with_residency_need_only_four_guide_batches(struct
     assert result.startswith(main)
     assert len(accepted_guide_tables(result, 'ar')) == 14
     assert structural_application._pr146_kpi_guides_complete(result, 'ar')
+
+
+
+@pytest.mark.parametrize('location,qualifier,evidence,accepted', [
+    ('داخل المنطقة الجغرافية المعتمدة', 'في المنطقة المعتمدة', 'سجل مواقع تخزين البيانات', True),
+    ('داخل المملكة العربية السعودية', 'داخل المملكة العربية السعودية', 'سجل إقامة البيانات', True),
+    ('داخل المملكة العربية السعودية', '', 'سجل مواقع التخزين داخل المملكة العربية السعودية', True),
+    ('داخل المملكة العربية السعودية', 'في المنطقة المعتمدة', 'سجل إقامة البيانات', False),
+    ('داخل المملكة العربية السعودية', 'داخل دولة أخرى', 'سجل إقامة البيانات داخل المملكة العربية السعودية', False),
+    ('داخل المملكة العربية السعودية', 'داخل المملكة العربية السعودية', 'سجل إقامة البيانات داخل دولة أخرى', False),
+    ('داخل المملكة العربية السعودية', 'داخل المملكة العربية السعودية',
+     'سجل إقامة البيانات في دولة أخرى للمقارنة مع المملكة العربية السعودية', False),
+])
+def test_residency_location_comes_from_the_source_row(location, qualifier, evidence, accepted):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    row = _cloud_residency_indicator()
+    row[1] = 'نسبة امتثال إقامة البيانات السحابية ' + qualifier
+    row[4] = row[4].replace('داخل المنطقة المعتمدة', location)
+    row[5] = evidence
+    main = _replace_compliance_rows([_control_indicator('ECC', 2), row])
+    provider_codes = provider_section_contract_defects('kpis', main)
+    document_codes = check_duplicate_metric_labels(main, canonical_kpis=main)
+    assert ('kpi_duplicate_family:compliance' not in provider_codes) == accepted
+    assert ('duplicate_compliance' not in document_codes) == accepted

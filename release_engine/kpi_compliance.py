@@ -77,8 +77,8 @@ _DATA_UNIT = re.compile(r'^[(\s]*(?P<count>عدد|اجمالي|مجموع) (?:ا
                         r'(?P<unit>مجموعات|قواعد) (?:ال)?بيانات\b')
 _APPROVED_LOCATION = re.compile(
     r'(?:ال)?سحابية (?:ال)?(?:مخزنة|مستضافة|محفوظة) (?:داخل|ضمن|في) '
-    r'(?:ال)?(?:منطقة|نطاق جغرافي|نطاق الجغرافي|مناطق) '
-    r'(?:ال)?(?:معتمد[ةه]?|مسموح(?:ة| به| بها)?)')
+    r'(?:(?:ال)?(?:منطقة(?: (?:ال)?جغرافية)?|نطاق (?:ال)?جغرافي|مناطق) '
+    r'(?:ال)?(?:معتمد[ةه]?|مسموح(?:ة| به| بها)?)|(?P<country>المملكة العربية السعودية))')
 _CLOUD_TOTAL = re.compile(
     r'(?:ال)?سحابية(?: (?:المشمولة|الخاضعة) (?:بالتقييم|للتقييم|بالقياس|للقياس|للمراجعة))?'
     r'\s*\)?\s*(?:[×*x]\s*(?:100|١٠٠))?')
@@ -96,10 +96,24 @@ def _cloud_residency(name, numerator, denominator, source):
     population = _DATA_UNIT.match(denominator)
     # Match whole operands. A control referring to datasets, a second count
     # or a denominator restricted to approved locations is a different ratio.
-    return bool(measured and population and measured['unit'] == population['unit']
-                and population['count'] in ('اجمالي', 'مجموع')
-                and _APPROVED_LOCATION.fullmatch(numerator[measured.end():].strip())
-                and _CLOUD_TOTAL.fullmatch(denominator[population.end():].strip()))
+    if not (measured and population and measured['unit'] == population['unit']
+            and population['count'] in ('اجمالي', 'مجموع')
+            and _CLOUD_TOTAL.fullmatch(denominator[population.end():].strip())):
+        return False
+    location = _APPROVED_LOCATION.fullmatch(numerator[measured.end():].strip())
+    if not location:
+        return False
+    if location['country']:
+        # A named country is a location in this particular source. Do not
+        # equate it to a generally approved region without an explicit link.
+        country = location['country']
+        if country not in name and country not in source:
+            return False
+        for value in (name, source):
+            for prefix in re.finditer(r'\b(?:داخل|ضمن|في) ', value):
+                if not value.startswith(country, prefix.end()):
+                    return False
+    return True
 
 
 def compliance_measure(row):
