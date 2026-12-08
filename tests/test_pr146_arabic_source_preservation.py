@@ -1297,7 +1297,10 @@ def test_structural_confidence_completes_actual_richness_contract_in_one_call(
     assert _run_structural_repair(
         structural_application, sections, 'confidence', _contract_context())
     assert len(calls) == 1
-    assert source in calls[0]
+    if old_owner:
+        assert 'استكمل فقرة مسار النضج فقط' in calls[0] and source not in calls[0]
+    else:
+        assert source in calls[0]
     assert sections['confidence'] == candidate
     assert sections['vision'] == before['vision']
     assert structural_application.validate_confidence_richness(
@@ -1498,9 +1501,9 @@ def test_confidence_scalar_source_preserved_with_new_target_projection(
     assert _run_structural_repair(
         structural_application, sections, 'confidence', _contract_context())
     assert sections['confidence'] == candidate and len(calls) == 1
-    assert 'درجة الثقة الحالية الصحيحة' in calls[0]
-    assert 'النضج الحالي الصريح' in calls[0]
-    assert source in calls[0]
+    assert 'استكمل فقرة مسار النضج فقط' in calls[0]
+    assert 'مستوى النضج الحالي تطويري' in calls[0]
+    assert source not in calls[0]
 
 
 @pytest.mark.parametrize('case', [
@@ -2262,3 +2265,137 @@ def test_api_routes_single_risk_defect_to_one_source_row(structural_application,
     assert len([key for key, _ in calls if key == 'confidence']) == 1
     assert treatment in prompt and 'R-٤٢' in prompt and 'عائلة الضوابط' in prompt
     assert 'متابعة أدلة الخدمة 1' not in prompt and 'مبررات التقييم' not in prompt
+
+
+def _projection_reply(level='الثالث', horizon='١٨ شهراً'):
+    return (f'مستوى النضج المستهدف هو المستوى {level} خلال {horizon}. '
+            'يتحقق الانتقال بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه في سجل المراجعة المعتمد.')
+
+
+@pytest.mark.parametrize('horizon', [
+    '١٨ شهراً', '۱۸ شهرًا', 'ثمانية عشر شهراً', 'عام ونصف', '١٢ إلى ٢٤ شهراً',
+    'الأشهر الثمانية عشر المقبلة', 'سنتين',
+])
+def test_qualified_arabic_projection_recognizes_local_levels_horizons_and_evidence(
+        structural_application, horizon):
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    text = _structural_confidence_fixture(trajectory=False)
+    text += (f'\n\nينتقل النضج من المستوى الثاني إلى الثالث خلال {horizon}. '
+             'يتم التحقق من التقدم بمراجعة نتائج اختبار استعادة الخدمة وتوقيت استئناف الخدمات.')
+    sections = {'confidence': text}
+    assert not structural_application._pr146_confidence_contract_defects(text, 'ar', 'consulting')
+    assert not _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    doc = CanonicalStrategyDocument()
+    assert bind_provider_confidence(text, 'ar', doc) == text
+    assert doc.confidence_score == '78%' and len(doc.risk_register) == 6
+
+
+@pytest.mark.parametrize('addition', [
+    'خلال ١٨ شهراً.', 'مستوى النضج المستهدف.', 'المستوى المستهدف الثالث خلال ١٨ شهراً.',
+    'المستوى المستهدف الثالث خلال ١٨ شهراً بشرط وجود دليل مناسب يثبت هذا الأمر.',
+    _projection_reply(horizon='٣٦ شهراً'), _projection_reply(horizon='٦ أشهر'),
+    _projection_reply(level='الأول'), _projection_reply(level='الثاني'),
+    'المستوى المستهدف الثالث خلال ١٨ شهراً بشرط مراجعة تقرير المشتريات الزراعية واعتماد حصاد الحقول.',
+    _projection_reply() + ' درجة الثقة الحالية ٨٤٪.',
+    _projection_reply() + '\n| خطة | غير مصرح بها |',
+])
+def test_projection_refuses_unverified_or_conflicting_supplement(
+        structural_application, monkeypatch, addition):
+    app = structural_application
+    before = _structural_confidence_fixture(trajectory=False)
+    sections, calls = {'confidence': before}, []
+    monkeypatch.setattr(app, 'generate_ai_content',
+                        lambda prompt, **kw: calls.append(prompt) or addition)
+    with pytest.raises(app.RepairError):
+        _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': before} and len(calls) == 1
+
+
+@pytest.mark.parametrize('reply,accepted', [
+    (_projection_reply(level='الرابع', horizon='٢٤ شهراً'), True),
+    (_projection_reply(level='الثالث', horizon='٢٤ شهراً'), False),
+    (_projection_reply(level='الرابع', horizon='عام ونصف'), False),
+    ('مستوى النضج الحالي هو الأول. ' + _projection_reply(level='الرابع', horizon='عامين'), False),
+])
+def test_projection_append_preserves_authentic_partial_target_and_equivalent_time(
+        structural_application, monkeypatch, reply, accepted):
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    app = structural_application
+    before = (_structural_confidence_fixture(trajectory=False) +
+              '\n\nالنضج المستهدف هو المستوى ٤ بنهاية السنة الثانية.')
+    sections, prompts = {'confidence': before}, []
+    monkeypatch.setattr(app, 'generate_ai_content', lambda prompt, **kw: prompts.append(prompt) or reply)
+    if accepted:
+        assert _run_structural_repair(app, sections, 'confidence', _contract_context())
+        assert sections['confidence'] == before + '\n\n' + reply
+        doc = CanonicalStrategyDocument()
+        assert bind_provider_confidence(sections['confidence'], 'ar', doc) == sections['confidence']
+        assert doc.confidence_score == '78%' and len(doc.risk_register) == 6
+        assert not _run_structural_repair(app, sections, 'confidence', _contract_context())
+    else:
+        with pytest.raises(app.RepairError):
+            _run_structural_repair(app, sections, 'confidence', _contract_context())
+        assert sections['confidence'] == before
+    assert len(prompts) == 1 and 'النضج المستهدف هو المستوى ٤' in prompts[0]
+
+
+@pytest.mark.parametrize('fail', [None, 'risk', 'projection', 'quota'])
+def test_single_risk_and_projection_share_two_atomic_source_bound_repairs(
+        structural_application, monkeypatch, fail):
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    app = structural_application
+    source, treatment, risk, suffix = _single_unlinked_risk()
+    source = source.split('\r\n\r\n**مسار تطور النضج:')[0]
+    sections, prompts = {'confidence': source}, []
+    def provider(prompt, **kwargs):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            return risk if fail != 'risk' else risk.replace('R-٤٢', '7')
+        if fail == 'quota':
+            raise app.TokenQuotaExceededError(100, 100)
+        return _projection_reply() if fail != 'projection' else 'هدف زمني فقط خلال ثمانية عشر شهراً.'
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    if fail:
+        with pytest.raises(app.TokenQuotaExceededError if fail == 'quota' else app.RepairError):
+            _run_structural_repair(app, sections, 'confidence', _contract_context())
+        assert sections == {'confidence': source}
+    else:
+        assert _run_structural_repair(app, sections, 'confidence', _contract_context())
+        repaired = source.replace(treatment, treatment + suffix) + '\r\n\r\n' + _projection_reply()
+        assert sections['confidence'] == repaired
+        doc = CanonicalStrategyDocument()
+        assert bind_provider_confidence(repaired, 'ar', doc) == repaired
+        assert doc.risk_register[-1].number == 'R-٤٢' and doc.confidence_score == '78%'
+    assert len(prompts) == (1 if fail == 'risk' else 2)
+
+
+def test_real_api_selects_projection_only_with_current_facts_but_no_target(
+        structural_application, monkeypatch):
+    source = _structural_confidence_fixture(trajectory=False)
+    prompt, calls = _structural_api_prompt(
+        structural_application, monkeypatch, _contract_context(), key='confidence', source=source)
+    assert len([key for key, _ in calls if key == 'confidence']) == 1
+    assert 'استكمل فقرة مسار النضج فقط' in prompt and 'مستوى النضج الحالي تطويري' in prompt
+    assert 'عامل نجاح 5' not in prompt and '| #' not in prompt
+
+
+def test_maturity_date_elsewhere_or_unknown_declared_target_cannot_be_borrowed(
+        structural_application, monkeypatch):
+    from release_engine_v3.pr146_maturity import projection_facts
+
+    source = _structural_confidence_fixture(trajectory=False)
+    unrelated = ('مستوى النضج المستهدف الثالث. يراجع المقاول المخزون خلال ١٨ شهراً '
+                 'بشرط مراجعة نتائج اختبار استعادة الخدمة وتوثيقها في السجل.')
+    assert not projection_facts(source + '\n\n' + unrelated).complete
+    numeric = ('مستوى النضج الحالي ٢٫٥. مستوى النضج المستهدف ٣٫٥. '
+               'وذلك خلال ١٨ شهراً بشرط اجتياز اختبار استعادة الخدمة وتسجيل نتائجه المعتمدة.')
+    assert projection_facts(numeric).complete
+    sections = {'confidence': source + '\n\nالمستوى المستهدف متقدم.'}
+    before = dict(sections)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: _projection_reply())
+    with pytest.raises(structural_application.RepairError, match='source_target_unbound'):
+        _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections == before

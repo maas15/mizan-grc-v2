@@ -43270,6 +43270,14 @@ def _pr146_confidence_contract_defects(text, lang, generation_mode):
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     defects = [code for code, _ in validate_confidence_richness(
         {'confidence': text}, lang, generation_mode=generation_mode)]
+    if lang == 'ar' and generation_mode in ('consulting', 'assurance'):
+        from release_engine_v3.pr146_maturity import projection_facts
+        projection = projection_facts(text)
+        # A date or level word from a risk/CSF row cannot satisfy a projection.
+        if len(projection.current) != 1:
+            defects.append('confidence_maturity_current_missing')
+        if not projection.complete:
+            defects.append('confidence_maturity_trajectory_missing')
     # Preserve structural admission while accepting the existing complete
     # six-column risk schema instead of the legacy owner-less five columns.
     csf_header = re.compile(
@@ -43303,6 +43311,12 @@ def _pr146_confidence_contract_defects(text, lang, generation_mode):
                    for position, row in enumerate(treatments, 1)
                    if not row['linked_control_family'])
     return list(dict.fromkeys(defects))[:32]
+
+
+def _pr146_has_unique_accepted_score(text):
+    from release_engine_v3.pr146_confidence_evidence import _SCORE
+    scores = {int(value) for value in _SCORE.findall(_strip_trace_comments(text))}
+    return len(scores) == 1 and next(iter(scores)) <= 100
 
 
 def _pr146_confidence_scalar_preservation_defect(original, candidate):
@@ -43525,6 +43539,49 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     return candidate
 
 
+def _pr146_structural_confidence_candidate(before, lang, mode, defects, request, selected):
+    """Stage a single risk insertion and/or projection append before any assignment."""
+    from release_engine_v3.pr146_maturity import ProjectionError, append_projection
+    from release_engine_v3.pr146_risk_control import (
+        RiskControlError, append_control_evidence, missing_control_target,
+    )
+    trajectory = 'confidence_maturity_trajectory_missing'
+    projection_needed = trajectory in defects and _pr146_has_unique_accepted_score(before)
+    other = [code for code in defects if code != trajectory] if projection_needed else defects
+    try:
+        risk = missing_control_target(before, other)
+        if not risk and (not projection_needed or other):
+            return request(), False
+        staged = before
+        if risk:
+            staged = append_control_evidence(before, risk, request(risk_control_target=risk))
+        if projection_needed:
+            reply = request(maturity_projection_source=staged)
+            if '|' in reply or re.search(r'^\s*##\s', reply, re.M):
+                # Drop only a verbatim echo of all original material; a full
+                # replacement cannot introduce corrections to other facts.
+                if not reply.startswith(staged):
+                    scalar = _pr146_confidence_scalar_preservation_defect(staged, reply)
+                    codes = _pr146_confidence_contract_defects(reply, lang, mode)
+                    if codes:
+                        reason = 'canonical_contract_incomplete codes=' + ','.join(codes)
+                        if scalar:
+                            reason += ',' + scalar
+                    else:
+                        reason = scalar or 'source_rows_removed_or_changed'
+                    raise ProjectionError(reason)
+                reply = reply[len(staged):]
+            staged = append_projection(staged, reply, selected or ())
+        return staged, bool(risk)
+    except (ProjectionError, RiskControlError) as exc:
+        reason = str(exc)
+        if reason.startswith('maturity_projection_'):
+            reason = 'canonical_contract_incomplete codes=' + reason
+        error = RepairError('structural_source_repair[confidence]: ' + reason)
+        error.section = 'confidence'
+        raise error from None
+
+
 def _pr146_repair_structural_provider_section(
         sections, section_key, lang, context, *, validation_error=''):
     """Repair the scoped structural section with source-preserving admission."""
@@ -43596,22 +43653,10 @@ def _pr146_repair_structural_provider_section(
                               'substantive values, original gap/KPI identities and valid guides. '
                               'Complete missing guide cells without rewriting existing action facts. '
                               'Do not replace organisation-specific content with catalog text.'))
-    risk_target = None
+    risk_patched = False
     if is_confidence:
-        from release_engine_v3.pr146_risk_control import (
-            RiskControlError, append_control_evidence, missing_control_target,
-        )
-        try:
-            risk_target = missing_control_target(before, confidence_defects)
-            if risk_target:
-                reply = request_candidate(risk_control_target=risk_target)
-                candidate = append_control_evidence(before, risk_target, reply)
-            else:
-                candidate = request_candidate()
-        except RiskControlError as exc:
-            error = RepairError(f'structural_source_repair[confidence]: {exc}')
-            error.section = 'confidence'
-            raise error from None
+        candidate, risk_patched = _pr146_structural_confidence_candidate(
+            before, lang, context['generation_mode'], confidence_defects, request_candidate, selected)
     elif section_key == 'kpis':
         candidate = _pr146_structural_kpi_candidate(before, lang, request_candidate)
     elif guide_state is None:
@@ -43634,7 +43679,7 @@ def _pr146_repair_structural_provider_section(
         reason = scalar_defect
     # The targeted path constructs its candidate with a single insertion into
     # the exact source. Full-section responses must still preserve complete rows.
-    elif is_confidence and risk_target is None and not _pr146_confidence_rows_preserved(before, candidate):
+    elif is_confidence and not risk_patched and not _pr146_confidence_rows_preserved(before, candidate):
         reason = 'source_rows_removed_or_changed'
     elif not _pr146_provider_rows_preserved(before, candidate, section_key, lang):
         reason = 'source_rows_removed_or_changed'
@@ -60864,7 +60909,7 @@ def ai_repair_strategy_section(
         org_structure_is_none: bool = False,
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
-        kpi_main_only=False, risk_control_target=None) -> str:
+        kpi_main_only=False, risk_control_target=None, maturity_projection_source=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62337,6 +62382,12 @@ def ai_repair_strategy_section(
             'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
         })
 
+    if canonical_confidence and maturity_projection_source is not None:
+        from release_engine_v3.pr146_maturity import projection_prompt
+        prompt = projection_prompt(maturity_projection_source, {
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'frameworks': fws, 'horizon_months': contract_context.get('horizon_months'),
+        })
     if canonical_confidence and risk_control_target:
         from release_engine_v3.pr146_risk_control import control_prompt
         prompt = control_prompt(risk_control_target, {

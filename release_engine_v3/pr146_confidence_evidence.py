@@ -85,7 +85,13 @@ _TARGET_MATURITY = re.compile(
 
 
 def confidence_maturity_presence(text):
-    return bool(_CURRENT_MATURITY.search(text)), bool(_TARGET_MATURITY.search(text))
+    from release_engine_v3.pr146_maturity import projection_facts
+    current = bool(_CURRENT_MATURITY.search(text))
+    target = bool(_TARGET_MATURITY.search(text))
+    if current and target or not re.search(r'[\u0621-\u064a]', text):
+        return current, target
+    projection = projection_facts(text)
+    return current or bool(projection.current), target or projection.complete
 
 
 def _success_factors(text):
@@ -134,11 +140,16 @@ def bind_provider_confidence(source, lang, document):
     score_values = _SCORE.findall(text)
     scores = {int(value) for value in score_values}
     rationale_at = _RATIONALE.search(text)
-    if (len(factors) < 5 or len(scores) != 1 or max(scores) > 100 or rationale_at is None
-            or not all(confidence_maturity_presence(text))):
+    if len(factors) < 5 or len(scores) != 1 or max(scores) > 100 or rationale_at is None:
         return None
     rationale = _BLOCK_END.split(text[rationale_at.end():].lstrip(), maxsplit=1)[0].strip()
     if not rationale or strategy_cell_is_placeholder(rationale):
+        return None
+
+    # This is the scoped provider-owned model used by saved artifacts and
+    # exporters. Recheck the same qualified projection used before admission.
+    from release_engine_v3.pr146_maturity import projection_facts
+    if not projection_facts(text).complete:
         return None
 
     _, weighted, errors = _canonicalize_provider_tables(text, 'conf_factor', lang=lang)
