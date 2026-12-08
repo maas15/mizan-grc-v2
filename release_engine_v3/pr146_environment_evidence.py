@@ -193,6 +193,52 @@ def validate_environment_richness(sections, lang, generation_mode='consulting'):
     return defects
 
 
+def _paragraph_words(block):
+    if any('|' in line for line in block.splitlines()):
+        return ()
+    text = ' '.join(line for line in block.splitlines() if not line.lstrip().startswith('#'))
+    return tuple(re.findall(r'\w+', text.casefold()))
+
+
+def _changed_paragraph_echo(original, candidate):
+    # A restatement differing only in one short field (date, site, owner,
+    # threshold) cannot supply another independent narrative paragraph.
+    if min(len(original), len(candidate)) < 8 or abs(len(original) - len(candidate)) > 2:
+        return False
+    common_prefix = 0
+    for left, right in zip(original, candidate):
+        if left != right:
+            break
+        common_prefix += 1
+    common_suffix = 0
+    for left, right in zip(reversed(original[common_prefix:]), reversed(candidate[common_prefix:])):
+        if left != right:
+            break
+        common_suffix += 1
+    return max(len(original), len(candidate)) - common_prefix - common_suffix <= 2
+
+
+def appended_environment_blocks(source, added, has_matrix):
+    """Drop exact echoes and reject alterations to a retained source matrix or paragraph."""
+    seen_blocks = {block.strip() for block in re.split(r'\n\s*\n', source)}
+    paragraphs = {_paragraph_words(block) for block in seen_blocks}
+    result = []
+    for block in re.split(r'\n\s*\n', added):
+        if not block.strip() or block.strip() in seen_blocks:
+            continue
+        words = _paragraph_words(block)
+        if words and words in paragraphs:
+            continue
+        if (has_matrix and any(line.count('|') >= 2 for line in block.splitlines())) or (
+                words and any(_changed_paragraph_echo(original, words) for original in paragraphs)):
+            raise ValueError('environment_supplement_source_rewritten')
+        result.append(block)
+        seen_blocks.add(block.strip())
+        if words:
+            paragraphs.add(words)
+    return result
+
+
 def bind_provider_environment(source, lang, document):
     """Bind complete, clearly titled source; preserve the original matrix and prose."""
     if lang != 'ar' or not isinstance(source, str):

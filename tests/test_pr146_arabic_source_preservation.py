@@ -3214,8 +3214,9 @@ def _partial_environment_with_source_matrix():
     return original, business
 
 
+@pytest.mark.parametrize('reply_shape', ['bare', 'canonical-heading', 'heading-and-source-echo'])
 def test_partial_environment_retries_only_missing_parts_and_keeps_every_original_cell(
-        structural_application, monkeypatch):
+        structural_application, monkeypatch, reply_shape):
     import json
     from types import SimpleNamespace
     from release_engine_v3.pr146_environment_evidence import bind_provider_environment
@@ -3235,7 +3236,9 @@ def test_partial_environment_retries_only_missing_parts_and_keeps_every_original
         assert manifest == {'missing_paragraphs': 1, 'missing_topics': [],
                             'missing_structure': False, 'missing_frameworks': []}
         assert original in prompt
-        return business
+        return {'bare': business,
+                'canonical-heading': original.splitlines()[0] + '\n\n' + business,
+                'heading-and-source-echo': original + '\n\n' + business}[reply_shape]
 
     monkeypatch.setattr(app, 'generate_ai_content', provider)
     accepted = app._pr146_recover_provider_environment(original, 'ملف الجهة', _CONTRACT_FRAMEWORKS)
@@ -3259,7 +3262,8 @@ def test_environment_retry_never_accepts_full_rewrites_or_spends_a_third_call(
         if kind == 'quota':
             raise app.TokenQuotaExceededError(100, 100)
         return {'changed-matrix': business + '\n\n' + changed_matrix,
-                'replaced-prose': original.splitlines()[0] + '\n\n' + business,
+                'replaced-prose': (original.split('\n\n')[1].replace('سجل الموقع', 'سجل آخر')
+                                   + '\n\n' + business),
                 'truncated': 'موجز قصير للغاية.'}[kind]
 
     monkeypatch.setattr(app, 'generate_ai_content', provider)

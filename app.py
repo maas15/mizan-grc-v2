@@ -43570,19 +43570,13 @@ def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=F
                 or set(supplied) != {'environment'}):
             raise RepairError('environment_supplement_wrong_section')
         added = supplied['environment'].partition('\n')[2].strip()
-        if has_matrix and source.partition('\n')[2].strip() not in added:
-            raise RepairError('environment_supplement_source_rewritten')
-    # Some providers echo an original paragraph despite the append-only request.
-    # Keep the exact original and drop exact echoes from the returned blocks.
-    source_blocks = {block.strip() for block in re.split(r'\n\s*\n', source)}
-    new_blocks = [block for block in re.split(r'\n\s*\n', added)
-                  if block.strip() and block.strip() not in source_blocks]
+    from release_engine_v3.pr146_environment_evidence import appended_environment_blocks
+    try:
+        new_blocks = appended_environment_blocks(source, added, has_matrix)
+    except ValueError as exc:
+        raise RepairError(str(exc)) from None
     if not new_blocks:
         raise RepairError('environment_supplement_empty')
-    # An existing source matrix is authoritative. The append-only contract
-    # never requests a second matrix when the source already supplies one.
-    if has_matrix and any(line.count('|') >= 2 for block in new_blocks for line in block.splitlines()):
-        raise RepairError('environment_supplement_source_rewritten')
     merged = source + '\n\n' + '\n\n'.join(new_blocks)
     defects = [code for code, _ in validate_environment_richness(
         {'environment': merged}, 'ar', 'consulting')]
