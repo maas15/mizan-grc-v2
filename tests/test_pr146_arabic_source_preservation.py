@@ -2968,6 +2968,131 @@ def test_environment_placeholder_scan_keeps_source_boundaries():
     assert 'القطاع' in hits[0]['label'] and 'المصدر' in hits[1]['label']
 
 
+def _gap_marker_source(field, replacement):
+    from release_engine_v3.pr146_gap_placeholders import _source_units
+    source = _structural_sections()['gaps'].replace('\n', '\r\n')
+    unit, start, location = next((unit, offset, loc) for unit, offset, loc in _source_units(source)
+                                 if loc.get('gap_id') == '1' and loc['field'] == field
+                                 and loc.get('step') in ('', '1'))
+    leading = len(unit) - len(unit.lstrip())
+    start += leading
+    return source[:start] + replacement + source[start + len(unit.strip()):]
+
+
+@pytest.mark.parametrize('field,phrase', [
+    ('description', 'موقع إقامة بيانات الخدمة غير محدد في عقد المزود الذي راجعه فريق التقييم.'),
+    ('description', 'مسؤول اعتماد الصلاحيات غير محدد في محضر اللجنة، ولم يقدم فريق التدقيق قرار تفويض موثقاً.'),
+    ('description', 'قد تبقى الصلاحيات غير محددة المدة سارية بعد انتقال المستخدم إلى قسم جديد.'),
+    ('status', 'مسار استثناء التشفير غير محدد ضمن سجل الاستثناءات الذي راجعه المعنيون.'),
+    ('action', 'مطابقة سجل الخدمة التي موقع تخزينها غير محدد في عقد المزود مع سجل الأصول المراجع.'),
+    ('description', 'The location is not specified in the reviewed contract or in the asset register.'),
+])
+def test_documented_gap_observation_has_no_provider_call_and_keeps_bytes(
+        structural_application, monkeypatch, field, phrase):
+    source = _gap_marker_source(field, phrase)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: pytest.fail('model call'))
+    from release_engine_v3.pr146_environment_placeholders import _UNSPECIFIED
+    assert _UNSPECIFIED.search(phrase)
+    assert structural_application._pr146_repair_gap_placeholders(source) == source
+
+
+@pytest.mark.parametrize('field,marker', [
+    ('owner', 'غير محدد'), ('timeframe', 'غير محدد بعد'), ('output', 'Not specified'),
+    ('priority', 'غير محددة حالياً'), ('status', '[غير محدد]'), ('gap', 'TBD'),
+    ('row_num', 'غير محدد'), ('step', 'غير محدد'), ('description', 'المالك: [غير محدد]'),
+    ('description', 'الرقم المستهدف غير محدد في سجل القياس الذي راجعه فريق التدقيق.'),
+    ('description', 'مستوى النضج الحالي غير محدد في عقد الخدمة الذي راجعه فريق التدقيق.'),
+    ('description', 'المالك غير محدد. تطلب مراجعة نتيجة الاختبار في سجل التدقيق لدى المزود.'),
+    ('description', 'الرقم المستهدف غير محدد'), ('description', 'مستوى النضج: غير محدد'),
+    ('description', 'الدليل: غير محدد، لعدم توفر سجل القبول'),
+])
+def test_gap_required_values_fail_with_only_structural_diagnostic(
+        structural_application, monkeypatch, capsys, field, marker):
+    source = _gap_marker_source(field, marker)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: pytest.fail('model call'))
+    with pytest.raises(structural_application.RepairError, match='gap_placeholder_required_value_missing'):
+        structural_application._pr146_repair_gap_placeholders(source)
+    log = capsys.readouterr().out
+    assert 'GAP-SOURCE-MARKER' in log and 'field=' + field in log and 'kind=' in log
+    assert marker not in log and 'إقامة البيانات' not in log
+
+
+@pytest.mark.parametrize('field,field_prefix', [
+    ('description', 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '),
+    ('action', 'إجراء تحقق مقترح: '),
+])
+def test_gap_repair_changes_only_bound_slot_and_keeps_other_source_cells(
+        structural_application, monkeypatch, field, field_prefix):
+    import json
+    source = _gap_marker_source(field, 'غير محدد')
+    calls = []
+    action = 'مراجعة سجل تصنيف البيانات وتوثيق نتيجة التحقق'
+    def provider(prompt, **kwargs):
+        manifest = json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n')[1])
+        assert len(manifest['fields']) == 1 and 'تصنيف' in manifest['fields'][0]['row_label']
+        assert manifest['fields'][0]['row_number'] == '1'
+        calls.append(1)
+        return json.dumps({'repairs': [{'id': manifest['fields'][0]['id'], 'verification_action': action}]},
+                          ensure_ascii=False)
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
+    result = structural_application._pr146_repair_gap_placeholders(source)
+    assert result == source.replace('غير محدد', field_prefix + action)
+    assert structural_application._pr146_repair_gap_placeholders(result) == result
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('action', [
+    'مراجعة سجل التفويض وتوثيق نتيجة التحقق',  # no relation to this gap
+    'تم تحديد مالك تصنيف البيانات وتوثيق قرار تعيين المسؤول',
+    'مراجعة سجل تصنيف البيانات خلال ١٨ شهراً',
+])
+def test_gap_placeholder_refuses_generic_or_asserted_actions(structural_application, monkeypatch, action):
+    import json
+    source = _gap_marker_source('description', 'غير محدد')
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k:
+                        json.dumps({'repairs': [{'id': 1, 'verification_action': action}]}, ensure_ascii=False))
+    with pytest.raises(structural_application.RepairError, match='gap_placeholder_action'):
+        structural_application._pr146_repair_gap_placeholders(source)
+
+
+@pytest.mark.parametrize('case', ['observation', 'missing_owner'])
+def test_actual_generation_gate_distinguishes_gap_finding_from_missing_owner_before_guides(
+        structural_application, monkeypatch, case):
+    import re
+    from flask import session
+    app = structural_application
+    sections = _structural_sections()
+    sections['environment'] += '\n\n' + _environment_additions()
+    value = 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.'
+    sections['gaps'] = (_gap_marker_source('description', value) if case == 'observation'
+                        else _gap_marker_source('owner', 'غير محدد'))
+    sections['kpis'] = sections['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0]
+    order = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis', 'confidence')
+    seed = '\n\n[SECTION]\n\n'.join(
+        re.sub(r'^##\s*', f'## {num}. ', sections[key], count=1)
+        for num, key in enumerate(order, 1))
+    def structural_boundary(*args, **kwargs):
+        assert case == 'observation' and value in args[0]['gaps']
+        raise _PromptBoundaryReached()
+    monkeypatch.setattr(app, '_pr146_repair_structural_provider_section', structural_boundary)
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *a, **k: seed)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context('/api/generate-strategy', method='POST', json=_contract_context()):
+        session['user_id'] = 146
+        if case == 'observation':
+            with pytest.raises(_PromptBoundaryReached):
+                app.api_generate_strategy()
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422 and response.get_json()['strategy_id'] is None
+            assert 'gaps' in response.get_json()['error']
+
+
 def _environment_placeholder_fixture():
     return ('## 3. البيئة التنظيمية والتهديدات\r\n\r\n**القطاع:** غير محدد\r\n\r\n'
             'قد يستمر تفويض غير محدد المدة؛ يحتفظ مالك الخدمة بسجل المراجعات.\r\n\r\n'
@@ -3270,3 +3395,37 @@ def test_environment_retry_never_accepts_full_rewrites_or_spends_a_third_call(
     with pytest.raises(app.TokenQuotaExceededError if kind == 'quota' else app.RepairError):
         app._pr146_recover_provider_environment(original, 'ملف الجهة', _CONTRACT_FRAMEWORKS)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize('topic', ['المالك', 'تاريخ الانتهاء', 'مستوى النضج', 'خط الأساس', 'الدليل المطلوب'])
+def test_gap_metadata_rows_cannot_substitute_an_action_for_required_value(
+        structural_application, monkeypatch, topic):
+    source = ('# | الفجوة | الوصف | الأولوية | الحالة\n---|---|---|---|---\n'
+              f'1 | {topic} | غير محدد | عالية | مفتوحة')
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: pytest.fail('model call'))
+    with pytest.raises(structural_application.RepairError, match='gap_placeholder_required_value_missing'):
+        structural_application._pr146_repair_gap_placeholders(source)
+
+
+@pytest.mark.parametrize('variant', ['same_id', 'different_title', 'wrong_width', 'also_missing_owner'])
+def test_gap_repair_requires_unique_source_and_every_flagged_field_to_be_resolvable(
+        structural_application, monkeypatch, variant):
+    from release_engine_v3.pr146_gap_placeholders import _source_units
+    source = _gap_marker_source('action', 'غير محدد')
+    _, _, target = next((unit, offset, loc) for unit, offset, loc in _source_units(source)
+                        if loc.get('field') == 'action' and unit.strip() == 'غير محدد')
+    if variant == 'different_title':
+        guide = next(line for line in source.splitlines() if line.startswith('#') and target['row_label'] in line)
+        source = source.replace(guide, guide.replace(target['row_label'], 'موضوع مختلف'))
+    elif variant == 'same_id':
+        row = next(line for line in source.splitlines() if line.startswith('| 1 | ' + target['row_label']))
+        source = source.replace(row, row + '\r\n' + row)
+    elif variant == 'wrong_width':
+        source = source.replace('| غير محدد |', '| خلية زائدة | غير محدد |')
+    else:
+        unit, offset, _ = next((unit, offset, loc) for unit, offset, loc in _source_units(source)
+                               if loc.get('field') == 'owner' and loc.get('gap_id') == '1')
+        source = source[:offset] + unit.replace(unit.strip(), 'غير محدد') + source[offset + len(unit):]
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: pytest.fail('model call'))
+    with pytest.raises(structural_application.RepairError, match='gap_placeholder_required_value_missing'):
+        structural_application._pr146_repair_gap_placeholders(source)

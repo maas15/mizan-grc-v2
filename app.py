@@ -43480,6 +43480,34 @@ def _pr146_repair_environment_placeholders(source, context):
     return candidate
 
 
+def _pr146_repair_gap_placeholders(source):
+    from release_engine_v3.pr146_gap_placeholders import (
+        apply_gap_actions, gap_markers, gaps_verification_prompt, log_gap_markers,
+    )
+    slots = gap_markers(source)
+    if not slots:
+        return source
+    log_gap_markers(slots)
+    try:
+        if not all(s['editable'] for s in slots):
+            raise ValueError('gap_placeholder_required_value_missing')
+        try:
+            raw = generate_ai_content(gaps_verification_prompt(slots), language='ar',
+                                      task_type='generate', content_type='strategy')
+        except TokenQuotaExceededError:
+            raise
+        except RuntimeError:
+            raise ValueError('gap_placeholder_provider_failed') from None
+        candidate = apply_gap_actions(source, slots, raw)
+        if gap_markers(candidate):
+            raise ValueError('gap_placeholder_unresolved')
+        return candidate
+    except ValueError as exc:
+        error = RepairError(str(exc))
+        error.section = 'gaps'
+        raise error from None
+
+
 def _unresolved_placeholder_response(hits, lang):
     sections = [key for key, _ in hits]
     names = ', '.join(sections)
@@ -67959,6 +67987,13 @@ RAW STRATEGY TO ENHANCE:
                 except RepairError as exc:
                     print(f'[ENVIRONMENT-SOURCE-REPAIR] refused={exc}', flush=True)
                     return _unresolved_placeholder_response([('environment', 'missing_value')], lang)
+            if sections.get('gaps'):
+                try:
+                    sections['gaps'] = _pr146_repair_gap_placeholders(sections['gaps'])
+                except TokenQuotaExceededError as exc:
+                    return _strategy_quota_response(exc)
+                except RepairError:
+                    return _unresolved_placeholder_response([('gaps', 'missing_value')], lang)
             # Capture the provider's sections before legacy enrichers replace their facts.
             _provider_evidence_sources = {
                 key: sections[key] for key in ('environment', 'confidence', 'kpis')
@@ -69551,6 +69586,13 @@ The confidence score is based on a comprehensive assessment of the organization'
             if not _txt:
                 continue
             for _pat in _placeholder_patterns:
+                if _canonical_provider_contract and _sec_key == 'gaps' and _pat == r'غير محدد':
+                    from release_engine_v3.pr146_gap_placeholders import gap_markers, log_gap_markers
+                    remaining_markers = gap_markers(_txt)
+                    if remaining_markers:
+                        log_gap_markers(remaining_markers)
+                        _placeholder_section_hits.append((_sec_key, 'missing_gap_value'))
+                    continue
                 if _canonical_provider_contract and _sec_key == 'environment' and _pat == r'غير محدد':
                     from release_engine_v3.pr146_environment_placeholders import environment_placeholders
                     if environment_placeholders(_txt):

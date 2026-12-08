@@ -48,11 +48,24 @@ _ASSERTION_WORDS = (
 ).split()
 _ASSERTION = re.compile(r'(?<!\w)(?:' + '|'.join(_ASSERTION_WORDS) + r')(?!\w)')
 
+_UNVERIFIED_ACTION_PREFIX = 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '
 
 
 def _label(text):
     text = re.sub(r'^\s*(?:[-+*>•]|\d+[.)])\s*', '', text)
     return ' '.join(text.strip(' \t*_`[]():：').split())
+
+
+def cell_spans(raw):
+    pipes = [match.start() for match in re.finditer(r'(?<!\\)\|', raw)]
+    if not pipes:
+        return []
+    spans = list(zip([0, *(i + 1 for i in pipes)], [*pipes, len(raw)]))
+    if not raw[:pipes[0]].strip():
+        spans = spans[1:]
+    if not raw[pipes[-1] + 1:].strip():
+        spans = spans[:-1]
+    return spans
 
 
 def environment_placeholders(text):
@@ -97,17 +110,6 @@ def environment_placeholders(text):
                          'row_label': row_label, 'row_number': row_number, 'row_values': row_values,
                          'start': offset + token.start(),
                          'end': offset + end})
-
-    def cell_spans(raw):
-        pipes = [match.start() for match in re.finditer(r'(?<!\\)\|', raw)]
-        if not pipes:
-            return []
-        spans = list(zip([0, *(i + 1 for i in pipes)], [*pipes, len(raw)]))
-        if not raw[:pipes[0]].strip():
-            spans = spans[1:]
-        if not raw[pipes[-1] + 1:].strip():
-            spans = spans[:-1]
-        return spans
 
     headers = ()
     data_start = -1
@@ -290,7 +292,7 @@ def verification_actions(raw, pending):
                 or _ASSERTION.search(action) or _UNSPECIFIED.search(action)
                 or not _grounded_action(action, expected[identity])):
             raise ValueError('environment_placeholder_action_invalid')
-        actions[identity] = 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: ' + action
+        actions[identity] = _UNVERIFIED_ACTION_PREFIX + action
     if set(actions) != set(expected):
         raise ValueError('environment_placeholder_response_incomplete')
     return actions
