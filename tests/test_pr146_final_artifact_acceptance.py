@@ -283,6 +283,11 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             )
         sections['confidence'] = _structural_confidence_fixture()
         sections['environment'] += '\n\n' + _environment_additions()
+        if localized_kpi_headings:
+            # A full source observation legitimately occupies five native 8pt lines.
+            sections['environment'] = sections['environment'].replace(
+                'سجل الخدمة 3', 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '
+                'مراجعة سجل التفويض وتوثيق نتيجة التحقق مع مالك العملية')
         evidence = {k: sections[k] for k in ('kpis', 'confidence', 'environment')}
         for section, expected_schemas in (
                 ('environment', ['provider_environment']),
@@ -443,6 +448,20 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     (tmp_path / "provider-strategy-pdf-text.txt").write_text(visible["pdf"], encoding="utf-8")
     assert routes["docx"].docx_bytes.startswith(b"PK")
     assert routes["pdf"].pdf_bytes.startswith(b"%PDF")
+    if localized_kpi_headings:
+        from release_engine_v3.pr146_pdf_environment_layout import verified_environment_cells
+        table = {'header': source_headers['provider_environment'], 'rows': source_rows['provider_environment']}
+        target = {(2, 2)}
+        pdf = routes['pdf'].pdf_bytes
+        assert verified_environment_cells(pdf, table, target, 5) == target
+        assert not verified_environment_cells(pdf, table, target, 4)
+        # A duplicate or a change to any row invalidates the full-table association.
+        changed = copy.deepcopy(table)
+        changed['rows'][1][1] = 'اسم حالة مختلفة'
+        assert not verified_environment_cells(pdf, changed, target, 5)
+        repeated = dict(table, rows=table['rows'] + table['rows'])
+        assert not verified_environment_cells(pdf, repeated, target, 5)
+
     assert all('trace:section=' not in text and 'src=bank_fallback' not in text
                for text in visible.values())
     _assert_actual_provider_tables(routes, expected_source, source_headers, source_rows)
@@ -957,3 +976,34 @@ def test_source_trace_reference_checks_actual_returned_route_boundary(route, mon
     assert any('provider_source_traceability:' in error for error in bad.blocking_errors), (
         bad.blocking_errors, bad.gate.get('source_traceability_evidence'))
     assert not bad.export_return_allowed
+
+@pytest.mark.parametrize('layout,passes', [
+    ('full-width-lines', True), ('six-lines', False), ('short-stack', False),
+    ('small-type', False), ('crosses-border', False), ('overlapping-lines', False),
+])
+def test_rendered_environment_line_geometry(layout, passes):
+    from release_engine_v3.pr146_pdf_environment_layout import _cell_lines_fit
+
+    with fitz.open() as document:
+        page = document.new_page()
+        rect = fitz.Rect(50, 50, 162, 143)
+        page.draw_rect(rect)
+        width_word = 'complete physical line'
+        line_count = 6 if layout == 'six-lines' else 5
+        text = 'X' if layout == 'short-stack' else width_word
+        size = 6 if layout == 'small-type' else 8
+        x = 110 if layout == 'crosses-border' else 57
+        leading = 8 if layout == 'overlapping-lines' else 14
+        for index in range(line_count):
+            page.insert_text((x, 64 + index * leading), text, fontsize=size)
+        lines = [line for block in page.get_text('dict')['blocks'] for line in block.get('lines', ())]
+        assert _cell_lines_fit(rect, lines, 5) == passes
+
+
+def test_model_fields_cannot_approve_an_unmeasured_environment_pdf_cell():
+    from professional_strategy_render import evaluate_vertical_stack_gate
+
+    table = {'schema': 'env', 'header': list('abcde'), 'rows': [['1', 'b', 'source ' * 24, 'd', 'e']]}
+    model = {'_verified_pdf_environment_cells': {(0, 2)},
+             'blocks': {'environment_context': {'tables': [table]}}}
+    assert not evaluate_vertical_stack_gate(model)['pdf_table_vertical_stack_warnings']

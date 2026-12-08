@@ -2066,7 +2066,8 @@ def _rel34_preferred_table_resolves(
 
 def evaluate_vertical_stack_gate(
         model: Optional[Dict[str, Any]],
-        fallbacks: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        fallbacks: Optional[Dict[str, str]] = None, *,
+        verified_environment=frozenset()) -> Dict[str, Any]:
     """PR-CY54/62 — evaluate stack warnings after targeted fallbacks."""
     all_warnings = collect_vertical_stack_warnings(model)
     if fallbacks is None:
@@ -2074,6 +2075,10 @@ def evaluate_vertical_stack_gate(
         fallbacks = compute_pdf_export_layout_fallbacks(model, lang)
     for w in all_warnings:
         schema = w.get('schema', '')
+        if (schema == 'env' and w['block_kind'] == 'environment_context'
+                and (w['row_index'], w['column_index']) in verified_environment):
+            w['action_taken'] = 'verified_native_cell_geometry'
+            continue
         if schema in (
                 'kpi_main', 'kpi_formula', 'kpi_summary', 'kpi_details'):
             if _kpi_table_has_canonical_schema(model, schema):
@@ -7330,7 +7335,8 @@ def pdf_gap_headers_clean(gap_tables: List[Dict[str, Any]]) -> bool:
 
 
 def prcy47_docmodel_professional_checks(
-        model: Optional[Dict[str, Any]], lang: str = 'ar') -> Dict[str, Any]:
+        model: Optional[Dict[str, Any]], lang: str = 'ar', *,
+        verified_environment=frozenset()) -> Dict[str, Any]:
     """PR-CY47 Part I — professional document-model quality checks computed
     from the structured model (the source of truth for what the story
     renderer emits as ReportLab Tables/Paragraphs)."""
@@ -7540,7 +7546,7 @@ def prcy47_docmodel_professional_checks(
     pdf_kpi_target_column_valid_val = kpi_target_column_valid(kpi_main)
     _export_fallbacks = compute_pdf_export_layout_fallbacks(model, lang)
     _stack_eval = evaluate_vertical_stack_gate(
-        model, fallbacks=_export_fallbacks)
+        model, verified_environment=verified_environment, fallbacks=_export_fallbacks)
     _stack_warnings = _stack_eval['table_vertical_stack_warnings']
     pdf_table_vertical_stack_warnings_val = (
         _stack_eval['pdf_table_vertical_stack_warnings'])
@@ -7675,8 +7681,26 @@ def run_pdf_quality_gate(
         *,
         require_roadmap: bool = True,
         model: Optional[Dict[str, Any]] = None,
+        rendered_pdf: bytes = b'',
 ) -> Tuple[bool, Dict[str, Any]]:
     """Evaluate render stats + content; return (passed, payload)."""
+    verified_environment = frozenset()
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if model and lang == 'ar' and rendered_pdf and context and 'environment' in context[1]:
+        block = (model.get('blocks') or {}).get('environment_context') or {}
+        tables = block.get('tables') or []
+        source_flow = _provider_evidence_flow(context[0]['environment'], 'env')
+        if len(tables) == 1 and block.get('provider_evidence_flow') == source_flow:
+            requested = {
+                (warning['row_index'], warning['column_index'])
+                for warning in collect_vertical_stack_warnings(model)
+                if warning['block_kind'] == 'environment_context' and warning['schema'] == 'env'
+            }
+            source_tables = [item for item in source_flow if item['kind'] == 'table']
+            if requested and tables == source_tables:
+                from release_engine_v3.pr146_pdf_environment_layout import verified_environment_cells
+                verified_environment = verified_environment_cells(
+                    rendered_pdf, source_tables[0], requested, VERTICAL_STACK_LINE_THRESHOLD)
     text = content or ''
     tracker.internal_marker_count = len(REQUIRES_AI_MARKER_RE.findall(text))
     tracker.raw_markdown_residue_count = len(
@@ -7716,9 +7740,11 @@ def run_pdf_quality_gate(
         if _lang == 'ar':
             emit_pdf_final_table_fallback_cleanup_diag(
                 model, _lang, action_taken='pdf_quality_gate_evaluated')
-        docchecks = prcy47_docmodel_professional_checks(model, lang)
+        docchecks = prcy47_docmodel_professional_checks(
+            model, lang, verified_environment=verified_environment)
         _fb = compute_pdf_export_layout_fallbacks(model, lang)
-        stack_eval = evaluate_vertical_stack_gate(model, fallbacks=_fb)
+        stack_eval = evaluate_vertical_stack_gate(
+            model, fallbacks=_fb, verified_environment=verified_environment)
         payload.update(docchecks)
         payload['pdf_final_polish_diag'] = build_pdf_final_polish_diag(
             model, lang, action_taken='pdf_quality_gate_evaluated')

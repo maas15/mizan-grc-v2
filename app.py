@@ -93282,6 +93282,7 @@ def api_generate_pdf():
                                                    'ar' if is_arabic else 'en'),
                     lang='ar' if is_arabic else 'en',
                     model=_strategy_doc_model,
+                    rendered_pdf=buffer.getvalue(),
                 )
             except Exception as _p41_qg_e:  # noqa: BLE001
                 from professional_strategy_render import frozen_provider_fidelity_rendering
