@@ -112,6 +112,72 @@ def heading_indicator(heading):
     return indicator_label(_heading_label(heading))
 
 
+def normalize_main_table_outer_pipes(text):
+    """Complete only optional Markdown boundaries on a uniquely bound KPI table."""
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+    columns = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+    lines = text.splitlines(keepends=True)
+
+    def with_edges(line):
+        body = line.rstrip('\r\n')
+        ending = line[len(body):]
+        if not body.lstrip().startswith('|'):
+            body = '|' + body
+        if not re.search(r'(?<!\\)\|[ \t]*$', body):
+            body += ' |' if body.endswith(r'\|') else '|'
+        # Adjacent pipes at an edge can be an empty cell or a source cell
+        # ending in an escaped literal pipe. Keep the outer delimiter
+        # distinct for the downstream Markdown row parser.
+        body = re.sub(r'^(\s*\|)(?=\|)', r'\1 ', body)
+        body = re.sub(r'\|(\|[ \t]*)$', r'| \1', body)
+        return body + ending
+
+    starts = []
+    unrelated = False
+    for index in range(len(lines) - 1):
+        if not re.match(r'^\s*\|?\s*:?-{3,}', lines[index + 1]):
+            continue
+        separator = _cells(with_edges(lines[index + 1]))
+        if len(separator) < 2 or not all(re.fullmatch(r':?-{3,}:?', cell) for cell in separator):
+            continue
+        header = _cells(with_edges(lines[index]))
+        if len(header) != len(separator):
+            continue
+        indices = _provider_column_indices(list(header), columns)
+        if indices is not None:
+            starts.append((index, header, indices))
+        elif (_provider_column_indices(list(header), REL32_TABLE_SCHEMAS['kpi_formula']['columns']) is None
+              and not ACTION_HEADER.fullmatch('| ' + ' | '.join(header) + ' |')):
+            unrelated = True
+    if len(starts) > 1:
+        raise ValueError('kpi_main_table_ambiguous')
+    if not starts:
+        return text
+    if unrelated:
+        raise ValueError('kpi_main_unrelated_table')
+    index, header, indices = starts[0]
+    id_col = indices[next(i for i, col in enumerate(columns) if col['key'] == 'row_num')]
+    changed = list(lines)
+    changed[index:index + 2] = [with_edges(line) for line in lines[index:index + 2]]
+    for row in range(index + 2, len(lines)):
+        line = lines[row]
+        if not re.search(r'(?<!\\)\|', line):
+            break
+        bordered = with_edges(line)
+        cells = _cells(bordered)
+        if not line.lstrip().startswith('|'):
+            # An unbordered fragment must bind its own ID as well as actual
+            # data columns. A stray pipe in adjacent prose is not a row.
+            if (id_col >= len(cells) or not (cells[id_col].isdecimal() or
+                    len(cells) == len(header) and strategy_cell_is_placeholder(cells[id_col]))):
+                if len(cells) == len(header):
+                    raise ValueError('kpi_main_row_identity_unbound')
+                break
+        changed[row] = bordered
+    return ''.join(changed)
+
+
 def main_table_span(text):
     """Locate a single source-bound main table, excluding formula and guide tables."""
     from release_engine_v3.rel32_compiler import _provider_column_indices

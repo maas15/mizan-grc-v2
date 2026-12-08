@@ -43452,15 +43452,16 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH, MAX_COMPLETION_CALLS
     from release_engine_v3.pr146_kpi_guides import (
         GUIDE_HEADING, apply_completion_edits, completion_edits,
-        guide_request, merge_main_table,
+        guide_request, merge_main_table, normalize_main_table_outer_pipes,
     )
     from release_engine_v3.pr146_provider_contract import (
         provider_section_contract_defects, section_meets_provider_contract,
     )
-    candidate = before
     supplied_guides = {}
     calls_used = 0
     try:
+        before = normalize_main_table_outer_pipes(before)
+        candidate = before
         if not section_meets_provider_contract('kpis', candidate, lang):
             codes = provider_section_contract_defects('kpis', candidate, lang)
             row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
@@ -62962,7 +62963,9 @@ def _pr146_split_arabic_provider_sections(text):
 def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
     """Read one source-bound KPI table from a single-section provider response."""
     from release_engine_v3.pr146_gap_guides import _lines, _tables
-    from release_engine_v3.pr146_kpi_guides import ACTION_HEADER, GUIDE_HEADING, GUIDES_HEADING, main_table_span
+    from release_engine_v3.pr146_kpi_guides import (
+        ACTION_HEADER, GUIDE_HEADING, GUIDES_HEADING, main_table_span, normalize_main_table_outer_pipes,
+    )
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables, _provider_column_indices
     from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
 
@@ -62976,6 +62979,7 @@ def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
         text = (text[:fences[0].start()] + text[fences[0].end():fences[1].start()]
                 + text[fences[1].end():]).strip()
 
+    text = normalize_main_table_outer_pipes(text)
     table = main_table_span(text)
     if table is None:
         raise ValueError('rel32_provider_schema:kpis:missing_table')
@@ -63026,10 +63030,12 @@ def _pr146_kpi_main_reply(response, lang, *, retain_partial=False):
 
 def _pr146_missing_kpi_section(before, response, lang):
     """Preserve the existing section while adding only the requested provider table."""
-    from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING, GUIDES_HEADING, merge_main_table
+    from release_engine_v3.pr146_kpi_guides import (
+        GUIDE_HEADING, GUIDES_HEADING, merge_main_table, normalize_main_table_outer_pipes,
+    )
     clean = _pr146_kpi_main_reply(response, lang, retain_partial=True)
     heading = _CANONICAL_SECTION_HEADINGS[lang]['kpis']
-    source = (before or '').strip()
+    source = normalize_main_table_outer_pipes((before or '').strip())
     if not source.startswith(heading):
         first, _, body = source.partition('\n')
         label = re.sub(r'^#{1,6}\s+', '', first)
@@ -67588,8 +67594,11 @@ RAW STRATEGY TO ENHANCE:
                                     sections.get(_ms, ''), _ms_raw, lang)
                             except ValueError as exc:
                                 _reply_lines = (_ms_raw or '').splitlines()
+                                _separators = sum(bool(re.match(r'^\s*\|?\s*:?-{3,}:?\s*\|', line))
+                                                  for line in _reply_lines)
                                 print(f'[KPI-SOURCE-INTAKE] stage=missing rejected={exc} '
                                       f'response_chars={len(_ms_raw or "")} lines={len(_reply_lines)} '
+                                      f'table_separators={_separators} '
                                       f'pipe_lines={sum(line.count("|") >= 2 for line in _reply_lines)}',
                                       flush=True)
                             continue

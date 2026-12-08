@@ -359,7 +359,7 @@ def test_existing_partial_environment_gets_one_append_only_provider_completion(
 
 
 @pytest.mark.parametrize('partial_environment', [False, True])
-@pytest.mark.parametrize('kpi_envelope', ['bare', 'preface-fence-subtitle', 'ancillary', 'mixed'])
+@pytest.mark.parametrize('kpi_envelope', ['bare', 'preface-fence-subtitle', 'named-no-outer', 'ancillary', 'mixed'])
 def test_missing_sections_use_requested_families_and_existing_source(
         contract_application, monkeypatch, partial_environment, kpi_envelope):
     app = contract_application
@@ -391,6 +391,8 @@ def test_missing_sections_use_requested_families_and_existing_source(
             return {
                 'bare': table,
                 'preface-fence-subtitle': 'إليك جدول القياس.\n```markdown\n### مؤشرات الأداء:\n' + table + '\n```',
+                'named-no-outer': '## ٦. مؤشرات الأداء الرئيسية (KPIs)\n'
+                                  + '\n'.join(line.strip('|') for line in table.splitlines()),
                 'ancillary': '### أدلة تقييم مؤشرات الأداء\n\n| الخطوة | الإجراء |\n|---|---|\n| 1 | جمع الأدلة |',
                 'mixed': '### تحليل الفجوات\n\n' + table,
             }[kpi_envelope]

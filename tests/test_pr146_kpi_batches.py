@@ -367,3 +367,83 @@ def test_short_existing_kpi_source_and_guide_heading_are_kept_without_rerequests
     assert candidate.count('### أدلة تقييم مؤشرات الأداء') == 1
     assert app._pr146_kpi_guides_complete(candidate, 'ar')
     assert len(accepted_guide_tables(candidate, 'ar')) == 12
+
+
+@pytest.mark.parametrize('edges', ['none', 'leading', 'trailing', 'mixed'])
+@pytest.mark.parametrize('title', ['## جدول مؤشرات الأداء الرئيسية (KPIs)', '## ٦. مؤشرات الأداء الرئيسية (KPIs)'])
+def test_scoped_main_table_optional_outer_pipes_preserve_cell_facts(structural_application, title, edges):
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    app = structural_application
+    full = _structural_sections()['kpis']
+    source = full[full.index('|'):full.index('### أدلة تقييم مؤشرات الأداء')].strip()
+    lines = source.splitlines()
+    cells = lines[2].split('|')
+    cells[2] += r' مصدر أ \| ب '
+    lines[2] = '|'.join(cells)
+    original = '\n'.join(lines)
+    variants = []
+    for index, line in enumerate(lines):
+        strip = edges if edges != 'mixed' else ('none', 'leading', 'trailing')[index % 3]
+        if strip in ('none', 'trailing'):
+            line = line.removeprefix('|')
+        if strip in ('none', 'leading'):
+            line = line.removesuffix('|')
+        variants.append(line)
+    text = title + '\n\n' + '\n'.join(variants) + '\nتعليق توضيحي | بعد اكتمال الصفوف'
+    result = app._pr146_missing_kpi_section('', text, 'ar')
+    assert 'تعليق توضيحي' not in result
+    assert r'مصدر أ \| ب' in result
+    canonical = lambda val: _canonicalize_provider_tables(val, 'kpi_main', lang='ar', preserve_row_numbers=True)[1:]
+    assert canonical(result) == canonical(original)
+
+
+@pytest.mark.parametrize('issue', ['unrelated', 'unknown-title', 'wrong-separator', 'prose', 'double-main'])
+def test_optional_outer_pipes_do_not_admit_other_sections_or_tables(structural_application, issue):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    main = '\n'.join(line.strip('|') for line in
+                     full[full.index('|'):full.index('### أدلة تقييم مؤشرات الأداء')].strip().splitlines())
+    source = {
+        'unrelated': main + '\n\nالخطر | المالك\n---|---\nتسريب | مدير',
+        'unknown-title': '## ٧. تقييم الثقة\n\n' + main,
+        'wrong-separator': main.replace('---', '.', 1),
+        'prose': 'عبارة عارضة | عبارة أخرى\nتتضمن أسماء | مؤشرات وقياسات',
+        'double-main': main + '\n\n' + main,
+    }[issue]
+    with pytest.raises(ValueError):
+        app._pr146_missing_kpi_section('', source, 'ar')
+
+
+def test_structural_stage_reuses_existing_borderless_main_with_no_second_main_request(
+        structural_application, monkeypatch):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    head, marker, guides = full.partition('### أدلة تقييم مؤشرات الأداء')
+    bare = '\n'.join(line.strip('|') if line.startswith('|') else line for line in head.splitlines())
+    sections = {'kpis': bare + '\n\n' + marker + guides}
+    def unexpected(*args, **kwargs):
+        pytest.fail('A numbered existing main table and its guides do not require another provider call')
+    monkeypatch.setattr(app, 'generate_ai_content', unexpected)
+    assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert app._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+
+
+def test_missing_optional_border_source_preserves_escaped_final_cell_and_partial_row(structural_application):
+    from release_engine_v3.pr146_kpi_guides import merge_main_table
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    app = structural_application
+    full = _structural_sections()['kpis']
+    rows = full[full.index('|'):full.index('### أدلة تقييم مؤشرات الأداء')].strip().splitlines()
+    # One owner ends in a literal pipe next to the optional closing delimiter.
+    original_owner = rows[2].rstrip(' |').split('|')[-1].strip()
+    rows[2] = rows[2].rstrip(' |') + r'\||'
+    intact = '\n'.join(rows)
+    rows[3] = '|'.join(rows[3].split('|')[:-2]) + '|'
+    bare = '\n'.join(row.removeprefix('|') for row in rows)
+    staged = app._pr146_missing_kpi_section('', bare, 'ar')
+    _, good_rows, _ = _canonicalize_provider_tables(staged, 'kpi_main', lang='ar', preserve_row_numbers=True)
+    assert good_rows[0][1]['owner'] == original_owner + '|'
+    repaired = app._pr146_kpi_main_reply(intact, 'ar')
+    assert merge_main_table(staged, repaired)
+    with pytest.raises(ValueError, match='kpi_main_source_changed'):
+        merge_main_table(staged, repaired.replace(original_owner + r'\|', original_owner, 1))
