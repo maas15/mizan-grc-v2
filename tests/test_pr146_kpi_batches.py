@@ -635,6 +635,18 @@ def test_immutable_compliance_repeats_fail_without_requesting_a_rewrite(structur
     assert 'stage=source_conflict family=compliance row_ids=2,13' in capsys.readouterr().out
 
 
+def test_unresolved_overlap_in_complete_source_fails_without_a_paid_table_reprint(structural_application):
+    rows = [_control_indicator('ECC', 2), _control_indicator('ECC', 13)]
+    rows[1][1] += ' للمتابعة'
+    rows[1][5] = 'سجل أدلة منفصل لنطاق آخر'
+    source = _replace_compliance_rows(rows)
+    with pytest.raises(structural_application.RepairError, match='kpi_immutable_metric_conflict') as exc:
+        structural_application._pr146_structural_kpi_candidate(
+            source, 'ar', lambda **kwargs: pytest.fail('A full rewrite cannot change the original measures'))
+    assert exc.value.section == 'kpis' and 'kpi_duplicate_family:compliance' in str(exc.value)
+    assert 'guide_coverage' not in str(exc.value)
+
+
 def test_different_original_source_registers_do_not_get_declared_immutable_duplicates():
     from release_engine_v3.pr146_provider_contract import immutable_compliance_duplicate_ids
     rows = [_control_indicator('ECC', 2), _control_indicator('ECC', 13)]
@@ -880,12 +892,13 @@ def test_mixed_main_prompt_keeps_duplicate_reasons_source_ids_and_exact_step_sch
     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
 
     app = structural_application
-    _, source, _ = _fourteen_kpis_with_partial_main()
+    source, _, _ = _fourteen_kpis_with_partial_main()
     names = {line.split('|')[1].strip(): line.split('|')[2].strip()
              for line in source.splitlines() if line.startswith('|') and line.split('|')[1].strip().isdecimal()}
     source = source.replace(names['٤٢'], names['2']).replace(names['57'], names['7'])
     expected = {'kpi_duplicate_metric_labels', 'kpi_duplicate_family:compliance',
                 'kpi_duplicate_family:awareness_phishing'}
+    expected.update({'rel32_provider_schema:kpi_main:missing_value'})
     assert set(provider_section_contract_defects('kpis', source)) == expected
 
     class PromptCaptured(BaseException):

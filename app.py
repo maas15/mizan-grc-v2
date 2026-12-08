@@ -43691,6 +43691,7 @@ def _pr146_environment_repair_response(error):
 
 def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     """Validate the main table before repairing only missing guide blocks."""
+    from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
     from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH, MAX_COMPLETION_CALLS
     from release_engine_v3.pr146_kpi_guides import (
         GUIDE_HEADING, apply_completion_edits, completion_edits,
@@ -43701,6 +43702,7 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
         immutable_compliance_duplicate_ids, provider_section_contract_defects, section_meets_provider_contract,
     )
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    from release_engine_v3.rel32_table_schema_binding import schema_keys
     supplied_guides = {}
     calls_used = 0
     try:
@@ -43711,23 +43713,36 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
             print(f'[KPI-SOURCE-REPAIR] stage=main rows={row_count} bound_guides={len(guides)} '
                   f'codes={",".join(codes)}', flush=True)
-            if ('kpi_duplicate_family:compliance' in codes
-                    and all(code == 'kpi_duplicate_metric_labels' or
-                            code.startswith('kpi_duplicate_family:') for code in codes)):
-                conflicts = immutable_compliance_duplicate_ids(before, lang)
+            identified = identifiable_main_rows(before)
+            table = main_table_span(before)
+            all_rows_identified = (table is not None and table.separator_valid
+                                   and len(table.rows) == len(identified) >= PROVIDER_SECTION_MIN_ROWS['kpis'])
+            if ('kpi_duplicate_metric_labels' in codes
+                    and all(code == 'kpi_duplicate_metric_labels' or code.startswith('kpi_duplicate_family:')
+                            for code in codes)):
+                conflicts = (immutable_compliance_duplicate_ids(before, lang)
+                             if 'kpi_duplicate_family:compliance' in codes else [])
                 if conflicts:
                     ids = ','.join(conflicts)
                     print(f'[KPI-SOURCE-REPAIR] stage=source_conflict family=compliance row_ids={ids}', flush=True)
-                    error = RepairError(f'structural_source_repair[kpis]: immutable_compliance_duplicate_row_ids={ids}')
+                    reason = f'immutable_compliance_duplicate_row_ids={ids}'
+                elif all_rows_identified and all(
+                        not strategy_cell_is_placeholder(row.get(key))
+                        for row in identified for key in schema_keys('kpi_main')):
+                    # Adding rows cannot remove the original collision, and a rewrite cannot
+                    # change any of the measurements already bound to their original IDs.
+                    reason = 'kpi_immutable_metric_conflict codes=' + ','.join(codes)
+                    print(f'[KPI-SOURCE-REPAIR] stage=source_conflict rows={len(identified)} {reason}', flush=True)
+                else:
+                    reason = None
+                if reason:
+                    error = RepairError('structural_source_repair[kpis]: ' + reason)
                     error.section = 'kpis'
                     raise error
-            identified = identifiable_main_rows(before)
             _, guides = _pr146_kpi_guide_sources(before, lang, main_rows=identified)
             complete_count = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in guides.values())
             pending_count = len(identified) - complete_count
-            table = main_table_span(before)
-            budget_known = (table is not None and table.separator_valid
-                            and len(table.rows) == len(identified) >= PROVIDER_SECTION_MIN_ROWS['kpis']
+            budget_known = (all_rows_identified
                             and len(GUIDE_HEADING.findall(before)) == len(guides)
                             and all(len(blocks) == 1 for blocks in guides.values()))
             for attempt in range(2):
