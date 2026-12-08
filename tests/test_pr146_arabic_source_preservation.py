@@ -138,6 +138,25 @@ def test_partial_strategy_is_routed_by_title_and_keeps_its_gap_table(contract_ap
     assert parse(sections['gaps']) == {'gaps': sections['gaps']}
 
 
+def test_cover_first_provider_vision_keeps_its_actual_objectives(contract_application):
+    parse = contract_application._pr146_split_arabic_provider_sections
+    vision = _structural_sections()['vision'].split('\n', 1)[1].lstrip()
+    narrative = '**الرؤية الاستراتيجية:**\n' + vision.replace(
+        '| # | الهدف الاستراتيجي', '### الأهداف الاستراتيجية\n\n| # | الهدف الاستراتيجي', 1)
+    rest = '[SECTION]\n## 2. الركائز الاستراتيجية\nمحتوى الركائز'
+    cover = '# استراتيجية الأمن السيبراني\n\n| العنوان | القيمة |\n|---|---|\n| النوع | استراتيجية |\n\n'
+    result = parse(cover + narrative + '\n' + rest)
+    assert result['vision'] == '## 1. الرؤية والأهداف الاستراتيجية\n' + narrative + '\n'
+    assert 'العنوان | القيمة' not in result['vision']
+    assert result['pillars'].endswith('محتوى الركائز')
+    for unsupported in (
+        cover + '**الرؤية الاستراتيجية:**\nمقدمة عامة فقط\n' + rest,
+        cover + '## 1. ملحق مستقل\n' + narrative + '\n' + rest,
+        cover + narrative + '\n## 2. عنوان مجهول\nبيانات أخرى\n' + rest,
+    ):
+        assert 'vision' not in parse(unsupported)
+
+
 def test_shifted_titles_keep_body_across_subheadings_and_prose(contract_application):
     parse = contract_application._pr146_split_arabic_provider_sections
     source = ('### تحليل الفجوات\nذكر البيئة التنظيمية في مقدمة الوثيقة.\n'

@@ -63086,6 +63086,23 @@ def _pr146_split_arabic_provider_sections(text):
         body = ''.join(lines)
         if body.strip():
             sections[key] = canonical[key] + body
+    # The configured Arabic template opens with a document cover. Some
+    # providers follow it with the named vision and objectives subsections
+    # without repeating the outer H2. Recover only a complete source block.
+    if 'vision' not in sections:
+        opening = re.split(r'^[ \t]*\[SECTION\][ \t]*\r?$', text, 1, flags=re.M)
+        if (len(opening) == 2 and re.match(r'^\s*# (?:استراتيجية|الاستراتيجية)\s', opening[0])
+                and not re.search(r'^[ \t]{0,3}##(?:[ \t]|$)', opening[0], re.M)):
+            source = opening[0]
+            vision = re.search(
+                r'^(?:\*\*|###[ \t]+)الرؤية الاستراتيجية[ \t:：*]*\r?$', source, re.M)
+            objectives = re.search(r'^###[ \t]+الأهداف الاستراتيجية[ \t:：*]*\r?$',
+                                   source, re.M)
+            if vision and objectives and source[vision.end():objectives.start()].strip():
+                from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+                candidate = canonical['vision'] + '\n' + source[vision.start():]
+                if section_meets_provider_contract('vision', candidate, 'ar'):
+                    sections['vision'] = candidate
     return sections
 
 
@@ -65021,6 +65038,7 @@ def api_generate_strategy():
 | **الإصدار** | 1.0 |
 | **الحالة** | مسودة |
 | **تاريخ الإعداد** | {datetime.now().strftime('%Y-%m-%d')} |
+{("بعد بطاقة التعريف افتتح قسم الرؤية بهذا العنوان المستقل حرفياً: " + _CANONICAL_SECTION_HEADINGS["ar"]["vision"]) if _canonical_provider_contract else ""}
 
 **الرؤية الاستراتيجية:**
 (فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 3 سنوات؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
