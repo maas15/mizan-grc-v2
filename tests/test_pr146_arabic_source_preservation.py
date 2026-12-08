@@ -2485,6 +2485,109 @@ def test_maturity_date_elsewhere_or_unknown_declared_target_cannot_be_borrowed(
     assert sections == before
 
 
+def _interim_projection(level='الثالث', horizon='١٨ شهراً'):
+    return ('كهدف مرحلي ضمن مسار النضج، ' + _projection_reply(level, horizon))
+
+
+@pytest.mark.parametrize('earlier,later', [
+    ('', 'نستهدف بلوغ المستوى الرابع خلال ٣٦ شهراً.'),
+    ('نستهدف المستوى الثاني خلال ستة أشهر.', ''),
+    ('نستهدف المستوى الثاني خلال ٦ أشهر.', 'النضج المستهدف النهائي هو المستوى الرابع خلال ثلاث سنوات.'),
+    ('نستهدف المستوى الثاني خلال ٦ أشهر، ثم ', 'نستهدف المستوى الرابع خلال ٣٦ شهراً.'),
+])
+def test_interim_projection_between_committed_milestones_binds_and_is_idempotent(
+        structural_application, monkeypatch, earlier, later):
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+
+    source = (_structural_confidence_fixture(trajectory=False).replace('78%', '62%')
+              + '\n\n' + earlier + later).replace('\n', '\r\n')
+    sections = {'confidence': source}
+    reply = _interim_projection()
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kw: calls.append(prompt) or reply)
+    assert _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections['confidence'] == source + '\r\n\r\n' + reply
+    assert not _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1 and 'هدف مرحلي' in calls[0]
+    import json
+    manifest = json.loads(calls[0].split('\n', 1)[1])
+    expected = []
+    if earlier:
+        expected.append({'level': '2', 'horizons_months': [[6, 6]]})
+    if later:
+        expected.append({'level': '4', 'horizons_months': [[36, 36]]})
+    assert manifest['source_milestones'] == expected
+    doc = CanonicalStrategyDocument()
+    assert bind_provider_confidence(sections['confidence'], 'ar', doc) == sections['confidence']
+    assert doc.confidence_score == '62%' and len(doc.risk_register) == 6
+
+
+@pytest.mark.parametrize('extra,reply', [
+    ('نستهدف المستوى الرابع خلال ٦ أشهر.', _interim_projection()),
+    ('نستهدف المستوى الثالث خلال ٣٦ شهراً.', _interim_projection(level='الرابع')),
+    ('نستهدف المستوى الثاني خلال ٣٦ شهراً.', _interim_projection()),
+    ('نستهدف المستوى الرابع خلال ٣٦ شهراً.', _projection_reply()),
+    ('نستهدف المستوى الرابع خلال ١٨ شهراً.', _interim_projection()),
+    ('نستهدف المستوى الرابع خلال ١٢ إلى ٣٦ شهراً.', _interim_projection()),
+    ('نستهدف المستوى الثالث خلال ١٢ إلى ٣٦ شهراً.', _interim_projection()),
+    ('نستهدف المستوى الأول خلال ستة أشهر.', _interim_projection()),
+    ('نستهدف المستوى الثالث خلال ٣ أشهر. نستهدف المستوى الثاني خلال ٦ أشهر.', _interim_projection()),
+    ('نستهدف المستوى الرابع.', _interim_projection()),
+    ('نستهدف المستوى الرابع خلال ٣٦ شهراً.', 'مستوى النضج الحالي الثالث. ' + _interim_projection()),
+])
+def test_interim_projection_rejects_a_conflicting_or_unbound_source_change(
+        structural_application, monkeypatch, extra, reply):
+    before = _structural_confidence_fixture(trajectory=False) + '\n\n' + extra
+    sections = {'confidence': before}
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda prompt, **kw: calls.append(prompt) or reply)
+    with pytest.raises(structural_application.RepairError, match='maturity_projection_source_conflict'):
+        _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': before} and len(calls) == 1
+
+
+@pytest.mark.parametrize('target_with_operational_clock', [
+    'نستهدف المستوى الثالث بشرط اكتمال اختبار استعادة الخدمة خلال ١٨ شهراً وتسجيل نتائجه مع الإدارة.',
+    'نستهدف المستوى الثالث، وتتم مراجعة نتائج الاختبار خلال ١٨ شهراً بشرط توثيق سجل استعادة الخدمة.',
+    'خلال ١٨ شهراً يراجع الموظف كشوف الأصول ثم نستهدف المستوى الثالث بشرط مراجعة سجل الاستعادة.',
+])
+def test_unrelated_deadlines_never_limit_or_complete_a_maturity_prediction(
+        structural_application, monkeypatch, target_with_operational_clock):
+    from release_engine_v3.pr146_maturity import projection_facts
+
+    source = _structural_confidence_fixture(trajectory=False) + (
+        '\n\nمستوى النضج الحالي هو الثاني. تُراجع إثباتات التدريب خلال ٣ أشهر.'
+        '\n\n' + target_with_operational_clock)
+    assert not projection_facts(source).complete
+    sections = {'confidence': source}
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **kw: _projection_reply())
+    assert _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections['confidence'] == source + '\n\n' + _projection_reply()
+
+
+@pytest.mark.parametrize('echo_scope', ['original_line', 'source_section', 'changed_echo'])
+def test_maturity_append_removes_only_verbatim_source_echo(
+        structural_application, monkeypatch, echo_scope):
+    old_milestone = 'المستوى المستهدف النهائي هو المستوى الرابع خلال ٣٦ شهراً.'
+    source = _structural_confidence_fixture(trajectory=False) + '\n\n' + old_milestone
+    reply = _interim_projection()
+    echo = source if echo_scope == 'source_section' else old_milestone
+    if echo_scope == 'changed_echo':
+        echo = echo.replace('الرابع', 'الخامس')
+    sections = {'confidence': source}
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **kw: echo + '\n\n' + reply)
+    if echo_scope == 'changed_echo':
+        with pytest.raises(structural_application.RepairError, match='source_conflict'):
+            _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+        assert sections == {'confidence': source}
+    else:
+        assert _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+        assert sections['confidence'] == source + '\n\n' + reply
+
+
 @pytest.mark.parametrize('phrase', [
     'قد تظل الصلاحيات غير محددة المدة نشطة بعد نقل الموظف، ولذلك يراجعها المالك شهرياً.',
     'هوية المهاجم غير محددة حتى تكتمل مراجعة سجلات النفاذ.',
