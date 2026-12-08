@@ -279,6 +279,63 @@ def guide_request(source, lang, bound, heading_re, summary_re):
                 (b['start'] for b in by_id.values()), default=len(source))}
 
 
+def identifiable_main_rows(source):
+    """Read original KPI IDs/names even when another main-table field needs repair."""
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+
+    table = main_table_span(source)
+    if not table:
+        return []
+    columns = REL32_TABLE_SCHEMAS['kpi_main']['columns']
+    indices = _provider_column_indices(list(table.header), columns)
+    rows = [{col['key']: cells[idx] for col, idx in zip(columns, indices) if idx < len(cells)}
+            for cells in table.rows]
+    identified = unique_kpi_rows(row for row in rows if 'row_num' in row)
+    return [row for row in identified.values() if not strategy_cell_is_placeholder(row.get('indicator'))]
+
+
+def overflow_guide_rows(identified, bound, capacity, batch_limit):
+    """Pick only named source rows that cannot fit after a main-table repair."""
+    pending = []
+    for row in identified:
+        name = row['indicator']
+        blocks = bound.get((row['row_num'], ' '.join(name.split())), [])
+        if len(blocks) == 1 and blocks[0]['complete']:
+            continue
+        entry = {'row_num': row['row_num'], 'indicator': name}
+        if not strategy_cell_is_placeholder(row.get('formula')):
+            entry['formula'] = row['formula']
+        if blocks:
+            entry['existing_guide'] = '\n\n'.join(block['markdown'].strip() for block in blocks)
+        pending.append(entry)
+    needed = len(pending) - capacity
+    if not 1 <= needed <= batch_limit:
+        return []
+    return pending[-needed:]
+
+
+def guide_batches(plan, supplied, batch_limit):
+    """Reuse each independently bound guide before counting provider requests."""
+    cached, missing = [], []
+    for key, (row, _) in plan['pending'].items():
+        blocks = supplied.get((key, ' '.join(row['indicator'].split())), [])
+        if len(blocks) == 1 and blocks[0]['complete']:
+            cached.append((key, blocks[0]['markdown'].strip()))
+        else:
+            missing.append(key)
+
+    batches = []
+    for start in range(0, len(cached), batch_limit):
+        group = cached[start:start + batch_limit]
+        batch = dict(plan, pending={key: plan['pending'][key] for key, _ in group})
+        batches.append((batch, '\n\n'.join(block for _, block in group)))
+    for start in range(0, len(missing), batch_limit):
+        group = missing[start:start + batch_limit]
+        batches.append((dict(plan, pending={key: plan['pending'][key] for key in group}), None))
+    return batches
+
+
 def completion_prompt(plan, context):
     manifest = []
     for row, block in plan['pending'].values():
@@ -436,7 +493,15 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
 
 def apply_completion_edits(source, plan, edits, additions):
     """Apply all validated batches against their original source offsets."""
-    insertion = '\n\n'.join(additions)
+    # Cached guides may be scattered across the source. New guides follow their
+    # main rows, independently of which request supplied them.
+    order = {_numeric_id(key): index for index, key in enumerate(plan['pending'])}
+
+    def guide_position(block):
+        heading = GUIDE_HEADING.match(block)
+        return order[_numeric_id(heading.group('num_ar') or heading.group('num_en'))]
+
+    insertion = '\n\n'.join(sorted(additions, key=guide_position))
     if plan['heading_at'] == plan['add_at']:
         insertion = SUMMARY + '\n\n' + insertion
     elif plan['heading_at'] is not None:

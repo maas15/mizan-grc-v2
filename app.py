@@ -43154,7 +43154,7 @@ def _pr146_trace_repair_preserves_source(original, candidate, reference, lang):
             and retained(counts(valid_gaps), counts(new_gaps)))
 
 
-def _pr146_kpi_guide_sources(text, lang):
+def _pr146_kpi_guide_sources(text, lang, *, main_rows=None):
     """Bind provider-authored assessment steps and formulas to their exact KPI."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
 
@@ -43167,9 +43167,11 @@ def _pr146_kpi_guide_sources(text, lang):
 
     # Bind actual main rows, retaining their original IDs. Formula
     # companion rows and merely numbered headings supply no authority.
-    _, rows, _ = _canonicalize_provider_tables(
-        text, 'kpi_main', lang=lang, preserve_row_numbers=True)
-    main = unique_kpi_rows(row for _, row in rows)
+    if main_rows is None:
+        _, rows, _ = _canonicalize_provider_tables(
+            text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+        main_rows = [row for _, row in rows]
+    main = unique_kpi_rows(main_rows)
     result = {}
     for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
         row = heading_row(match, main)
@@ -43193,11 +43195,11 @@ def _pr146_kpi_guide_sources(text, lang):
                     and all(len(values) == 1 and len(values[0]) == 4
                             for values in steps.values())
                     and formula is not None
-                    and normalized(formula.group(1)) == normalized(row['formula']))
+                    and normalized(formula.group(1)) == normalized(row.get('formula') or ''))
         result.setdefault((identity, normalized(row['indicator'])), []).append(
             {'raw': normalized(block), 'steps': steps, 'complete': complete,
              'start': match.start(), 'end': end, 'markdown': text[match.start():end]})
-    return len(rows), result
+    return len(main_rows), result
 
 
 def _pr146_kpi_guides_complete(text, lang):
@@ -43241,6 +43243,10 @@ def _pr146_structural_guides_preserved(original, candidate, section_key, lang):
 
     _, before = _pr146_kpi_guide_sources(original, lang)
     _, after = _pr146_kpi_guide_sources(candidate, lang)
+    return _pr146_kpi_guide_facts_preserved(before, after)
+
+
+def _pr146_kpi_guide_facts_preserved(before, after):
     for identity, blocks in before.items():
         # Incomplete/duplicate blocks are not frozen as valid guides. Their
         # known action cells remain tied to the original main-row identity.
@@ -43466,7 +43472,8 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH, MAX_COMPLETION_CALLS
     from release_engine_v3.pr146_kpi_guides import (
         GUIDE_HEADING, apply_completion_edits, completion_edits,
-        guide_request, merge_main_table, normalize_main_table_outer_pipes,
+        guide_batches, guide_request, identifiable_main_rows, merge_main_table,
+        normalize_main_table_outer_pipes, overflow_guide_rows,
     )
     from release_engine_v3.pr146_provider_contract import (
         provider_section_contract_defects, section_meets_provider_contract,
@@ -43481,7 +43488,17 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             row_count, guides = _pr146_kpi_guide_sources(candidate, lang)
             print(f'[KPI-SOURCE-REPAIR] stage=main rows={row_count} bound_guides={len(guides)} '
                   f'codes={",".join(codes)}', flush=True)
-            response = _pr146_kpi_main_reply(request_candidate(kpi_main_only=True), lang)
+            options = {'kpi_main_only': True}
+            capacity = (MAX_COMPLETION_CALLS - 1) * MAX_GUIDES_PER_BATCH
+            identified = identifiable_main_rows(before)
+            if len(identified) > capacity:
+                # An incomplete owner/target does not invalidate a guide's
+                # authentic ID, label, formula and already supplied steps.
+                _, guides = _pr146_kpi_guide_sources(before, lang, main_rows=identified)
+                overflow = overflow_guide_rows(identified, guides, capacity, MAX_GUIDES_PER_BATCH)
+                if overflow:
+                    options['kpi_main_guides'] = overflow
+            response = _pr146_kpi_main_reply(request_candidate(**options), lang)
             calls_used += 1
             candidate = merge_main_table(before or _CANONICAL_SECTION_HEADINGS[lang]['kpis'], response)
             if not section_meets_provider_contract('kpis', candidate, lang):
@@ -43494,9 +43511,12 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             # the table-only instruction. Reuse only validated proposals
             # whose facts agree with the original section.
             if GUIDE_HEADING.search(response):
-                if not _pr146_structural_guides_preserved(before, response, 'kpis', lang):
-                    raise ValueError('kpi_guide_source_changed')
                 _, supplied_guides = _pr146_kpi_guide_sources(response, lang)
+                # Other original guides were not requested and remain in the
+                # untouched source. A returned copy must preserve its source.
+                offered_originals = {key: guides[key] for key in supplied_guides if key in guides}
+                if not _pr146_kpi_guide_facts_preserved(offered_originals, supplied_guides):
+                    raise ValueError('kpi_guide_source_changed')
         if not _pr146_kpi_guides_complete(candidate, lang):
             row_count, bound = _pr146_kpi_guide_sources(candidate, lang)
             complete = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in bound.values())
@@ -43505,17 +43525,7 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
                   f'bound_guides={len(bound)} complete_guides={complete} '
                   'codes=kpi_guide_coverage_incomplete', flush=True)
             plan = guide_request(candidate, lang, bound, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
-            pending = list(plan['pending'])
-            batches = []
-            for start in range(0, len(pending), MAX_GUIDES_PER_BATCH):
-                ids = pending[start:start + MAX_GUIDES_PER_BATCH]
-                batch = dict(plan, pending={key: plan['pending'][key] for key in ids})
-                offered = [supplied_guides.get((key, row['indicator']), [])
-                           for key, (row, _) in batch['pending'].items()]
-                cached_reply = None
-                if all(len(blocks) == 1 and blocks[0]['complete'] for blocks in offered):
-                    cached_reply = '\n\n'.join(blocks[0]['markdown'].strip() for blocks in offered)
-                batches.append((batch, cached_reply))
+            batches = guide_batches(plan, supplied_guides, MAX_GUIDES_PER_BATCH)
             remaining_calls = sum(reply is None for _, reply in batches)
             if calls_used + remaining_calls > MAX_COMPLETION_CALLS:
                 print(f'[KPI-SOURCE-REPAIR] stage=guide_budget used={calls_used} '
@@ -60909,7 +60919,7 @@ def ai_repair_strategy_section(
         org_structure_is_none: bool = False,
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
-        kpi_main_only=False, risk_control_target=None, maturity_projection_source=None) -> str:
+        kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62356,11 +62366,15 @@ def ai_repair_strategy_section(
         from release_engine_v3.pr146_kpi_guides import GUIDES_HEADING, GUIDE_HEADING
         first_guide = GUIDES_HEADING.search(existing_section) or GUIDE_HEADING.search(existing_section)
         main_source = existing_section[:first_guide.start()] if first_guide else existing_section
+        mode = 'أكمل جدول مؤشرات الأداء الرئيسية فقط.' if not kpi_main_guides else 'أكمل جدول مؤشرات الأداء الرئيسية.'
+        guide_rule = ('لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق.' if not kpi_main_guides else
+                      'بعد الجدول أضف فقط أدلة الصفوف المحددة أدناه، برقم واسم كل صف مطابقين للجدول. '
+                      'لكل صف استخدم العنوان «#### دليل تقييم المؤشر رقم N: اسم المؤشر» ثم جدول '
+                      'الخطوة والإجراء والأداة / النظام والمسؤول والناتج بأربع خطوات مكتملة على الأقل، '
+                      'فسطر **الصيغة:** بالصيغة الأصلية. احتفظ بكل حقيقة مصدرية سليمة في الخطوات الموجودة.')
         prompt = (
-            'أكمل جدول مؤشرات الأداء الرئيسية فقط. احتفظ بكل صف مقبول برقمه الأصلي '
-            'وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
-            'لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق. '
-            'لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
+            mode + ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
+            + guide_rule + ' لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
             'ابدأ الرد بهذا العنوان المستقل ثم رأس الجدول المبين أدناه حرفياً:\n'
             + _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n'
             + provider_section_contract('kpis', lang, kpi_main_only=True) + '\n'
@@ -62373,6 +62387,9 @@ def ai_repair_strategy_section(
             prompt += ('\nلم يُستخرج أي جدول رئيسي من الرد السابق. ابدأ بسطر العنوان ثم جدول Markdown '
                        'واحد من ثمانية أعمدة بصف فواصل وصفوف بيانات فعلية. أدلة التقييم '
                        'والمعادلات المرافقة وحدها لا توفر صفوف مؤشرات الأداء المطلوبة.')
+        if kpi_main_guides:
+            prompt += '\nREQUESTED_MAIN_KPI_GUIDES_JSON:\n' + json.dumps(
+                kpi_main_guides, ensure_ascii=False)
     if canonical_contract and section_key == 'kpis' and kpi_guide_request:
         # The provider is writing only the pending guide blocks. Do not send
         # complete guides or the whole-section schema/full reprint instructions.

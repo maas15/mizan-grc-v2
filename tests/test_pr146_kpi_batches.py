@@ -447,3 +447,78 @@ def test_missing_optional_border_source_preserves_escaped_final_cell_and_partial
     assert merge_main_table(staged, repaired)
     with pytest.raises(ValueError, match='kpi_main_source_changed'):
         merge_main_table(staged, repaired.replace(original_owner + r'\|', original_owner, 1))
+
+
+def _fourteen_kpis_with_partial_main():
+    original = _structural_sections()['kpis']
+    main = original.split('### أدلة تقييم مؤشرات الأداء')[0].rstrip()
+    blocks = _guide_blocks(original)
+    base = next(line for line in main.splitlines() if line.startswith('| 1 |'))
+    # Nonsequential source identities prove that overflow selections are
+    # not inferred from ordinal row positions.
+    for number, label in (('٤٢', 'إلغاء الحسابات الراكدة'), ('57', 'فحص سلامة الصور')):
+        cells = [cell.strip() for cell in base.strip('|').split('|')]
+        name, formula = cells[1], cells[4]
+        cells[0], cells[1], cells[4] = number, label, f'(عدد حالات {label} / مجموع الحالات) × 100'
+        main += '\n| ' + ' | '.join(cells) + ' |'
+        blocks[number] = blocks['1'].replace('رقم 1:', f'رقم {number}:').replace(name, label).replace(formula, cells[4])
+    old = next(line for line in main.splitlines() if line.startswith('| 3 |'))
+    partial = old.split('|')
+    partial[-2] = ' — '
+    return main.replace(old, '|'.join(partial)), main, blocks
+
+
+@pytest.mark.parametrize('supplied,seed,success', [
+    (['٤٢', '57'], [], True), (['2', '8'], [], True), ([], [], False),
+    (['57'], ['1'], True), (['57'], ['3'], True), ([], ['1', '2'], True),
+])
+def test_fourteen_kpis_bind_overflow_by_id_before_spending_remaining_budget(
+        structural_application, monkeypatch, supplied, seed, success):
+    app = structural_application
+    source, main, blocks = _fourteen_kpis_with_partial_main()
+    summary = '\n\n### أدلة تقييم مؤشرات الأداء\n\n'
+    if seed:
+        source += summary + '\n\n'.join(blocks[key] for key in seed)
+    sections = {'kpis': source}
+    calls = []
+    def provider(prompt, **kwargs):
+        if not calls:
+            marker = 'REQUESTED_MAIN_KPI_GUIDES_JSON:\n'
+            overflow = json.loads(prompt.split(marker, 1)[1]) if marker in prompt else []
+            wanted = ['٤٢', '57'] if not seed else (['57'] if len(seed) == 1 else [])
+            assert [item['row_num'] for item in overflow] == wanted
+            assert all(item['indicator'] in blocks[item['row_num']] for item in overflow)
+            assert ('جدول مؤشرات الأداء الرئيسية فقط' in prompt) == (not wanted)
+            calls.append('main')
+            return main + (summary + '\n\n'.join(blocks[key] for key in supplied) if supplied else '')
+        ids = [item['row_num'] for item in json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])]
+        assert not (set(ids) & (set(seed) | set(supplied))) and 1 <= len(ids) <= 4
+        calls.append(ids)
+        return '\n\n'.join(blocks[key] for key in ids)
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    if not success:
+        with pytest.raises(app.RepairError, match='kpi_guide_call_budget_exceeded'):
+            _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert len(calls) == 1 and sections == {'kpis': source}
+    else:
+        assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert len(calls) == 4
+        assert app._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+        assert list(_guide_blocks(sections['kpis'])) == seed + [key for key in blocks if key not in seed]
+        assert all(_guide_blocks(sections['kpis'])[key] == value for key, value in blocks.items())
+
+
+def test_invalid_offered_overflow_cannot_credit_a_different_source_formula(
+        structural_application, monkeypatch):
+    app = structural_application
+    source, main, blocks = _fourteen_kpis_with_partial_main()
+    sections, calls = {'kpis': source}, []
+    wrong_formula = blocks['57'].split('**الصيغة:**')[0] + '**الصيغة:** معادلة أخرى'
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        assert 'REQUESTED_MAIN_KPI_GUIDES_JSON:' in prompt
+        return main + '\n\n' + blocks['٤٢'] + '\n\n' + wrong_formula
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    with pytest.raises(app.RepairError, match='kpi_guide_call_budget_exceeded'):
+        _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert sections == {'kpis': source} and len(calls) == 1
