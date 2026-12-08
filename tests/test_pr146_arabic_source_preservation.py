@@ -2517,3 +2517,50 @@ def test_required_environment_facts_use_only_original_request_without_regenerati
         'غير محدد', 'الخدمات العامة')
     with pytest.raises(app.RepairError):
         app._pr146_repair_environment_placeholders(source, dict(context, sector=''))
+
+
+@pytest.mark.parametrize('table', [
+    'الحقل | القيمة\r\n---|---\r\nالقطاع | غير محدد',
+    'الحقل | القيمة | ملاحظة\r\n---|---|---\r\nالقطاع | غير محدد | مدخل من نموذج التقييم',
+])
+def test_optional_outer_table_pipes_keep_exact_environment_fact_bindings(
+        structural_application, monkeypatch, table):
+    from release_engine_v3.pr146_environment_placeholders import environment_placeholders
+    hits = environment_placeholders(table)
+    assert len(hits) == 1
+    slot = hits[0]
+    assert table[slot['start']:slot['end']] == 'غير محدد'
+    app = structural_application
+    monkeypatch.setattr(app, 'generate_ai_content',
+                        lambda *args, **kwargs: pytest.fail('Sector supplied in original request'))
+    assert app._pr146_repair_environment_placeholders(table, {'sector': 'حكومي'}) == table.replace(
+        'غير محدد', 'حكومي')
+
+
+def test_environment_unverified_cell_keeps_its_provided_limitation(
+        structural_application, monkeypatch):
+    import json
+    app = structural_application
+    source = ('البُعد | المصدر / الإشارة | الإجراء\n---|---|---\n'
+              'حوكمة الصلاحيات | غير محدد، لأن التقييم لم يوثق مصدره | متابعة العينة')
+    action = 'مراجعة سجل التفويض وتوثيق نتيجة التحقق مع مالك العملية'
+    def provider(prompt, *args, **kwargs):
+        fields = json.loads(prompt.split('ENVIRONMENT_PLACEHOLDERS_JSON:\n')[-1])['fields']
+        assert len(fields) == 1
+        return json.dumps({'repairs': [{'id': fields[0]['id'], 'verification_action': action}]},
+                          ensure_ascii=False)
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    actual = app._pr146_repair_environment_placeholders(source, _contract_context())
+    assert actual.startswith(source.split('غير محدد', 1)[0])
+    assert actual.endswith('، لأن التقييم لم يوثق مصدره | متابعة العينة')
+    assert action in actual and 'لم تتوفر معلومة موثقة في بيانات التقييم' in actual
+
+
+def test_malformed_environment_table_cannot_bind_a_value_to_the_wrong_column(
+        structural_application, monkeypatch):
+    app = structural_application
+    source = 'الحقل | القيمة | الملاحظات\n---|---|---\nالقطاع | غير محدد'
+    monkeypatch.setattr(app, 'generate_ai_content',
+                        lambda *args, **kwargs: pytest.fail('No valid table cell identity'))
+    with pytest.raises(app.RepairError):
+        app._pr146_repair_environment_placeholders(source, {'sector': 'حكومي'})
