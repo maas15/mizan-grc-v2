@@ -256,6 +256,11 @@ def rel3_export_with_evidence(
             blocking_errors=drift,
         ), ev
     _export_kw = dict(export_kwargs or {})
+    if (provider_source is not None and artifact.language == 'ar'
+            and (route or '').lower() == 'pdf'):
+        # The saved strategy owns its framework scope even when the export
+        # form omits it or submits a stale selection.
+        _export_kw['selected_frameworks'] = list(artifact.selected_frameworks)
     if (route or '').lower() == 'docx':
         _export_kw['frozen_artifact'] = artifact
         _export_kw['artifact_dict'] = (

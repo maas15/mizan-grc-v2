@@ -429,13 +429,16 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     monkeypatch.setattr(renderer, 'compute_pdf_export_layout_fallbacks', legacy_compact_fallback)
     routes = {}
     for route in ("preview", "docx", "pdf"):
+        export_kwargs = {"filename": "pr146-provider-strategy.docx", "lang": "ar", "domain": "cyber",
+                         "selected_frameworks": list(SELECTED_FRAMEWORKS)}
+        if noncatalog_source and route == 'pdf':
+            if localized_kpi_headings:
+                export_kwargs.pop('selected_frameworks')
+            else:
+                export_kwargs['selected_frameworks'] = ['NCA ECC', 'NCA DCC']
         export, evidence = rel3_export_authoritative(
             route, reopened, backend=backend,
-            flags={"rel3": True, "rel31": True, "rel32": True},
-            export_kwargs={
-                "filename": "pr146-provider-strategy.docx", "lang": "ar", "domain": "cyber",
-                "selected_frameworks": list(SELECTED_FRAMEWORKS),
-            },
+            flags={"rel3": True, "rel31": True, "rel32": True}, export_kwargs=export_kwargs,
         )
         assert evidence.export_return_allowed, (route, evidence.blocking_errors)
         assert not evidence.blocking_errors, (route, evidence.blocking_errors)
@@ -476,6 +479,7 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
                            'تعكس مبررات التقييم', 'مستوى النضج الحالي', 'مسار تطور النضج'):
                 assert phrase in text, (route, phrase)
         _assert_native_pdf_third_pillar_heading(routes['pdf'].pdf_bytes, third_title)
+        _assert_saved_framework_scope(routes['docx'].docx_bytes, routes['pdf'].pdf_bytes)
         _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
     for route, text in visible.items():
         assert "CCC" in text, route
@@ -491,6 +495,48 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             assert PROVIDER_MARKER in normalized or "73-غيم" in normalized, route
         else:
             assert PROVIDER_MARKER in text, route
+
+
+def _assert_saved_framework_scope(word_bytes, pdf_bytes):
+    """Each selected label and its complete description precede Methodology in both files."""
+    from collections import defaultdict
+    titles = ('النطاق والأطر المرجعية المعتمدة', 'المنهجية')
+    word = [p.text.strip() for p in Document(BytesIO(word_bytes)).paragraphs if p.text.strip()]
+    paragraphs = word[word.index(titles[0]) + 1:word.index(titles[1])]
+    assert [paragraph.split()[1] for paragraph in paragraphs if paragraph.startswith('NCA ')] == [
+        'ECC', 'CCC', 'DCC']
+
+    anchors, painted = {}, defaultdict(list)
+    with fitz.open(stream=pdf_bytes, filetype='pdf') as document:
+        for page in document:
+            for block in page.get_text('dict')['blocks']:
+                for line in block.get('lines', []):
+                    label = _pdf_cell_key(''.join(span['text'] for span in line['spans']))
+                    for title in titles:
+                        if label == _pdf_cell_key(title):
+                            anchors[title] = (page.number, line['bbox'][1], line['bbox'][3])
+            for span in page.get_texttrace():
+                for code, _, (x, y), _ in span['chars']:
+                    if 60 < y < page.rect.height - 50:
+                        painted[page.number, round(y, 1)].append((x, chr(code)))
+    start, end = anchors[titles[0]], anchors[titles[1]]
+    lines = [''.join(char for _, char in sorted(glyphs)) for position, glyphs in sorted(painted.items())
+             if (start[0], start[2]) < position < (end[0], end[1])]
+    cursor = 0
+    for paragraph in paragraphs:
+        words = paragraph.split()
+        while words:
+            assert cursor < len(lines), paragraph
+            actual = _pdf_cell_key(lines[cursor])
+            for count in range(1, len(words) + 1):
+                phrase = ' '.join(words[:count])
+                if actual in {_pdf_cell_key(get_display(reshape(phrase), base_dir=base)) for base in ('R', 'L')}:
+                    break
+            else:
+                pytest.fail(f'Framework scope differs at paragraph {paragraph!r}, physical line {cursor}')
+            words = words[count:]
+            cursor += 1
+    assert cursor == len(lines), 'unexpected extra native scope paragraph'
 
 
 def _assert_native_pdf_third_pillar_heading(payload, title):
