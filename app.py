@@ -43512,6 +43512,11 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
             # whose facts agree with the original section.
             if GUIDE_HEADING.search(response):
                 _, supplied_guides = _pr146_kpi_guide_sources(response, lang)
+                # Each offered heading must bind uniquely to a real table row,
+                # including headings for guides already complete in the source.
+                if (len(supplied_guides) != len(GUIDE_HEADING.findall(response))
+                        or any(len(blocks) != 1 for blocks in supplied_guides.values())):
+                    raise ValueError('kpi_guide_source_changed')
                 # Other original guides were not requested and remain in the
                 # untouched source. A returned copy must preserve its source.
                 offered_originals = {key: guides[key] for key in supplied_guides if key in guides}
