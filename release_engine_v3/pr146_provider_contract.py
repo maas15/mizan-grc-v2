@@ -193,6 +193,9 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
         lines.append('خصص هدفاً مستقلاً لكل عائلة مطلوبة، دون دمجها أو تكرارها:')
         lines.extend(f'- {_SO_FAMILY_LABELS_AR[family]} ({family}).'
                      for family in REQUIRED_SO_FAMILIES)
+        lines.append('سمّ النتيجة التشغيلية الأساسية في عنوان كل هدف. خصص هدفاً واحداً '
+                     'لقياس الامتثال للأطر المختارة. عند ربط هدف تشغيلي بضوابط إطار، '
+                     'اذكر مرجع الإطار في المبرر أو بعد النتيجة التشغيلية التي يقيسها المستهدف.')
         lines.append('المعرفات بين الأقواس لتحديد المتطلبات فقط؛ لا تنسخها '
                      'إلى نص الأهداف ولا تستخدمها بديلاً عن أهداف خاصة بالمنظمة.')
         lines.append('لكل هدف مستهدف قابل للقياس يحدد نطاق القياس ومبرر خاص '
@@ -375,6 +378,16 @@ def _provider_kpi_defects(text, lang):
     return defects
 
 
+def _provider_vision_defects(text, lang):
+    _, rows, _ = _canonicalize_provider_tables(text, PROVIDER_SECTION_SCHEMAS['vision'], lang=lang)
+    defects = ['so_row_count_above_maximum'] if len(rows) > MAX_SO_OBJECTIVES else []
+    missing, _ = check_so_families_present(
+        text, domain='cyber', require_named_outcomes=True)
+    defects.extend('so_required_family_missing:' + family for family in missing)
+    defects.extend(check_strategic_objectives_positive_model(text, domain='cyber'))
+    return defects
+
+
 def provider_section_contract_defects(section_key, text, lang='ar'):
     """Bounded diagnostic codes only; the existing predicate still decides.
 
@@ -393,6 +406,8 @@ def provider_section_contract_defects(section_key, text, lang='ar'):
         r'(?:rel32_provider_schema:[a-z_]+(?::[a-z_]+)?(?::[0-9]+)?'
         r'|pillar_[a-z_]+(?::[0-9]+)?|weak_pillar_description|missing_evidence_artifact)',
         str(code))]
+    if section_key == 'vision':
+        safe.extend(_provider_vision_defects(text, lang))
     if section_key == 'kpis':
         safe.extend(_provider_kpi_defects(text, lang))
     return list(dict.fromkeys(safe))[:32]
@@ -410,14 +425,7 @@ def section_meets_provider_contract(section_key, text, lang='ar'):
             {section_key: text}, lang=lang):
         return False
     if section_key == 'vision':
-        _, rows, _ = _canonicalize_provider_tables(
-            text, PROVIDER_SECTION_SCHEMAS[section_key], lang=lang)
-        if len(rows) > MAX_SO_OBJECTIVES:
-            return False
-        missing, _ = check_so_families_present(text, domain='cyber')
-        if missing or check_strategic_objectives_positive_model(
-                text, domain='cyber'):
-            return False
+        return not _provider_vision_defects(text, lang)
     elif section_key == 'pillars':
         if (missing_cyber_pillar_numbers(text)
                 or check_pillar_positive_model(text, domain='cyber')):

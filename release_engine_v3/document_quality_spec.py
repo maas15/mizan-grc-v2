@@ -613,6 +613,44 @@ def _so_target_has_scope(target: str, timeframe: str = '') -> bool:
     return False
 
 
+_SO_FRAMEWORK_CODE = r'(?:(?:NCA[ _-]*)?(?:ECC|DCC|CCC))(?![A-Za-z0-9])'
+_SO_QUALIFIER = re.compile(
+    r'(?:وفق(?:اً|ًا|ا)?(?:\s+ل)?|بموجب|تماشياً مع|تماشيا مع|بما يتوافق مع|طبقاً ل|طبقا ل|'
+    r'in accordance with|under|aligned with)\s*'
+    r'(?:(?:ضوابط|متطلبات|إطار|معيار|controls?|requirements?)\s+)*'
+    + _SO_FRAMEWORK_CODE + r'(?:\s*(?:و|/|،|,|and)\s*' + _SO_FRAMEWORK_CODE + r')*'
+    r'|\(\s*' + _SO_FRAMEWORK_CODE + r'\s*\)', re.I)
+
+
+def _objective_family(name):
+    """A framework qualification is not the outcome named by an objective."""
+    from cyber_board_ready_prcy88 import _detect_so_family, PRCY88_SO_FAMILY_TOKENS
+    original = _detect_so_family(name)
+    if (original != 'compliance_ecc_dcc' or not re.search(r'[ء-ي]', name)
+            or not _SO_QUALIFIER.search(name)):
+        return original
+    principal = _SO_QUALIFIER.sub(' ', name).strip()
+    # A compliance objective may name SOC, IAM, or another source of
+    # verification. Its regulatory outcome remains the primary objective.
+    if _detect_so_family(principal) == 'compliance_ecc_dcc':
+        return original
+    matched = set()
+    for family, tokens in PRCY88_SO_FAMILY_TOKENS.items():
+        if family == 'compliance_ecc_dcc':
+            continue
+        for token in tokens:
+            if token.isascii():
+                found = re.search(r'(?<![a-z0-9])' + re.escape(token) + r'(?![a-z0-9])', principal, re.I)
+            else:
+                found = token in principal
+            if found:
+                matched.add(family)
+                break
+    if len(matched) == 1:
+        return matched.pop()
+    return None
+
+
 def check_strategic_objectives_positive_model(
         vision: str,
         *,
@@ -644,13 +682,11 @@ def check_strategic_objectives_positive_model(
     if dcode != 'cyber':
         return list(dict.fromkeys(defects))[:12]
 
-    from cyber_board_ready_prcy88 import _detect_so_family
-
     family_hits: Dict[str, int] = {}
     for row in rows:
         obj = row.get('objective') or ''
         target = row.get('target') or ''
-        prcy = _detect_so_family(obj)
+        prcy = _objective_family(obj)
         if prcy:
             spec = _PRCY88_SO_TO_SPEC.get(prcy)
             if spec:
@@ -666,7 +702,8 @@ def check_strategic_objectives_positive_model(
 def check_so_families_present(
         vision: str,
         *,
-        domain: str = 'cyber') -> Tuple[List[str], Dict[str, bool]]:
+        domain: str = 'cyber',
+        require_named_outcomes: bool = False) -> Tuple[List[str], Dict[str, bool]]:
     """Positive SO family coverage (domain-aware)."""
     from release_engine_v3.domain_codes import normalize_domain_code
     from release_engine_v3.rel32_registries import resolve_strategic_objective_registry
@@ -684,14 +721,15 @@ def check_so_families_present(
     from cyber_board_ready_prcy88 import (
         PRCY88_SO_FAMILIES,
         PRCY88_SO_FAMILY_TOKENS,
-        _detect_so_family,
     )
 
     present: Dict[str, bool] = {f: False for f in REQUIRED_SO_FAMILIES}
     for obj in _parse_vision_objective_cells(vision):
-        prcy = _detect_so_family(obj)
+        prcy = _objective_family(obj)
         if prcy and prcy in _PRCY88_SO_TO_SPEC:
             present[_PRCY88_SO_TO_SPEC[prcy]] = True
+    if require_named_outcomes:
+        return [family for family, found in present.items() if not found], present
     blob = vision or ''
     for prcy in PRCY88_SO_FAMILIES:
         spec = _PRCY88_SO_TO_SPEC.get(prcy)

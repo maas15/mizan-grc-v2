@@ -3093,3 +3093,114 @@ def test_malformed_environment_table_cannot_bind_a_value_to_the_wrong_column(
                         lambda *args, **kwargs: pytest.fail('No valid table cell identity'))
     with pytest.raises(app.RepairError):
         app._pr146_repair_environment_placeholders(source, {'sector': 'حكومي'})
+
+
+def _qualify_vision_outcomes(text):
+    lines = []
+    for line in text.splitlines():
+        cells = line.split('|')
+        if len(cells) == 7 and cells[1].strip().isdigit():
+            suffix = ' بأدلة SOC وIAM' if cells[1].strip() == '2' else ''
+            cells[2] = cells[2].rstrip() + suffix + ' وفق ضوابط NCA ECC وNCA DCC '
+            line = '|'.join(cells)
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def test_qualified_vision_preserves_the_eight_provider_rows(contract_application, monkeypatch):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    sections = _contract_sections()
+    original = _qualify_vision_outcomes(sections['vision'])
+    sections['vision'] = original
+    assert provider_section_contract_defects('vision', original) == []
+    assert contract_application.count_valid_objective_rows(original) == 8
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section',
+                        lambda **kwargs: pytest.fail('Complete source must not be regenerated'))
+    summary = _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+    assert summary['preserved'] == 8 and summary['rebuilt'] is False
+    assert sections['vision'] == original
+
+
+@pytest.mark.parametrize('replacement,expected', [
+    ('رفع امتثال الضوابط بأدلة SOC وIAM', 'so_duplicate_family:framework_compliance'),
+    ('تفعيل SOC وIAM', 'so_required_family_missing:soc_siem'),
+    ('تعزيز النتائج التشغيلية', 'so_required_family_missing:soc_siem'),
+])
+def test_qualified_vision_requires_a_distinct_outcome_in_each_name(replacement, expected):
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+
+    original = _qualify_vision_outcomes(_contract_sections()['vision'])
+    changed = original.replace('تحسين كشف SOC SIEM غيم-73', replacement)
+    assert changed != original
+    assert expected in provider_section_contract_defects('vision', changed)
+    assert not section_meets_provider_contract('vision', changed)
+
+
+def test_vision_rejection_retains_source_and_next_prompt_gets_precise_codes(
+        contract_application, monkeypatch):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    sections = _contract_sections()
+    complete = sections['vision']
+    original = _main_table_count(complete, 7)
+    sections['vision'] = original
+    rejected = complete.replace('متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', '95%')
+    assert 'so_target_percent_only' in provider_section_contract_defects('vision', rejected)
+    context = _contract_context()
+    captured = []
+
+    def repair(**kwargs):
+        captured.append(kwargs['validation_error'])
+        return rejected
+
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', repair)
+    for _ in range(2):
+        with pytest.raises(contract_application.RepairError, match='so_target_percent_only'):
+            _run_contract_synth(contract_application, 'vision', sections, context)
+        assert sections['vision'] == original
+    assert 'so_required_family_missing:data_protection_dcc' in captured[0]
+    assert 'so_target_percent_only' in captured[1]
+
+
+@pytest.mark.parametrize('change', ['metric', 'identity', 'rationale', 'timeframe'])
+def test_vision_repair_keeps_bound_source_facts_and_identifiers(
+        contract_application, monkeypatch, change):
+    sections = _contract_sections()
+    complete = sections['vision']
+    original = _main_table_count(complete, 7)
+    sections['vision'] = original
+    substitutions = {
+        'metric': ('≤ 12 دقيقة', '≤ 42 دقيقة'),
+        'identity': ('| 3 |', '| 23 |'),
+        'rationale': ('خفض زمن بقاء الحوادث', 'تعقب زمن بقاء الحوادث'),
+        'timeframe': ('| 6 أشهر |', '| 7 أشهر |'),
+    }
+    before, after = substitutions[change]
+    candidate = complete.replace(before, after)
+    assert candidate != complete
+    context = _contract_context()
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', lambda **kwargs: candidate)
+    with pytest.raises(contract_application.RepairError, match='so_source_row_changed'):
+        _run_contract_synth(contract_application, 'vision', sections, context)
+    assert sections['vision'] == original
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', lambda **kwargs: complete)
+    assert _run_contract_synth(contract_application, 'vision', sections, context)['rebuilt']
+    assert sections['vision'] == complete
+
+
+def test_vision_provider_claims_preserve_existing_rows_in_targeted_repair(
+        contract_application, monkeypatch):
+    sections = _contract_sections()
+    original = _qualify_vision_outcomes(sections['vision'])
+    sections['vision'] = original
+    changed = original.replace('≤ 12 دقيقة', '≤ 40 دقيقة')
+    assert changed != original
+    monkeypatch.setattr(contract_application, 'generate_ai_content', lambda *a, **kw: changed)
+    contract_application._targeted_section_repair(
+        sections, ['strategic_objectives_row_schema_violation'], 'technical', 'ar',
+        'Cyber Security', 'NCA ECC, NCA DCC, NCA CCC', 'جهة الاختبار', 'allocated',
+        'developing', generation_mode='consulting', request_context=_contract_context())
+    assert sections['vision'] == original

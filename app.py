@@ -25839,7 +25839,8 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
     # subsequently rejected by the audit gate (PR-5B.8E).
     _mode_lc = (generation_mode or '').strip().lower()
     from release_engine_v3.pr146_provider_contract import (
-        provider_contract_enabled, section_meets_provider_contract,
+        provider_contract_enabled, provider_section_contract_defects,
+        section_meets_provider_contract,
     )
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
     contract_context = dict(request_context or {})
@@ -25874,6 +25875,24 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
             or section_meets_provider_contract('vision', vision, lang)):
         return summary
 
+    repair_reason = f'so_rows_insufficient:{n_so}/{eff_min}'
+    previous_candidate_key = '_pr146_vision_candidate_codes'
+    if canonical_contract:
+        source_codes = provider_section_contract_defects('vision', vision, lang)
+        if source_codes:
+            repair_reason = 'canonical_provider_vision:' + ','.join(source_codes)
+            print(f'[VISION-SOURCE-REPAIR] stage=original rows={n_so} '
+                  f'codes={",".join(source_codes)}', flush=True)
+        # This tuple is written by this request's prior rejected attempt.
+        # External JSON cannot supply it. Never put source prose in diagnostics.
+        previous = contract_context.get(previous_candidate_key)
+        if isinstance(previous, tuple) and all(isinstance(code, str) and re.fullmatch(
+                r'(?:so_[a-z_]+|rel32_provider_schema:strategic_objectives)'
+                r'(?::[a-z_0-9]+){0,2}', code) for code in previous):
+            repair_reason += ' previous_candidate=' + ','.join(previous[:32])
+        repair_reason += (' Preserve existing row numbers, objectives, scoped targets, '
+                          'rationales and timeframes. Retain each accepted source fact.')
+
     # Insufficient — AI-first repair. Build the canonical domain context
     # and delegate to the single-call repair helper. No deterministic
     # bank, no top-up.
@@ -25899,9 +25918,7 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         sector=sector,
         maturity=maturity,
         generation_mode=generation_mode,
-        validation_error=(
-            f'so_rows_insufficient:{n_so}/{eff_min}'
-        ),
+        validation_error=repair_reason,
         min_rows=eff_min,
         request_context=contract_context,
     )
@@ -25914,10 +25931,15 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         # / converge_strategy_sections) route through _mark_synth_failed
         # and the post-normalization audit gate fails closed instead of
         # silently treating this as a generic strategy error.
+        candidate_codes = (provider_section_contract_defects('vision', repaired, lang)
+                           if canonical_contract else [])
+        if canonical_contract and isinstance(request_context, dict):
+            request_context[previous_candidate_key] = tuple(candidate_codes)
+        detail = ' codes=' + ','.join(candidate_codes) if candidate_codes else ''
         _err = RepairError(
             f'synthesize_objectives_depth: AI-repaired vision has '
             f'{n_after}/{eff_min} valid Strategic Objective rows '
-            f'(generation_mode={generation_mode!r})'
+            f'(generation_mode={generation_mode!r}){detail}'
         )
         setattr(_err, 'section', 'vision')
         raise _err
@@ -25938,6 +25960,13 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         )
         setattr(_err, 'section', 'vision')
         raise _err
+
+    if canonical_contract and not _pr146_provider_rows_preserved(vision, repaired, 'vision', lang):
+        if isinstance(request_context, dict):
+            request_context[previous_candidate_key] = ('so_source_row_changed',)
+        error = RepairError('synthesize_objectives_depth: so_source_row_changed')
+        error.section = 'vision'
+        raise error
 
     sections['vision'] = repaired
     summary['rebuilt'] = True
@@ -35670,7 +35699,9 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             else:
                 _v_before = count_valid_objective_rows(
                     sections.get('vision', '') or '')
-                if _it >= 1:
+                from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+                preserve_source = provider_contract_enabled(domain, lang, fw_short, ctx)
+                if _it >= 1 and not preserve_source:
                     _v_text = sections.get('vision', '') or ''
                     _so_hdr = _ts_re.search(
                         r'###\s+(?:Strategic\s+Objectives|الأهداف(?:\s+الاستراتيجية)?)'
@@ -43065,10 +43096,11 @@ def _pr146_provider_rows_preserved(original, candidate, section_key, lang):
             # not belong to visible cells. Compare a temporary trace-free
             # view; preserve the original source and all other comments.
             _, rows, _ = _canonicalize_provider_tables(
-                _strip_trace_comments(body), table_schema, lang=lang)
+                _strip_trace_comments(body), table_schema, lang=lang,
+                preserve_row_numbers=section_key == 'vision')
             return Counter(tuple(sorted(
                 (key, re.sub(r'\s+', ' ', str(value)).strip())
-                for key, value in row.items() if key != 'row_num'))
+                for key, value in row.items() if key != 'row_num' or section_key == 'vision'))
                 for _, row in rows)
         before, after = _counts(original), _counts(candidate)
         if any(after[row] < count for row, count in before.items()):
@@ -63841,7 +63873,8 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
         _contract_context = dict(request_context or {})
         _contract_context.update(generation_mode=generation_mode,
                                  doc_subtype=doc_subtype)
-        if provider_contract_enabled(domain, lang, fw_short, _contract_context):
+        canonical_vision = provider_contract_enabled(domain, lang, fw_short, _contract_context)
+        if canonical_vision:
             _so_prompt = (
                 f'أصلح جدول الأهداف الاستراتيجية لمنظمة {org_name} '
                 f'في مجال {domain} وفق {fw_short}.\n{_so_hint}\n'
@@ -63883,9 +63916,13 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
                 )
                 if _sub_count == 0:
                     _new_vision = _vision.rstrip() + '\n\n' + _so_repair.strip() + '\n'
-            sections['vision'] = _new_vision
-            print(f"[REPAIR] regenerated Strategic Objectives table ({_sub_count} replaced)", flush=True)
-        else:
+            from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+            if not canonical_vision or (
+                    section_meets_provider_contract('vision', _new_vision, lang) and
+                    _pr146_provider_rows_preserved(_vision, _new_vision, 'vision', lang)):
+                sections['vision'] = _new_vision
+                print(f"[REPAIR] regenerated Strategic Objectives table ({_sub_count} replaced)", flush=True)
+        elif not canonical_vision:
             # AI call failed (budget exhausted, network error, or returned
             # unusable content). Synthesize a deterministic 5-row SO table
             # from known gap count so the audit stops flagging and the
