@@ -1242,6 +1242,36 @@ def _run_structural_repair(application, sections, key, context):
         validation_error='existing structural section is incomplete')
 
 
+@pytest.mark.parametrize('lang,absence,governance', [
+    ('ar', 'غياب إدارة الأمن السيبراني / CISO', 'مسؤوليات إدارة الأمن السيبراني'),
+    ('en', 'Absence of a Cybersecurity Department / CISO', 'Cybersecurity governance responsibilities'),
+])
+@pytest.mark.parametrize('structure', ['hybrid', 'none'])
+def test_cyber_gap_repair_binds_governance_claim_to_reported_structure(
+        structural_application, monkeypatch, lang, absence, governance, structure):
+    application = structural_application
+    context = _contract_context(language=lang, org_structure=structure)
+    domain = application.get_strategy_domain_context(
+        'Cyber Security', lang, selected_frameworks=context['requested_frameworks'])
+    captured = []
+
+    def capture(prompt, **kwargs):
+        captured.append(prompt)
+        raise _PromptBoundaryReached()
+
+    monkeypatch.setattr(application, 'generate_ai_content', capture)
+    with pytest.raises(_PromptBoundaryReached):
+        application.ai_repair_strategy_section(
+            section_key='gaps', sections={'gaps': ''}, lang=lang, domain_context=domain,
+            org_structure_is_none=structure == 'none', request_context=context,
+            diagnostic_context='Org structure: ' + structure, generation_mode='consulting')
+    assert len(captured) == 1
+    prompt = captured[0]
+    assert (absence in prompt) == (structure == 'none')
+    assert (governance in prompt) == (structure == 'hybrid')
+    assert 'SOC' in prompt and 'SIEM' in prompt and 'CSIRT' in prompt
+
+
 def _structural_api_prompt(application, monkeypatch, context, key='pillars', source=None):
     """Reach the real API structural caller after parsing the initial response."""
     import re

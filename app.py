@@ -61817,10 +61817,18 @@ def ai_repair_strategy_section(
     # table is expected to surface. The validator threshold (>= 5 rows) is
     # not weakened; this addendum gives the AI an explicit category list
     # so it produces 5+ substantive rows distributed across the expected
-    # axes rather than 5 minor variants of one theme. Cyber retains its
-    # existing capability-coverage clauses below — no addendum here for
-    # cyber to avoid duplication.
+    # axes rather than 5 minor variants of one theme.
     if section_key == "gaps":
+        cyber_governance_ar = (
+            "غياب إدارة الأمن السيبراني / CISO" if org_structure_is_none else
+            "مسؤوليات إدارة الأمن السيبراني ودور CISO بحسب الهيكل المبلّغ عنه. "
+            "اذكر فجوة في توزيع المسؤوليات فقط إذا دعمتها بيانات التشخيص."
+        )
+        cyber_governance_en = (
+            "Absence of a Cybersecurity Department / CISO" if org_structure_is_none else
+            "Cybersecurity governance responsibilities and the CISO role under the reported structure. "
+            "Identify a gap in those responsibilities only when the diagnostic evidence supports it."
+        )
         _GAP_CATEGORIES_AR = {
             "data": (
                 "\n\nالفئات المتوقعة لتحليل الفجوات في إدارة البيانات "
@@ -61873,7 +61881,7 @@ def ai_repair_strategy_section(
                 "(إلزامية):\n"
                 "يجب أن تغطي صفوف جدول الفجوات الفئات التالية بحد أدنى "
                 "خمسة صفوف جوهرية موزعة عبرها:\n"
-                "- غياب إدارة الأمن السيبراني / CISO\n"
+                f"- {cyber_governance_ar}\n"
                 "- مركز العمليات الأمنية SOC / SIEM\n"
                 "- إدارة الهوية والوصول IAM / PAM / MFA\n"
                 "- الاستجابة للحوادث / CSIRT\n"
@@ -61939,7 +61947,7 @@ def ai_repair_strategy_section(
                 "The gap-analysis table rows MUST cover the following "
                 "categories with at least five substantive rows distributed "
                 "across them:\n"
-                "- Absence of a Cybersecurity Department / CISO\n"
+                f"- {cyber_governance_en}\n"
                 "- Security Operations Center (SOC) / SIEM\n"
                 "- Identity and Access Management (IAM / PAM / MFA)\n"
                 "- Incident response / CSIRT\n"
