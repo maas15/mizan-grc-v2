@@ -301,6 +301,70 @@ def _environment_additions():
                 for i in range(1, 6)))
 
 
+def _numbered_environment_table():
+    return ('# | البُعد / التهديد | المصدر / الإشارة | التأثير المحتمل | المبادرة أو الإجراء المرتبط\r\n'
+            '---|---|---|---|---\r\n'
+            '٣ | تشفير النسخ الاحتياطية | غير محدد | تعطل استرجاع الأرشيف | مراجعة تنبيهات SIEM\r\n'
+            '٤ | تسريب المفاتيح | سجل الخزينة | تعطل المصادقة | تدقيق تنبيهات DLP')
+
+
+def test_numbered_environment_fields_carry_only_their_actual_subject_and_neighboring_cells(
+        structural_application, monkeypatch):
+    import json
+    app = structural_application
+    source = _numbered_environment_table()
+    action = 'فحص تنبيهات SIEM للتحقق من تشفير النسخ الاحتياطية'
+
+    def provider(prompt, *args, **kwargs):
+        manifest = json.loads(prompt.split('ENVIRONMENT_PLACEHOLDERS_JSON:\n')[-1])
+        field, = manifest['fields']
+        assert (field['row_number'], field['row_label'], field['label']) == (
+            '٣', 'تشفير النسخ الاحتياطية', 'المصدر / الإشارة')
+        assert field['row_values'] == [
+            {'label': 'البُعد / التهديد', 'value': 'تشفير النسخ الاحتياطية'},
+            {'label': 'التأثير المحتمل', 'value': 'تعطل استرجاع الأرشيف'},
+            {'label': 'المبادرة أو الإجراء المرتبط', 'value': 'مراجعة تنبيهات SIEM'},
+        ]
+        assert 'تسريب' not in prompt and 'DLP' not in prompt
+        assert 'فحص' in manifest['action_starts'] and 'تنبيهات' in manifest['verification_words']
+        return json.dumps({'repairs': [{'id': field['id'], 'verification_action': action}]})
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    result = app._pr146_repair_environment_placeholders(source, _contract_context())
+    assert result == source.replace('غير محدد', 'لم تتوفر معلومة موثقة في بيانات التقييم؛ '
+                                  'خطوة التحقق المقترحة: ' + action)
+
+
+@pytest.mark.parametrize('action', [
+    'فحص تنبيهات DLP للتحقق من تشفير النسخ الاحتياطية',
+    'فحص سجل تسريب المفاتيح للتحقق من مصدر التنبيهات',
+    'فحص تنبيهات SIEM، ثبت تشفير النسخ الاحتياطية',
+    'فحص شهادة شركة الريادة للتحقق من المصدر',
+])
+def test_environment_verification_refuses_other_rows_new_evidence_and_asserted_outcomes(
+        structural_application, monkeypatch, action):
+    import json
+    app = structural_application
+    source = _numbered_environment_table()
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs:
+                        json.dumps({'repairs': [{'id': 1, 'verification_action': action}]}))
+    with pytest.raises(app.RepairError, match='environment_placeholder_action_invalid'):
+        app._pr146_repair_environment_placeholders(source, _contract_context())
+
+
+@pytest.mark.parametrize('source', [
+    '# | القطاع | الملاحظات\n---|---|---\n٣ | غير محدد | قطاع هذه الخدمة',
+    '# | التهديد | الملاحظات\n---|---|---\n٣ | الخطر الخارجي | القطاع: غير محدد',
+])
+def test_numbered_environment_rows_cannot_borrow_an_organization_fact_without_its_identity(
+        structural_application, monkeypatch, source):
+    app = structural_application
+    monkeypatch.setattr(app, 'generate_ai_content',
+                        lambda *args, **kwargs: pytest.fail('Required fact has no matching row identity'))
+    with pytest.raises(app.RepairError, match='required_fact_missing'):
+        app._pr146_repair_environment_placeholders(source, {'sector': 'حكومي'})
+
+
 @pytest.mark.parametrize('shape', ['matrix', 'bullets', 'no-structure', 'two-families', 'english'])
 def test_environment_binding_keeps_accepted_narrative_and_matrix(shape):
     from types import SimpleNamespace
