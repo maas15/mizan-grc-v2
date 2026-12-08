@@ -128,9 +128,14 @@ _GENERIC_COMPLIANCE = re.compile(r'(?:نسبة|معدل|مستوي) (?:ال)?ا�
 _CONTROL_EVIDENCE = re.compile(r'(?:سجل|تقرير|تقارير) (?:تقييم |تدقيق |اختبار )?(?:ال)?ضوابط\b')
 _SERVICE_UNIT = re.compile(r'^[(\s]*(?P<count>عدد|اجمالي|مجموع) (?:ال)?خدمات (?:ال)?سحابية\b')
 _RESPONSIBILITY = r'(?:ال)?مس(?:ؤ|و|ئ)ولية (?:ال)?مشتركة'
+# A trailing reference qualifies the name, while the measured population and
+# matrix evidence still come exclusively from the original ratio and source.
+_NCA_CODE = r'(?:nca +)?(?:ecc|dcc|ccc)'
+_NCA_REFERENCES = _NCA_CODE + r'(?: *(?:/|,|،) *' + _NCA_CODE + r')*'
+_NCA_CITATION = r'(?: +(?:وفق(?:ا)? +)?(?:' + _NCA_REFERENCES + r'|\( *' + _NCA_REFERENCES + r' *\)))?'
 _SERVICE_RESPONSIBILITY_LABEL = re.compile(
     r'(?:نسبة|معدل) (?:امتثال |التزام )?(?:ال)?خدمات (?:ال)?سحابية (?:لمتطلبات |بمتطلبات |ذات مصفوفة )'
-    + _RESPONSIBILITY)
+    + _RESPONSIBILITY + _NCA_CITATION)
 _MATRIX = r'مصفوف(?:ة|ات) ' + _RESPONSIBILITY
 _APPROVED_MATRIX = re.compile(r'(?:التي (?:اعتمدت|تم اعتماد) لها ' + _MATRIX + r'|'
                               r'ذات ' + _MATRIX + r' (?:ال)?معتمدة)')

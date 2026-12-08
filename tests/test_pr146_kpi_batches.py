@@ -1220,3 +1220,43 @@ def test_twelve_original_typed_rows_keep_the_complete_guide_and_only_request_ele
     assert sorted(int(key) for batch in requests for key in batch) == list(range(2, 13))
     assert [len(batch) for batch in requests] == [4, 4, 3]
     assert app._pr146_kpi_guides_complete(result, 'ar')
+
+
+@pytest.mark.parametrize('suffix,accepted', [
+    (' (NCA CCC)', True), (' NCA CCC', True), (' CCC', True),
+    (' وفق (NCA ECC/DCC/CCC)', True), (' وفقًا NCA CCC', True),
+    (' (NCA DCC، NCA CCC)', True), (' (NCA CCC ثانية)', False),
+    (' والتشفير (NCA CCC)', False), (' (NCA CCC) والتشفير', False),
+    (' (NCA CCC/DATA)', False), (' (NCA-CCC', False), (' (CCC/DCC', False),
+])
+def test_only_trailing_recognized_nca_references_qualify_the_proven_cloud_service_label(suffix, accepted):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    row = _service_matrix_kpi()
+    row[1] += suffix
+    main = _replace_compliance_rows([_control_indicator('ECC/DCC/CCC', 2), row])
+    assert ('kpi_duplicate_family:compliance' not in provider_section_contract_defects('kpis', main)) == accepted
+    assert ('duplicate_compliance' not in check_duplicate_metric_labels(main, canonical_kpis=main)) == accepted
+
+
+@pytest.mark.parametrize('change', ['same_measure', 'missing_register', 'filtered_denominator', 'combined_formula'])
+def test_official_label_reference_never_establishes_or_separates_a_measure(change):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    row = _service_matrix_kpi()
+    row[1] += ' (NCA ECC)'
+    rows = [_control_indicator('ECC/DCC/CCC', 2), row]
+    if change == 'same_measure':
+        other = _service_matrix_kpi(14)
+        other[1] += ' (NCA CCC)'
+        other[4] = other[4].replace(' / ', ' ÷ ')
+        rows.append(other)
+    elif change == 'missing_register':
+        row[5] = 'سجل جرد الخدمات السحابية (NCA ECC)'
+    elif change == 'filtered_denominator':
+        row[4] = row[4].replace(') ×', ' المعتمدة) ×')
+    elif change == 'combined_formula':
+        row[4] = row[4].replace(' / ', ' + عدد الخدمات المشفرة / ')
+    main = _replace_compliance_rows(rows)
+    assert 'kpi_duplicate_family:compliance' in provider_section_contract_defects('kpis', main)
+    assert 'duplicate_compliance' in check_duplicate_metric_labels(main, canonical_kpis=main)
