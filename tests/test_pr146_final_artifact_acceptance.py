@@ -268,6 +268,14 @@ def _isolated_provider(monkeypatch):
 def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
         monkeypatch, tmp_path, noncatalog_source, localized_kpi_headings):
     sections = provider_sections("ar")
+    if localized_kpi_headings:
+        # Run the language audit/repair boundary before freeze and export.
+        original_pillars = sections['pillars']
+        _, issues = application._audit_doc_quality(sections, 'technical', 'ar', 'consulting')
+        application._targeted_section_repair(
+            sections, [flag for flag in issues if flag == 'consulting_register_missing'],
+            'technical', 'ar', 'cyber', 'NCA ECC', 'الجهة', '', '', 'consulting')
+        assert sections['pillars'] == original_pillars
     source_headers, source_rows = {}, {}
     evidence = {}
     if noncatalog_source:
@@ -467,6 +475,10 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     assert routes["docx"].docx_bytes.startswith(b"PK")
     assert routes["pdf"].pdf_bytes.startswith(b"%PDF")
     if localized_kpi_headings:
+        assert not any('Consulting Insight:' in text or 'no accountable owner' in text
+                       for text in visible.values())
+        assert 'قرارات المالك والمزود' in visible['docx']
+        assert 'الأثر على العمليات' in visible['docx']
         from release_engine_v3.pr146_pdf_environment_layout import verified_environment_cells
         table = {'header': source_headers['provider_environment'], 'rows': source_rows['provider_environment']}
         target = {(2, 2)}

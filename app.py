@@ -21467,6 +21467,39 @@ def _sanitize_strategic_objectives_table_rows(target, lang, domain):
     return diag
 
 
+def _has_arabic_consulting_analysis(sections):
+    """Look for a management decision and an explained operational consequence in prose."""
+    from release_engine_v3.rel33_pdf_evidence_norm import normalize_arabic_loose
+
+    decision = impact = False
+    for key in ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'governance', 'confidence'):
+        source = sections.get(key) or ''
+        if not isinstance(source, str):
+            continue
+        source = re.sub(r'<!--.*?-->|^```[^\n]*\n.*?^```[^\n]*', '', source, flags=re.M | re.S)
+        # Headings and table cells describe the schema. They cannot supply
+        # the prose explaining who makes a decision or how operations change.
+        source = re.sub(r'^.*\|.*$|^\s*#{1,6}[^\n]*$', '\n', source, flags=re.M)
+        for block in re.split(r'\n\s*\n', source):
+            prose = normalize_arabic_loose(block)
+            if len(re.findall(r'[ء-ي]+', prose)) < 7:
+                continue
+            if (re.search(r'قرار|يقرر|تقرر|اعتماد|يعتمد|تعتمد|يفوض|تفوض', prose)
+                    and re.search(r'تربط|يربط|ترتبط|يرتبط|تقرر|يقرر|تعتمد|يعتمد|تسند|يسند|تفوض|يفوض|'
+                                  r'بناء علي|استنادا الي', prose)
+                    and re.search(r'المالك|مالك |اللجنه|لجنه |الاداره|المجلس|المسوول', prose)
+                    and re.search(r'مساءل|مسوول|تفويض|سجل|محضر|نتايج|ادله|دليل|تصعيد', prose)):
+                decision = True
+            if ((re.search(r'اثر', prose) and re.search(r'تربط|يربط|ترتبط|يرتبط|ينتج|يظهر|يودي', prose)
+                 or re.search(r'يوثر|ينعكس|يحد من|يخفض|يقلص|يقلل|يمنع|يوخر|يعطل|يسمح|يتيح', prose))
+                    and re.search(r'العمليات|الاستمراريه|الخدمه|الخدمات|زمن التوقف|زمن التعافي', prose)
+                    and re.search(r'اختبار|تعافي|استعاد|تفعيل|استثناء|انقطاع|تشغيل|احتواء|معالجه', prose)):
+                impact = True
+            if decision and impact:
+                return True
+    return False
+
+
 def _audit_doc_quality(sections, doc_subtype, lang, generation_mode='drafting'):
     """Validate that the assembled sections meet the expected quality bar for
     the requested document type (technical strategy vs board summary) and
@@ -21773,7 +21806,9 @@ def _audit_doc_quality(sections, doc_subtype, lang, generation_mode='drafting'):
             ]
             _reg_hits = sum(1 for p in _consulting_register
                            if p.lower() in all_text.lower())
-            if _reg_hits < 2:
+            has_analysis = (_has_arabic_consulting_analysis(sections)
+                            if lang == 'ar' else _reg_hits >= 2)
+            if not has_analysis:
                 issues.append('consulting_register_missing')
 
     else:
@@ -64466,7 +64501,9 @@ Write all {len(kpi_names)} guides now. NO prose intro. Start directly with ---""
             print("[REPAIR] injected assurance assumption block into vision section", flush=True)
 
     # ── Repair: Consulting register language (consulting mode only) ──────────
-    if 'consulting_register_missing' in issues and generation_mode == 'consulting':
+    # The English stock paragraph asserts missing owners and governance
+    # deficits. Arabic source without analysis retains its quality flag.
+    if 'consulting_register_missing' in issues and generation_mode == 'consulting' and lang != 'ar':
         # Inject consulting register language into pillar section if thin
         pillars_text = sections.get('pillars', '')
         if pillars_text and len(pillars_text) > 100:

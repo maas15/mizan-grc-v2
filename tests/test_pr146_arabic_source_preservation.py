@@ -3619,3 +3619,45 @@ def test_gap_repair_reuses_only_the_active_requests_owned_advisory_snapshot(
         facts = json.loads(prompt.split('GAP_SOURCE_INPUTS_JSON:\n')[1].splitlines()[0])
         assert facts['advisory_gaps'] == ([assessment] if has_assessment else [])
         assert facts['reported_controls'] == ['التشفير']
+
+
+@pytest.mark.parametrize('source,grounded', [
+    ('تربط الحوكمة قرارات المالك والمزود بمسارات مساءلة وأدلة اعتماد شهرية.\n\n'
+     'تربط المرونة اختبارات التعافي بمستوى الخدمة والأثر على العمليات عند الانقطاع.', True),
+    ('تقرر اللجنة تأجيل الإطلاق حتى يعتمد مالك الخدمة نتائج اختبار التحويل. '
+     'يقلل اختبار التعافي زمن التوقف عند انقطاع الخدمة.', True),
+    ('تقرر اللجنة تأجيل الإطلاق حتى يعتمد مالك الخدمة نتائج اختبار التحويل.', False),
+    ('يقلل اختبار التعافي زمن التوقف عند انقطاع الخدمة.', False),
+    ('مأسسة الحوكمة وتعزيز المرونة بالتصميم هدف منهجي مذكور في هذا العرض.', False),
+    ('### تقرر اللجنة إجراء اختبار التعافي وتوثيق نتائج القرار وخفض أثر الانقطاع على الخدمة\n'
+     '| قرارات المالك والمساءلة | اختبار التعافي والأثر على العمليات |', False),
+    ('قرار اعتماد الحوكمة المالك المساءلة سجل التوثيق نتائج العمل. '
+     'الأثر على العمليات اختبار استعادة الاستمرارية عند انقطاع الخدمة.', False),
+    ('مقدمة موجزة.\n\n<!-- تقرر اللجنة التفعيل بناء على نتائج الاختبار. '
+     'يخفض اختبار التعافي أثر الانقطاع على الخدمات. -->', False),
+])
+def test_arabic_consulting_register_requires_decision_and_consequence_in_narrative(
+        structural_application, source, grounded):
+    app = structural_application
+    sections = {'pillars': source}
+    _, issues = app._audit_doc_quality(sections, 'technical', 'ar', 'consulting')
+    assert ('consulting_register_missing' not in issues) == grounded
+    # Thin content keeps its feedback. Even a stale flag cannot create facts.
+    app._targeted_section_repair(sections, ['consulting_register_missing'], 'technical',
+                                 'ar', 'cyber', 'NCA ECC', 'الجهة', '', '', 'consulting')
+    assert sections['pillars'] == source
+    assert ('consulting_register_missing' not in app._audit_doc_quality(
+        sections, 'technical', 'ar', 'consulting')[1]) == grounded
+
+
+def test_english_technical_consulting_register_keeps_existing_repair(structural_application):
+    app = structural_application
+    sections = {'pillars': 'The existing service material records the options reviewed in the workshop '
+                           'and the notes furnished to senior leadership for discussion.'}
+    assert 'consulting_register_missing' in app._audit_doc_quality(
+        sections, 'technical', 'en', 'consulting')[1]
+    app._targeted_section_repair(sections, ['consulting_register_missing'], 'technical',
+                                 'en', 'cyber', 'NCA ECC', 'Sample', '', '', 'consulting')
+    assert 'Consulting Insight:' in sections['pillars']
+    assert 'consulting_register_missing' not in app._audit_doc_quality(
+        sections, 'technical', 'en', 'consulting')[1]
