@@ -43403,6 +43403,62 @@ def _pr146_confidence_rows_preserved(original, candidate):
     return True
 
 
+def _pr146_repair_environment_placeholders(source, context):
+    """Resolve only bound missing values before capturing the native environment source."""
+    from release_engine_v3.pr146_environment_placeholders import (
+        environment_placeholders, plan_environment_repairs, verification_actions, verification_prompt,
+    )
+    slots = environment_placeholders(source)
+    if not slots:
+        return source
+    requested = _pr146_requested_framework_snapshot(context)
+    selected = requested if requested is not None else _prcy29_collect_known_framework_ids(context.get('frameworks'))
+    display = {code: names[0] for code, names in _PRCY29_FRAMEWORK_TEXT_TOKENS}
+    facts = {key: context.get(key) for key in ('org_name', 'sector', 'scope')}
+    facts['frameworks'] = '، '.join(display[code] for code in selected if code in display)
+    try:
+        replacements, pending = plan_environment_repairs(slots, facts)
+        if pending:
+            try:
+                raw = generate_ai_content(verification_prompt(pending), language='ar',
+                                          task_type='generate', content_type='strategy')
+            except TokenQuotaExceededError:
+                raise
+            except RuntimeError:
+                raise ValueError('environment_placeholder_provider_failed') from None
+            replacements.update(verification_actions(raw, pending))
+        candidate = source
+        for slot in reversed(slots):
+            candidate = candidate[:slot['start']] + replacements[slot['id']] + candidate[slot['end']:]
+        if environment_placeholders(candidate):
+            raise ValueError('environment_placeholder_still_unresolved')
+    except ValueError as exc:
+        error = RepairError(str(exc))
+        error.section = 'environment'
+        raise error from None
+    print(f'[ENVIRONMENT-SOURCE-REPAIR] fields={len(slots)} verification_actions={len(pending)}', flush=True)
+    return candidate
+
+
+def _unresolved_placeholder_response(hits, lang):
+    sections = [key for key, _ in hits]
+    names = ', '.join(sections)
+    print(f'[STRATEGY-GATE] save_decision=BLOCKED reason=unresolved_placeholders '
+          f'sections={sections}', flush=True)
+    return jsonify({
+        'success': False, 'strategy_id': None, 'placeholder_sections': sections,
+        'error': (
+            f'Unresolved placeholder text ("Not specified" / "غير محدد") '
+            f'remains in regulatory or rationale sections: {names}. '
+            'Please complete framework / org profile selection and regenerate.'
+            if lang == 'en' else
+            f'توجد نصوص نائبة غير محلولة ("Not specified" / "غير محدد") '
+            f'في أقسام تنظيمية أو مبررات: {names}. '
+            'يُرجى استكمال اختيار الإطار التنظيمي / ملف المنظمة وإعادة التوليد.'
+        ),
+    }), 422
+
+
 def _pr146_complete_provider_environment(source, profile, frameworks):
     """Request missing environmental evidence and append it to the provider's source."""
     display = {code: names[0] for code, names in _PRCY29_FRAMEWORK_TEXT_TOKENS}
@@ -67724,6 +67780,15 @@ RAW STRATEGY TO ENHANCE:
         # not a per-gap implementation guide. Injecting guides here would undo the
         # board-level synthesis and reintroduce technical step-by-step content.
         if _canonical_provider_contract and not is_board_summary:
+            if sections.get('environment'):
+                try:
+                    sections['environment'] = _pr146_repair_environment_placeholders(
+                        sections['environment'], _provider_contract_context)
+                except TokenQuotaExceededError as exc:
+                    return _strategy_quota_response(exc)
+                except RepairError as exc:
+                    print(f'[ENVIRONMENT-SOURCE-REPAIR] refused={exc}', flush=True)
+                    return _unresolved_placeholder_response([('environment', 'missing_value')], lang)
             # Capture the provider's sections before legacy enrichers replace their facts.
             _provider_evidence_sources = {
                 key: sections[key] for key in ('environment', 'confidence', 'kpis')
@@ -69316,30 +69381,16 @@ The confidence score is based on a comprehensive assessment of the organization'
             if not _txt:
                 continue
             for _pat in _placeholder_patterns:
+                if _canonical_provider_contract and _sec_key == 'environment' and _pat == r'غير محدد':
+                    from release_engine_v3.pr146_environment_placeholders import environment_placeholders
+                    if environment_placeholders(_txt):
+                        _placeholder_section_hits.append((_sec_key, 'missing_environment_value'))
+                    continue
                 if _ph_re.search(_pat, _txt, _ph_re.IGNORECASE):
                     _placeholder_section_hits.append((_sec_key, _pat))
                     break
         if doc_subtype != 'board' and _placeholder_section_hits:
-            _sec_names = ', '.join(h[0] for h in _placeholder_section_hits)
-            print(f"[STRATEGY] Refusing save — unresolved placeholders in: "
-                  f"{_placeholder_section_hits}", flush=True)
-            print(f"[STRATEGY-GATE] save_decision=BLOCKED "
-                  f"reason=unresolved_placeholders "
-                  f"sections={[h[0] for h in _placeholder_section_hits]}", flush=True)
-            return jsonify({
-                'success': False,
-                'strategy_id': None,
-                'error': (
-                    f'Unresolved placeholder text ("Not specified" / "غير محدد") '
-                    f'remains in regulatory or rationale sections: {_sec_names}. '
-                    'Please complete framework / org profile selection and regenerate.'
-                    if lang == 'en' else
-                    f'توجد نصوص نائبة غير محلولة ("Not specified" / "غير محدد") '
-                    f'في أقسام تنظيمية أو مبررات: {_sec_names}. '
-                    'يُرجى استكمال اختيار الإطار التنظيمي / ملف المنظمة وإعادة التوليد.'
-                ),
-                'placeholder_sections': [h[0] for h in _placeholder_section_hits],
-            }), 422
+            return _unresolved_placeholder_response(_placeholder_section_hits, lang)
         # ──────────────────────────────────────────────────────────────────────
         # ─────────────────────────────────────────────────────────────────────
         # ─────────────────────────────────────────────────────────────────────
