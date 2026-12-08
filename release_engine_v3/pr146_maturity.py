@@ -287,38 +287,114 @@ class ProjectionError(ValueError):
     """A safe code with no provider text."""
 
 
-def _linked_evidence(source, addition, frameworks):
+def _evidence_sources(source, frameworks):
     from release_engine_v3.pr146_confidence_evidence import bound_confidence_risk_rows, _success_factors
     from release_engine_v3.pr146_source_traceability import _frameworks
 
+    refs = {}
+    for row in bound_confidence_risk_rows(source) or []:
+        refs['risk:' + row[0]] = (row[1], row[4])
+    for factor in _success_factors(source):
+        refs['factor:' + factor['number']] = (factor['description'],)
+    for name in _frameworks(frameworks):
+        if not name.startswith('unrecognized_framework:'):
+            refs['framework:' + name] = (name,)
+    return refs
+
+
+def _links_to(condition, reference, texts):
     def pairs(text):
         words = re.findall(r'[a-z0-9\u0621-\u064a]+', _normal(text))
         return {(left, right) for left, right in zip(words, words[1:])
                 if max(len(left), len(right)) >= 4}
 
-    # A verification condition must identify an actual source action/factor or
-    # selected control framework. Comparing the condition alone prevents an
-    # echoed current-level statement from serving as evidence.
+    if reference.startswith('framework:'):
+        return bool(re.search(r'(?<![a-z0-9])' + re.escape(_normal(texts[0])) + r'(?![a-z0-9])',
+                              _normal(condition)))
+    linked = pairs(condition)
+    return any(linked & pairs(text) for text in texts)
+
+
+def _linked_evidence(source, addition, frameworks):
     condition = _CONDITION.search(_normal(addition))
-    if not condition:
-        return False
-    supporting = _normal(addition)[condition.start():]
-    linked = pairs(supporting)
-    names = [value for row in (bound_confidence_risk_rows(source) or []) for value in (row[1], row[4])]
-    names += [item['description'] for item in _success_factors(source)]
-    if any(linked & pairs(name) for name in names):
-        return True
-    for framework in _frameworks(frameworks):
-        if not framework.startswith('unrecognized_framework:') and re.search(
-                r'(?<![a-z0-9])' + re.escape(_normal(framework)) + r'(?![a-z0-9])', supporting):
-            return True
-    return False
+    return bool(condition and any(
+        _links_to(_normal(addition)[condition.start():], key, texts)
+        for key, texts in _evidence_sources(source, frameworks).items()))
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ProjectionError('maturity_projection_invalid_response:duplicate_field')
+    return obj
+
+
+def _structured_projection(reply, old, refs):
+    """Turn one provider-authored target and one cited future condition into prose."""
+    if reply.startswith('```'):
+        fence = re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n```', reply, re.I | re.S)
+        if not fence:
+            raise ProjectionError('maturity_projection_invalid_response:fence')
+        reply = fence[1].strip()
+    try:
+        proposal = json.loads(reply, object_pairs_hook=_unique_fields, parse_float=Decimal)
+    except (json.JSONDecodeError, RecursionError):
+        raise ProjectionError('maturity_projection_invalid_response:json') from None
+    if not isinstance(proposal, dict) or set(proposal) != {
+            'target_level', 'horizon_months', 'intent', 'evidence_ref', 'verification_condition'}:
+        raise ProjectionError('maturity_projection_invalid_response:fields')
+
+    level = proposal['target_level']
+    if type(level) not in (int, Decimal) or not 1 <= level <= 5:
+        raise ProjectionError('maturity_projection_invalid_response:target_level')
+    months = proposal['horizon_months']
+    if (not isinstance(months, list) or len(months) != 2 or any(type(v) is not int for v in months)
+            or not 12 <= months[0] <= months[1] <= 24):
+        raise ProjectionError('maturity_projection_incomplete:horizon_out_of_range')
+    intent = proposal['intent']
+    if intent not in ('progress', 'interim', 'sustain', 'interim_sustain'):
+        raise ProjectionError('maturity_projection_invalid_response:intent')
+    if len(old.current) == 1 and (level == next(iter(old.current))) != (intent in ('sustain', 'interim_sustain')):
+        raise ProjectionError('maturity_projection_source_conflict:intent_baseline')
+
+    ref, condition = proposal['evidence_ref'], proposal['verification_condition']
+    if not isinstance(ref, str) or ref not in refs:
+        raise ProjectionError('maturity_projection_incomplete:evidence_ref')
+    if not isinstance(condition, str) or not 24 <= len(condition) <= 420:
+        raise ProjectionError('maturity_projection_invalid_response:condition')
+    condition = condition.strip().rstrip('.').strip()
+    normal = _normal(condition)
+    if (not re.search(r'[\u0621-\u064a]', normal) or re.search(r'[\r\n#|`<>{}\[\]؛;!?؟]|\.(?!\d)', condition)
+            or re.search(r'(?:الثقة|ثقة|confidence)|(?:المستوى|مستوى|للمستوى|النضج) ' + _VALUE, normal)
+            or re.search(r'ال(?:نضج|مستوى) (?:الحالي|الراهن|المستهدف)', normal)
+            or _CURRENT.search(normal) or _TARGET.search(normal) or _DURATION.search(normal)
+            or _PLACEHOLDER.search(normal) or re.search(r'(?:سبق ان|تم بالفعل|تحقق بالفعل|اكتمل بالفعل)', normal)):
+        raise ProjectionError('maturity_projection_invalid_response:condition_content')
+    grounded = _links_to(condition, ref, refs[ref])
+    if grounded and ref.startswith('framework:'):
+        # A framework code printed beside an unrelated test is not proof of
+        # this organisation's progress. Bind the condition to actual source work.
+        grounded = any(_links_to(condition, key, texts) for key, texts in refs.items()
+                       if not key.startswith('framework:'))
+    if not _has_evidence('بشرط ' + normal) or not grounded:
+        raise ProjectionError('maturity_projection_incomplete:condition_evidence')
+
+    prefix = 'كهدف مرحلي، ' if intent in ('interim', 'interim_sustain') else ''
+    sustain = ' لاستدامة المستوى الحالي' if intent in ('sustain', 'interim_sustain') else ''
+    start, end = months
+    horizon = str(start) if start == end else f'{start} إلى {end}'
+    level_text = format(Decimal(level), 'f')
+    return f'{prefix}مستوى النضج المستهدف هو المستوى {level_text} خلال {horizon} شهراً{sustain}، بشرط {condition}.'
 
 
 def append_projection(source, reply, frameworks=()):
     """Only authenticated prose may follow the exact immutable source."""
     old = projection_facts(source)
     addition = reply.strip()
+    if addition.startswith(('{', '[', '```')):
+        if len(addition) > 2000:
+            raise ProjectionError('maturity_projection_invalid_response:length')
+        addition = _structured_projection(addition, old, _evidence_sources(source, frameworks))
     # A model sometimes quotes an exact source maturity sentence before its
     # proposed addition. Never strip a paraphrase, a score or a table.
     excerpts = set()
@@ -342,58 +418,69 @@ def append_projection(source, reply, frameworks=()):
     proposed = projection_facts(addition)
     if old.unknown_target:
         raise ProjectionError('maturity_projection_source_target_unbound')
-    if (len(old.current) != 1 or proposed.current and proposed.current != old.current
-            or proposed.unknown_target or len(proposed.milestones) != 1):
-        raise ProjectionError('maturity_projection_source_conflict')
+    if len(old.current) != 1:
+        reason = 'source_current_missing' if not old.current else 'source_current_multiple'
+        raise ProjectionError('maturity_projection_source_conflict:' + reason)
+    if proposed.current and proposed.current != old.current:
+        raise ProjectionError('maturity_projection_source_conflict:current_changed')
+    if proposed.unknown_target:
+        raise ProjectionError('maturity_projection_source_conflict:unbound_proposed_target')
+    if len(proposed.milestones) != 1:
+        reason = 'target_missing' if not proposed.milestones else 'multiple_targets'
+        raise ProjectionError('maturity_projection_source_conflict:' + reason)
     goal = proposed.milestones[0]
     current = next(iter(old.current))
     if not goal.in_window:
-        raise ProjectionError('maturity_projection_incomplete')
+        reason = 'horizon_missing' if not goal.times else 'horizon_out_of_range_or_ambiguous'
+        raise ProjectionError('maturity_projection_incomplete:' + reason)
     in_window = [prior for prior in old.milestones if prior.in_window]
-    if not old.consistent(current) or not all(_compatible(p, goal) for p in old.milestones):
-        raise ProjectionError('maturity_projection_source_conflict')
+    if not old.consistent(current):
+        raise ProjectionError('maturity_projection_source_conflict:source_chronology')
+    if not all(_compatible(p, goal) for p in old.milestones):
+        raise ProjectionError('maturity_projection_source_conflict:source_level_order')
     if in_window:
         if not any(p.level == goal.level and p.times == goal.times for p in in_window):
-            raise ProjectionError('maturity_projection_source_conflict')
+            raise ProjectionError('maturity_projection_source_conflict:source_horizon_changed')
     elif any(p.times for p in old.milestones):
         proposed_start, proposed_end = next(iter(goal.times))
         for prior in old.milestones:
             for start, end in prior.times:
-                if not goal.interim or not (end < proposed_start or proposed_end < start):
-                    raise ProjectionError('maturity_projection_source_conflict')
-    if (not goal.evidence or not _linked_evidence(source, addition, frameworks)
-            or goal.level < current or goal.level == current and not goal.sustaining):
-        raise ProjectionError('maturity_projection_incomplete')
+                if not goal.interim:
+                    raise ProjectionError('maturity_projection_source_conflict:interim_not_declared')
+                if not (end < proposed_start or proposed_end < start):
+                    raise ProjectionError('maturity_projection_source_conflict:interim_horizons_overlap')
+    if goal.level < current or goal.level == current and not goal.sustaining:
+        raise ProjectionError('maturity_projection_incomplete:non_progressing_target')
+    if not goal.evidence or not _linked_evidence(source, addition, frameworks):
+        raise ProjectionError('maturity_projection_incomplete:verification_not_grounded')
     gap = '\r\n\r\n' if '\r\n' in source else '\n\n'
     return source + gap + addition
 
 
 def projection_prompt(source, context):
-    from release_engine_v3.pr146_confidence_evidence import bound_confidence_risk_rows
     # Provide specific evidence for this organisation without requesting other
     # rows or sections again. Existing target and time facts outrank examples.
     prior = [line.strip() for line in source.splitlines() if line.strip()
              and not line.lstrip().startswith('|') and (
                  'نضج' in line or 'مستوى' in line or 'المستهدف' in line or _DURATION.search(_normal(line)))]
-    risks = bound_confidence_risk_rows(source) or []
+    refs = _evidence_sources(source, context.get('frameworks'))
     facts = projection_facts(source)
     bound_milestones = [
         {'level': str(m.level), 'horizons_months': sorted(m.times)}
         for m in facts.milestones
     ]
     return (
-        'استكمل فقرة مسار النضج فقط في قسم تقييم الثقة والمخاطر. أعد فقرة عربية واحدة بلا عنوان أو جدول. '
-        'احتفظ بكل مستوى حالي أو مستهدف أو مدة صريحة في المصدر، وارجع إلى نضج المنظمة المرسل عند الحاجة. '
-        'لا تكرر نص المصدر أو درجة الثقة. إذا وُجد هدف في الأفق المطلوب فالتزم بمستواه ومدته كما وردا. '
-        'إذا كانت المعالم الموقّتة كلها خارج الأفق، صف الإضافة صراحة بعبارة «هدف مرحلي»، '
-        'واجعل مستواها بين المستوى الحالي وأي معلم لاحق، وبما لا يقل عن أي معلم سابق. '
-        'اعتمد معالم النضج الواردة في source_milestones. مواعيد الاختبارات ومراجعة الضوابط '
-        'ومدة الاستراتيجية العامة لا تغيّر أفق التوقع المطلوب. '
-        'اكتب صراحة «مستوى النضج المستهدف» مع رقم من 1 إلى 5 أو اسم الدرجة، واذكر أفقاً بين 12 و24 شهراً. '
-        'اربط التقدم بشرط تنفيذي قابل للاختبار يتصل بخطر أو مبادرة لدى الجهة، '
-        'واقتبس في الشرط عبارة قصيرة من الإجراء الأصلي أو اذكر إطار العمل المختار المطبق عليه. '
-        'وسمّ دليلاً محدداً يمكن فحصه للتحقق عند نهاية المدة. لا تغير درجة الثقة ولا تدّع أن الهدف قد تحقق.\n'
+        'استكمل فقرة مسار النضج فقط في قسم تقييم الثقة والمخاطر. أرجع كائن JSON واحداً بالمفاتيح الخمسة التالية. '
+        'target_level رقم المستوى المستهدف من 1 إلى 5. horizon_months مصفوفة من عددين صحيحين بين 12 و24، '
+        'تتساوى قيمتاهما للموعد المحدد. intent يساوي progress للتقدم، أو interim لهدف مرحلي قبل أو بعد معلم '
+        'خارج الأفق، أو sustain للحفاظ على المستوى الحالي، أو interim_sustain للحفاظ عليه كهدف مرحلي. '
+        'اختر evidence_ref من evidence_sources حرفياً. verification_condition عبارة عربية واحدة تصف شرطاً '
+        'مستقبلياً قابلاً للتحقق ودليله، تقتبس كلمتين متتاليتين على الأقل من الخطر أو المعالجة أو عامل النجاح '
+        'المحدد. عند اختيار إطار، اذكر اسمه وعبارة من الإجراء أو العامل الأصلي الذي ستتحقق منه. '
+        'لا تذكر مستوى أو موعداً أو درجة ثقة في هذا الحقل. '
+        'التزم بالمستوى والمدة إذا وُجد هدف في الأفق المطلوب. اجعل الهدف المرحلي متسقاً مع جميع معالم المصدر. '
+        'لا تضف مفاتيح أخرى أو نصاً خارج JSON.\n'
         + json.dumps({'request': context, 'maturity_source': prior, 'source_milestones': bound_milestones,
-                      'risk_evidence': [
-            {'risk': row[1], 'treatment': row[4]} for row in risks[:3]]}, ensure_ascii=False, default=str)
+                      'source_current_levels': sorted(str(v) for v in facts.current),
+                      'evidence_sources': refs}, ensure_ascii=False, default=str)
     )

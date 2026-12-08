@@ -15861,7 +15861,8 @@ def _resolve_provider_timeout_excs(provider: str):
     return tuple(excs)
 
 
-def generate_ai_content(prompt, language='en', task_type='generate', content_type=None):
+def generate_ai_content(prompt, language='en', task_type='generate', content_type=None, *,
+                        structured_maturity=False):
     """Generate content using the user's preferred AI provider.
     
     Args:
@@ -16097,7 +16098,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    if not _json_quality_review:
+    if not (_json_quality_review or structured_maturity):
         system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
@@ -16116,7 +16117,13 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "- BIG-4 TONE: Write as a Deloitte/PwC Senior Partner. "
         "Every sentence must carry strategic weight. No filler text. No redundant summaries."
     )
-    if _json_quality_review:
+    if structured_maturity:
+        system_prompt += (
+            "\n\nReturn exactly one valid JSON object with the requested maturity target, horizon, "
+            "intent, source reference and verification condition. Do not reproduce the existing "
+            "document, its score, example text or any text outside that object."
+        )
+    elif _json_quality_review:
         system_prompt += (
             "\n\nQUALITY REVIEW OUTPUT CONTRACT:\n"
             "Return exactly one complete, valid JSON object. Do not use Markdown "
@@ -16258,7 +16265,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         # Markdown repair can insert literal newlines inside quoted table
         # excerpts or strip JSON closing braces as "footer" prose. Preserve
         # structured review output for the endpoint's schema validator.
-        result = result.strip() if _json_quality_review else clean_ai_response(result)
+        json_reply = _json_quality_review or (structured_maturity and result.lstrip().startswith(('{', '[', '```')))
+        result = result.strip() if json_reply else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -62504,9 +62512,11 @@ def ai_repair_strategy_section(
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
+    structured_maturity = canonical_confidence and maturity_projection_source is not None
+    response_options = {'structured_maturity': True} if structured_maturity else {}
     try:
         raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
-                                  task_type="generate", content_type="strategy")
+                                  task_type="generate", content_type="strategy", **response_options)
     except TokenQuotaExceededError:
         # Account exhaustion is terminal, not malformed provider content or
         # a transient provider outage. Keep its typed cause intact.
@@ -62533,7 +62543,8 @@ def ai_repair_strategy_section(
         setattr(_re, 'section', section_key)
         raise _re
 
-    cleaned = _ai_repair_strip_html_and_trace(raw or "")
+    json_reply = structured_maturity and (raw or "").lstrip().startswith(('{', '[', '```'))
+    cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
     if not cleaned or len(cleaned) < 40:
         raise RepairError(
             f"ai_repair[{section_key}]: AI returned empty/insufficient content"

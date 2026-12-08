@@ -2700,6 +2700,134 @@ def test_maturity_date_elsewhere_or_unknown_declared_target_cannot_be_borrowed(
     assert sections == before
 
 
+def _bounded_maturity_reply(**changes):
+    import json
+    obj = {'target_level': 3, 'horizon_months': [18, 18], 'intent': 'interim',
+           'evidence_ref': 'risk:1',
+           'verification_condition': 'اجتياز اختبار استعادة الخدمة وتوثيق نتائجه في سجل المراجعة المعتمد'}
+    return json.dumps(dict(obj, **changes), ensure_ascii=False)
+
+
+def test_bounded_maturity_reaches_provider_with_json_system_contract(monkeypatch, tmp_path):
+    import socket
+    monkeypatch.setattr(socket.socket, 'connect', lambda *a, **kw: pytest.fail('Unexpected network call'))
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dispatch.sqlite'))
+    monkeypatch.setenv('ADMIN_PASSWORD', secrets.token_urlsafe(32))
+    monkeypatch.setenv('SECRET_KEY', secrets.token_urlsafe(32))
+    import app as application
+    source = _structural_confidence_fixture(trajectory=False)
+    sections, calls = {'confidence': source}, []
+    monkeypatch.setattr(application, 'get_ai_provider', lambda task_type: 'anthropic')
+
+    def provider(system, prompt, language):
+        calls.append((system, prompt))
+        assert language == 'ar' and 'مستوى النضج الحالي تطويري' in prompt
+        assert 'exactly one valid JSON object' in system and 'MARKDOWN TABLE FORMATTING' not in system
+        return '```json\n' + _bounded_maturity_reply(intent='progress') + '\n```'
+
+    monkeypatch.setattr(application, '_generate_anthropic', provider)
+    with application.app.test_request_context('/'):
+        assert _run_structural_repair(application, sections, 'confidence', _contract_context())
+    assert len(calls) == 1 and sections['confidence'].startswith(source + '\n\nمستوى النضج المستهدف')
+
+
+@pytest.mark.parametrize('envelope,changes,required', [
+    ('json', {}, 'كهدف مرحلي، مستوى النضج المستهدف هو المستوى 3 خلال 18 شهراً'),
+    ('fenced', {'target_level': 3.5, 'horizon_months': [12, 24]},
+     'كهدف مرحلي، مستوى النضج المستهدف هو المستوى 3.5 خلال 12 إلى 24 شهراً'),
+    ('json', {'target_level': 2, 'intent': 'interim_sustain'},
+     'كهدف مرحلي، مستوى النضج المستهدف هو المستوى 2 خلال 18 شهراً لاستدامة المستوى الحالي'),
+    ('json', {'evidence_ref': 'framework:NCA DCC',
+              'verification_condition': 'توثيق نتائج تدقيق ضوابط NCA DCC ومراجعة أدلة النسخ الاحتياطي في سجل المراجعة'},
+     'توثيق نتائج تدقيق ضوابط NCA DCC'),
+    ('json', {'evidence_ref': 'factor:1',
+              'verification_condition': 'مراجعة سجل متابعة أدلة الخدمة وتوثيق عينة التحقق في تقرير المراجعة'},
+     'مراجعة سجل متابعة أدلة الخدمة'),
+])
+def test_bounded_maturity_response_uses_one_cited_target_and_exact_source(
+        structural_application, monkeypatch, envelope, changes, required):
+    import json
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+
+    source = (_structural_confidence_fixture(trajectory=False).replace('78%', '62%')
+              + '\n\nنستهدف المستوى الرابع خلال ٣٦ شهراً.').replace('\n', '\r\n')
+    calls, sections = [], {'confidence': source}
+    reply = _bounded_maturity_reply(**changes)
+    if envelope == 'fenced':
+        reply = '```json\n' + reply + '\n```'
+
+    def provider(prompt, **kwargs):
+        metadata = json.loads(prompt.split('\n', 1)[1])
+        assert kwargs['structured_maturity'] and kwargs['content_type'] == 'strategy'
+        assert metadata['source_current_levels'] == ['2']
+        assert metadata['source_milestones'] == [{'level': '4', 'horizons_months': [[36, 36]]}]
+        assert 'اختبار استعادة الخدمة' in metadata['evidence_sources']['risk:1'][1]
+        assert 'إطار' in prompt and 'verification_condition' in prompt
+        calls.append(prompt)
+        return reply
+
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
+    assert _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert sections['confidence'].startswith(source + '\r\n\r\n')
+    addition = sections['confidence'][len(source):]
+    assert required in addition and addition.count('مستوى النضج المستهدف') == 1
+    assert not _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    doc = CanonicalStrategyDocument()
+    assert bind_provider_confidence(sections['confidence'], 'ar', doc) == sections['confidence']
+    assert doc.confidence_score == '62%' and len(doc.risk_register) == 6 and len(calls) == 1
+
+
+@pytest.mark.parametrize('reply,reason', [
+    (_bounded_maturity_reply(target_level=True), 'target_level'),
+    (_bounded_maturity_reply(target_level=6), 'target_level'),
+    (_bounded_maturity_reply(horizon_months=[6, 18]), 'horizon_out_of_range'),
+    (_bounded_maturity_reply(intent='third-stage'), 'intent'),
+    (_bounded_maturity_reply(target_level=2), 'intent_baseline'),
+    (_bounded_maturity_reply(intent='sustain'), 'intent_baseline'),
+    (_bounded_maturity_reply(intent='progress'), 'interim_not_declared'),
+    (_bounded_maturity_reply(evidence_ref='risk:90'), 'evidence_ref'),
+    (_bounded_maturity_reply(evidence_ref='framework:ISO 9001'), 'evidence_ref'),
+    (_bounded_maturity_reply(verification_condition='مراجعة سجلات المحاصيل الزراعية وتوثيق حصاد الحقول في التقرير'), 'condition_evidence'),
+    (_bounded_maturity_reply(evidence_ref='framework:NCA DCC', verification_condition='توثيق سجلات حصاد الحقول وفق NCA DCC واعتماد تقرير التفتيش الزراعي'), 'condition_evidence'),
+    (_bounded_maturity_reply(verification_condition='توثيق اختبار استعادة الخدمة مع إعلان أن مستوى النضج الحالي هو الرابع'), 'condition_content'),
+    (_bounded_maturity_reply(verification_condition='توثيق اختبار استعادة الخدمة والوصول للمستوى الخامس قبل اعتماد التقرير'), 'condition_content'),
+    (_bounded_maturity_reply(verification_condition='توثيق اختبار استعادة الخدمة ورفع درجة الثقة إلى تسعين بالمئة'), 'condition_content'),
+    (_bounded_maturity_reply(verification_condition='توثيق اختبار استعادة الخدمة خلال 9 أشهر ومراجعة نتائج الاختبار'), 'condition_content'),
+    (_bounded_maturity_reply(verification_condition='توثيق اختبار استعادة الخدمة في السجل. اكتمل بالفعل تشغيل الخدمة'), 'condition_content'),
+    (_bounded_maturity_reply(current_level=5), 'fields'),
+    (_bounded_maturity_reply().replace('"target_level": 3', '"target_level": 4, "target_level": 3'), 'duplicate_field'),
+    (_bounded_maturity_reply() + ' trailing text', 'json'),
+])
+def test_bounded_maturity_refuses_unauthorized_target_or_unbound_evidence(
+        structural_application, monkeypatch, reply, reason):
+    source = _structural_confidence_fixture(trajectory=False) + '\n\nنستهدف المستوى الرابع خلال ٣٦ شهراً.'
+    sections = {'confidence': source}
+    calls = []
+    monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **kw: calls.append(1) or reply)
+    with pytest.raises(structural_application.RepairError) as error:
+        _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    assert str(error.value).endswith(':' + reason)
+    assert not any('\u0600' <= char <= '\u06ff' for char in str(error.value))
+    assert sections == {'confidence': source} and len(calls) == 1
+
+
+@pytest.mark.parametrize('source,reply,reason', [
+    ('نستهدف المستوى الرابع خلال ٣٦ شهراً.', _projection_reply(), 'source_current_missing'),
+    ('مستوى النضج الحالي الثاني. مستوى النضج الحالي الرابع.', _projection_reply(), 'source_current_multiple'),
+    ('مستوى النضج الحالي الثاني.', 'مستوى النضج الحالي الرابع. ' + _projection_reply(), 'current_changed'),
+    ('مستوى النضج الحالي الثاني.', 'خلال ثمانية عشر شهراً بشرط اختبار استعادة الخدمة وتوثيق نتائجه.', 'target_missing'),
+    ('مستوى النضج الحالي الثاني.', _projection_reply() + ' نستهدف المستوى الخامس خلال ٣٦ شهراً.', 'multiple_targets'),
+    ('مستوى النضج الحالي الثاني. نستهدف المستوى الثالث خلال ٢٤ شهراً.', _projection_reply(), 'source_horizon_changed'),
+])
+def test_maturity_plain_response_diagnostics_distinguish_source_and_reply(source, reply, reason):
+    from release_engine_v3.pr146_maturity import ProjectionError, append_projection
+    with pytest.raises(ProjectionError) as error:
+        append_projection(source, reply, ['nca_ecc'])
+    assert str(error.value).endswith(':' + reason)
+
+
 def _interim_projection(level='الثالث', horizon='١٨ شهراً'):
     return ('كهدف مرحلي ضمن مسار النضج، ' + _projection_reply(level, horizon))
 
