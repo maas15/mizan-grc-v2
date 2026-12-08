@@ -665,7 +665,9 @@ def test_same_control_scope_and_equation_with_two_titles_cannot_be_reprinted_int
             source, 'ar', lambda **kwargs: pytest.fail('No missing value or new denominator to request'))
 
 
-def test_new_main_table_plans_independent_measures_and_reuses_first_guides(structural_application, monkeypatch):
+@pytest.mark.parametrize('supplied', [[], ['1', '2']])
+def test_new_main_table_requests_guides_by_validated_rows_and_reuses_supplied_guides(
+        structural_application, monkeypatch, supplied):
     app = structural_application
     full = _structural_sections()['kpis']
     main, _, _ = full.partition('### أدلة تقييم مؤشرات الأداء')
@@ -673,12 +675,14 @@ def test_new_main_table_plans_independent_measures_and_reuses_first_guides(struc
     calls = []
     def provider(prompt, **kwargs):
         if not calls:
-            assert 'خطة الجدول الجديد' in prompt and 'دليلي أول مؤشرين' in prompt
-            assert 'لا تُعد إرسال أدلة تقييم المؤشرات' not in prompt
+            assert 'خطة الجدول الجديد' in prompt and 'اختم الرد بعد آخر صف في الجدول' in prompt
+            assert '#### دليل تقييم المؤشر رقم N' not in prompt
             assert 'اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد' in prompt
             assert 'موقع استضافة متحقق منه' in prompt
-            calls.append(['1', '2'])
-            return main + '\n### أدلة تقييم مؤشرات الأداء\n\n' + blocks['1'] + '\n\n' + blocks['2']
+            calls.append(supplied)
+            if supplied:
+                return main + '\n### أدلة تقييم مؤشرات الأداء\n\n' + '\n\n'.join(blocks[i] for i in supplied)
+            return main
         requested = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
         ids = [row['row_num'] for row in requested]
         calls.append(ids)
