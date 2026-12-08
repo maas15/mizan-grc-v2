@@ -329,6 +329,18 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
         third_title = 'إدارة الهوية والوصول وحماية البيانات'
         sections['pillars'] = sections['pillars'].replace(
             '### الهوية وحماية البيانات', '### الركيزة 3: ' + third_title)
+        if localized_kpi_headings:
+            # A real source need not limit its preface to two paragraphs or
+            # leave a blank line before the table. Retain its follow-up too.
+            start = sections['pillars'].index('### الركيزة 3: ')
+            table = sections['pillars'].index('|', start)
+            notes = ('يراجع فريق الهوية حدود صلاحيات PAM قبل اعتماد العينة.\n\n'
+                     'يسجل مسؤول التدقيق قرار مراجعة هوية الخدمة في النظام.\n')
+            sections['pillars'] = sections['pillars'][:table] + notes + sections['pillars'][table:]
+            next_heading = sections['pillars'].index('\n### ', table)
+            sections['pillars'] = (sections['pillars'][:next_heading] +
+                                    '\nيتابع فريق المراجعة معالجة الاستثناءات بعد الاختبار.\n' +
+                                    sections['pillars'][next_heading:])
         catalog_name = 'غياب وظيفة CISO وهيكل حوكمة الأمن السيبراني'
         accepted_name = 'غياب سياسة الأمن السيبراني الموحدة للجهة'
         assert catalog_name in sections['gaps'] and catalog_name in sections['traceability']
@@ -501,6 +513,7 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
                            'تعكس مبررات التقييم', 'مستوى النضج الحالي', 'مسار تطور النضج'):
                 assert phrase in text, (route, phrase)
         _assert_native_pdf_third_pillar_heading(routes['pdf'].pdf_bytes, third_title)
+        _assert_native_pillar_narratives(routes, expected_source['pillars'])
         _assert_saved_framework_scope(routes['docx'].docx_bytes, routes['pdf'].pdf_bytes)
         _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
     for route, text in visible.items():
@@ -517,6 +530,109 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             assert PROVIDER_MARKER in normalized or "73-غيم" in normalized, route
         else:
             assert PROVIDER_MARKER in text, route
+
+
+def test_frozen_pillar_narrative_keeps_authored_subheadings_without_markdown_residue():
+    from professional_strategy_render import _frozen_pillar_blocks
+
+    header = schema_header_labels('pillar_initiatives', 'ar')
+    grid = '\n'.join(['| ' + ' | '.join(row) + ' |'
+                      for row in (header, ['---'] * len(header), ['x'] * len(header))])
+    markdown = ('### عنوان الركيزة\n\n**أثر الإجراء** مع PAM وservice_ID. <!-- trace:unit=test -->'
+                '\n---\n\n#### جدول المبادرات\n\n*السجل* مع _المالك_.\n' + grid +
+                '\n\n#### متابعة الدليل\n\nيراجع الفريق عمل المصادقة.')
+    table = {'preserved_frozen_provider': True}
+    block, = _frozen_pillar_blocks(markdown, [('جدول المبادرات', table)])
+    assert block == {'title': 'عنوان الركيزة', 'table': table,
+                     'paragraphs': ['أثر الإجراء مع PAM وservice_ID.', 'جدول المبادرات', 'السجل مع المالك.'],
+                     'trailing_paragraphs': ['متابعة الدليل', 'يراجع الفريق عمل المصادقة.']}
+
+
+def _assert_native_pillar_narratives(routes, source):
+    """Every source paragraph must be drawn once after its own heading and before its table."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from release_engine_v3.canonical_document import parse_saved_markdown_structure
+
+    parts, error = parse_saved_markdown_structure(source)
+    assert not error
+    pillars = {}
+    owner, side = None, 'before'
+    for part in parts:
+        if part['kind'] == 'heading':
+            owner = part['text'] if part['level'] == 3 else None
+            if owner:
+                pillars[owner] = {'before': [], 'after': []}
+                side = 'before'
+        elif part['kind'] == 'prose' and owner:
+            pillars[owner][side].append(part['text'])
+        elif part['kind'] == 'table':
+            side = 'after'
+    assert len(pillars) == 4 and all(item['before'] for item in pillars.values())
+
+    word = [event for event in Document(BytesIO(routes['docx'].docx_bytes)).iter_inner_content()
+            if isinstance(event, Table) or event.text.strip()]
+    table_headers = schema_header_labels('pillar_initiatives','ar')
+    for heading, item in pillars.items():
+        paragraphs = item['before']
+        index, = [n for n,event in enumerate(word) if isinstance(event,Paragraph) and event.text == heading]
+        assert [p.text for p in word[index+1:index+1+len(paragraphs)]] == paragraphs
+        table = word[index+1+len(paragraphs)]
+        assert isinstance(table, Table) and [c.text for c in table.rows[0].cells] == table_headers
+        after_table = index + 2 + len(paragraphs)
+        assert [p.text for p in word[after_table:after_table+len(item['after'])]] == item['after']
+
+    def locations(source):
+        words = source.split()
+        spellings = {}
+        def visual(start, stop):
+            if (start, stop) not in spellings:
+                phrase = reshape(' '.join(words[start:stop]))
+                spellings[start, stop] = {_pdf_cell_key(get_display(phrase, base_dir=d)) for d in ('R', 'L')}
+            return spellings[start, stop]
+        found = []
+        for index, (position, _) in enumerate(lines):
+            start = 0
+            for _, value in lines[index:index+len(words)]:
+                for stop in range(start+1, len(words)+1):
+                    if value in visual(start, stop):
+                        start = stop
+                        break
+                else:
+                    break
+                if start == len(words):
+                    found.append(position)
+                    break
+        return found
+
+    lines, tables = [], []
+    with fitz.open(stream=routes['pdf'].pdf_bytes, filetype='pdf') as doc:
+        for page in doc:
+            traces = page.get_texttrace()
+            for block in page.get_text('dict')['blocks']:
+                for line in block.get('lines', []):
+                    rect = fitz.Rect(line['bbox']) + (-.1, -.1, .1, .1)
+                    glyphs = [(x, chr(code)) for span in traces for code, glyph, (x,y), _ in span['chars']
+                              if glyph and rect.contains(fitz.Point(x, y))]
+                    visual = ''.join(char for _, char in sorted(glyphs))
+                    lines.append(((page.number, line['bbox'][1]), _pdf_cell_key(visual)))
+            for table in page.find_tables(strategy='lines').tables:
+                rows = table.extract()
+                if rows and [_pdf_cell_key(_pdf_logical_cell(c)) for c in rows[0]] == [
+                        _pdf_cell_key(h) for h in table_headers]:
+                    tables.append((page.number,table.bbox[1]))
+    lines.sort(key=lambda entry: entry[0])
+    for heading, item in pillars.items():
+        start, = locations(heading)
+        stop = min(position for position in tables if position > start)
+        for paragraph in item['before']:
+            position, = locations(paragraph)
+            assert start < position < stop, (heading, 'paragraph outside its own initiative block')
+            start = position
+        for paragraph in item['after']:
+            position, = locations(paragraph)
+            assert position > stop, (heading, 'follow-up precedes its initiative table')
+            stop = position
 
 
 def _assert_saved_framework_scope(word_bytes, pdf_bytes):

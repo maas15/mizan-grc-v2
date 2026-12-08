@@ -102,6 +102,58 @@ def _restore_provider_evidence(blocks, source, evidence_sections, lang):
         install('environment_context', _provider_evidence_flow(source['environment'], 'env'))
 
 
+def _frozen_pillar_blocks(markdown, tables):
+    """Bind the authored paragraphs to their own frozen heading and initiative table."""
+    from release_engine_v3.pr146_gap_guides import _lines, _tables
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+
+    # The binding compiler records the nearest level 3–6 heading at each
+    # table. Keep intervening subheadings and their narrative with the owning
+    # pillar instead of treating every subheading as a new pillar.
+    headings = list(re.finditer(r'(?m)^[ \t]*(#{1,6})[ \t]+([^\r\n]+)', markdown))
+    anchors = []
+    cursor = 0
+    for title, _ in tables:
+        while cursor < len(headings) and headings[cursor][2].strip() != title:
+            cursor += 1
+        if cursor == len(headings):
+            raise ValueError('provider_evidence_render:pillar_source_heading_missing')
+        primary = headings[cursor]
+        # A table introduced by a more specific subheading still belongs to
+        # the preceding pillar. Stop before an already-bound pillar.
+        if len(primary[1]) > 3:
+            lower = anchors[-1][1].end() if anchors else 0
+            for previous in reversed(headings[:cursor]):
+                if previous.start() < lower or len(previous[1]) < 3:
+                    break
+                if len(previous[1]) == 3:
+                    primary = previous
+                    break
+        anchors.append((primary, headings[cursor]))
+        cursor += 1
+
+    def prose(text):
+        visible = strip_markdown_residue(text)
+        visible = re.sub(r'(?<!\w)(_{1,2}|\*)(?=\S)([^\n]+?)(?<=\S)\1(?!\w)', r'\2', visible)
+        lines = [re.sub(r'^\s*#{1,6}\s+', '', line) for line in visible.splitlines()
+                 if not re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line)]
+        return [part.strip() for part in re.split(r'\n\s*\n', '\n'.join(lines)) if part.strip()]
+
+    result = []
+    columns = REL32_TABLE_SCHEMAS['pillar_initiatives']['columns']
+    for index, ((_, table), (primary, _)) in enumerate(zip(tables, anchors)):
+        end = anchors[index + 1][0].start() if index + 1 < len(anchors) else len(markdown)
+        body = markdown[primary.end():end]
+        grids = [item for item in _tables(_lines(body))
+                 if item.separator_valid and _provider_column_indices(list(item.header), columns) is not None]
+        if not grids:
+            raise ValueError('provider_evidence_render:pillar_source_table_missing')
+        result.append({'title': primary[2].strip(), 'paragraphs': prose(body[:grids[0].start]),
+                       'table': table, 'trailing_paragraphs': prose(body[grids[-1].end:])})
+    return result
+
+
 def _restore_frozen_provider_tables(model: Dict[str, Any]) -> Dict[str, Any]:
     """Restore validated source tables after legacy presentation enrichment.
 
@@ -147,13 +199,9 @@ def _restore_frozen_provider_tables(model: Dict[str, Any]) -> Dict[str, Any]:
         **(blocks.get('vision_objectives') or {}),
         'tables': [table('strategic_objectives', parsed_rows('vision', 'strategic_objectives'))],
     }
-    previous_pillars = {block.get('title'): block
-                        for block in (blocks.get('strategic_pillars') or {}).get('pillar_blocks') or []}
     blocks['strategic_pillars'] = {
         **(blocks.get('strategic_pillars') or {}),
-        'pillar_blocks': [{
-            **(previous_pillars.get(heading) or {}), 'title': heading, 'table': tbl,
-        } for heading, tbl in grouped_tables('pillars', 'pillar_initiatives')],
+        'pillar_blocks': _frozen_pillar_blocks(source['pillars'], grouped_tables('pillars', 'pillar_initiatives')),
     }
     blocks['gap_analysis'] = {
         **(blocks.get('gap_analysis') or {}),

@@ -86982,6 +86982,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 pt = pb.get('table')
                 if pt:
                     _docx_pro_grid_table(pt.get('header'), pt.get('rows'))
+                for para in pb.get('trailing_paragraphs') or []:
+                    _docx_pro_paragraph(para)
             return
         if kind == 'governance_ownership':
             if blk.get('title'):
@@ -91539,19 +91541,19 @@ def api_generate_pdf():
                         if pt:
                             story.append(Paragraph(
                                 _pro_text(pt, 'label'), _pro_label_sty))
-                        _paras = pb.get('paragraphs') or []
-                        # REL34.1 — when a pillar table is present, skip
-                        # prose that would duplicate initiative cells.
-                        if pb.get('table'):
-                            _paras = []
-                        for para in _paras:
-                            story.append(Paragraph(
-                                _pro_text(para, 'body'), _pro_body_sty))
                         ptbl = pb.get('table')
+                        # Legacy layouts may synthesize prose from a table. A
+                        # frozen source table has separate authored narrative.
+                        if not ptbl or ptbl.get('preserved_frozen_provider'):
+                            for para in pb.get('paragraphs') or []:
+                                story.append(Paragraph(
+                                    _pro_text(para, 'body'), _pro_body_sty))
                         if ptbl:
                             for fl in _pro_render_table_adaptive(
                                     ptbl, model, tracker=tracker):
                                 story.append(fl)
+                        for para in pb.get('trailing_paragraphs') or []:
+                            story.append(Paragraph(_pro_text(para, 'body'), _pro_body_sty))
                 elif kind == 'roadmap':
                     for tbl in (blk.get('tables') or []):
                         nrows = len(tbl.get('rows') or [])
