@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -773,3 +774,80 @@ def test_alternate_guide_heading_cannot_bind_when_its_source_row_differs(structu
         guide = guide.replace('رقم 57:', 'رقم 57: اسم آخر', 1)
     with pytest.raises(ValueError, match='kpi_guide_unbound_source_heading'):
         structural_application._pr146_kpi_main_reply(main+'\n\n'+guide,'ar')
+
+
+@pytest.mark.parametrize('existing,damage,expected_calls', [
+    ([], False, 1), (['1', '2'], False, 4), (['1', '2'], True, 2),
+])
+def test_unrelated_main_table_can_retry_only_if_original_guides_fit_strict_budget(
+        structural_application, monkeypatch, existing, damage, expected_calls):
+    app = structural_application
+    source, main, blocks = _fourteen_kpis_with_partial_main()
+    if existing:
+        source += '\n\n### أدلة تقييم مؤشرات الأداء\n\n' + '\n\n'.join(blocks[k] for k in existing)
+    sections = {'kpis': source}
+    calls = []
+    extra = '\n\n| المخاطر | طريقة المتابعة |\n|---|---|\n| خسارة النسخة | سجل المخاطر |'
+    marker = 'REQUESTED_MAIN_KPI_GUIDES_JSON:\n'
+
+    def provider(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            assert 'KPI_MAIN_VALIDATION_CODES: ' in prompt
+            if not existing:
+                assert '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|' in prompt
+                assert [r['row_num'] for r in json.loads(prompt.split(marker)[1])] == ['٤٢', '57']
+            return main + extra
+        if len(calls) == 2:
+            assert 'kpi_main_unrelated_table' in prompt and marker in prompt
+            ids = [r['row_num'] for r in json.loads(prompt.split(marker)[1])]
+            assert ids == ['11', '12', '٤٢', '57']
+            if damage:
+                return main + extra
+            return main + '\n\n### أدلة تقييم مؤشرات الأداء\n\n' + '\n\n'.join(blocks[i] for i in ids)
+        ids = [r['row_num'] for r in json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])]
+        assert ids == (['3', '4', '5', '6'] if len(calls) == 3 else ['7', '8', '9', '10'])
+        return '\n\n'.join(blocks[i] for i in ids)
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    if existing and not damage:
+        assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert app._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+        assert _guide_blocks(sections['kpis']) == blocks
+    else:
+        with pytest.raises(app.RepairError, match='kpi_main_unrelated_table'):
+            _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections['kpis'] == source
+    assert len(calls) == expected_calls
+
+
+def test_mixed_main_prompt_keeps_duplicate_reasons_source_ids_and_exact_step_schema(
+        structural_application, monkeypatch):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    app = structural_application
+    _, source, _ = _fourteen_kpis_with_partial_main()
+    names = {line.split('|')[1].strip(): line.split('|')[2].strip()
+             for line in source.splitlines() if line.startswith('|') and line.split('|')[1].strip().isdecimal()}
+    source = source.replace(names['٤٢'], names['2']).replace(names['57'], names['7'])
+    expected = {'kpi_duplicate_metric_labels', 'kpi_duplicate_family:compliance',
+                'kpi_duplicate_family:awareness_phishing'}
+    assert set(provider_section_contract_defects('kpis', source)) == expected
+
+    class PromptCaptured(BaseException):
+        pass
+
+    def provider(prompt, **kwargs):
+        codes = re.search(r'^KPI_MAIN_VALIDATION_CODES: (.+)$', prompt, re.M)
+        assert codes and set(codes[1].split(',')) == expected
+        assert '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|' in prompt
+        assert source in prompt
+        requested = json.loads(prompt.split('REQUESTED_MAIN_KPI_GUIDES_JSON:\n')[1])
+        assert [item['row_num'] for item in requested] == ['٤٢', '57']
+        raise PromptCaptured()
+
+    sections = {'kpis': source}
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    with pytest.raises(PromptCaptured):
+        _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert sections['kpis'] == source

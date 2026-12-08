@@ -43650,12 +43650,13 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH, MAX_COMPLETION_CALLS
     from release_engine_v3.pr146_kpi_guides import (
         GUIDE_HEADING, apply_completion_edits, completion_edits,
-        guide_batches, guide_request, identifiable_main_rows, merge_main_table,
+        guide_batches, guide_request, identifiable_main_rows, main_table_span, merge_main_table,
         normalize_main_table_outer_pipes, overflow_guide_rows,
     )
     from release_engine_v3.pr146_provider_contract import (
         immutable_compliance_duplicate_ids, provider_section_contract_defects, section_meets_provider_contract,
     )
+    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
     supplied_guides = {}
     calls_used = 0
     try:
@@ -43676,18 +43677,43 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
                     error = RepairError(f'structural_source_repair[kpis]: immutable_compliance_duplicate_row_ids={ids}')
                     error.section = 'kpis'
                     raise error
-            options = {'kpi_main_only': True}
-            capacity = (MAX_COMPLETION_CALLS - 1) * MAX_GUIDES_PER_BATCH
             identified = identifiable_main_rows(before)
-            if len(identified) > capacity:
-                # An incomplete owner/target does not invalidate a guide's
-                # authentic ID, label, formula and already supplied steps.
-                _, guides = _pr146_kpi_guide_sources(before, lang, main_rows=identified)
+            _, guides = _pr146_kpi_guide_sources(before, lang, main_rows=identified)
+            complete_count = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in guides.values())
+            pending_count = len(identified) - complete_count
+            table = main_table_span(before)
+            budget_known = (table is not None and table.separator_valid
+                            and len(table.rows) == len(identified) >= PROVIDER_SECTION_MIN_ROWS['kpis']
+                            and len(GUIDE_HEADING.findall(before)) == len(guides)
+                            and all(len(blocks) == 1 for blocks in guides.values()))
+            for attempt in range(2):
+                # A main repair can also supply up to four *known* guide IDs.
+                # Later guide-only calls must still fit within the same cap.
+                capacity = (MAX_COMPLETION_CALLS - calls_used - 1) * MAX_GUIDES_PER_BATCH
+                options = {'kpi_main_only': True, 'kpi_main_defects': tuple(codes)}
+                if attempt:
+                    options['kpi_main_defects'] += ('kpi_main_unrelated_table',)
                 overflow = overflow_guide_rows(identified, guides, capacity, MAX_GUIDES_PER_BATCH)
                 if overflow:
                     options['kpi_main_guides'] = overflow
-            response = _pr146_kpi_main_reply(request_candidate(**options), lang)
-            calls_used += 1
+                raw_reply = request_candidate(**options)
+                calls_used += 1
+                try:
+                    response = _pr146_kpi_main_reply(raw_reply, lang)
+                except ValueError as exc:
+                    if str(exc) != 'kpi_main_unrelated_table':
+                        raise
+                    remaining_capacity = (MAX_COMPLETION_CALLS - calls_used) * MAX_GUIDES_PER_BATCH
+                    returned_headings = len(GUIDE_HEADING.findall(raw_reply or ''))
+                    print(f'[KPI-SOURCE-REPAIR] stage=main_format rejected={exc} '
+                          f'requested_guides={len(overflow)} returned_headings={returned_headings} '
+                          f'pending_guides={pending_count} remaining_capacity={remaining_capacity}', flush=True)
+                    if attempt or not budget_known or pending_count > remaining_capacity:
+                        raise
+                    print(f'[KPI-SOURCE-REPAIR] stage=main_retry rejected={exc} '
+                          f'pending_guides={pending_count} calls_used={calls_used}', flush=True)
+                    continue
+                break
             candidate = merge_main_table(before or _CANONICAL_SECTION_HEADINGS[lang]['kpis'], response)
             if not section_meets_provider_contract('kpis', candidate, lang):
                 raise ValueError('kpi_main_contract_incomplete:' + ','.join(
@@ -61115,7 +61141,7 @@ def ai_repair_strategy_section(
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
-        augment_pillar_blocks=False, gap_source_inputs='') -> str:
+        augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=()) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62585,9 +62611,11 @@ def ai_repair_strategy_section(
         mode = 'أكمل جدول مؤشرات الأداء الرئيسية فقط.' if not kpi_main_guides else 'أكمل جدول مؤشرات الأداء الرئيسية.'
         guide_rule = ('لا تُعد إرسال أدلة تقييم المؤشرات أو أي جدول مرافق.' if not kpi_main_guides else
                       'بعد الجدول أضف فقط أدلة الصفوف المحددة أدناه، برقم واسم كل صف مطابقين للجدول. '
-                      'لكل صف استخدم العنوان «#### دليل تقييم المؤشر رقم N: اسم المؤشر» ثم جدول '
-                      'الخطوة والإجراء والأداة / النظام والمسؤول والناتج بأربع خطوات مكتملة على الأقل، '
-                      'فسطر **الصيغة:** بالصيغة الأصلية. احتفظ بكل حقيقة مصدرية سليمة في الخطوات الموجودة.')
+                      'لكل صف انسخ رقمه واسمه من القائمة في العنوان: #### دليل تقييم المؤشر رقم N: اسم المؤشر. '
+                      'ثم اكتب رأس جدول خطواته وفاصله حرفياً، بأربعة صفوف مكتملة على الأقل:\n'
+                      '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
+                      'ثم سطر **الصيغة:** بالصيغة الأصلية. احتفظ بكل حقيقة مصدرية سليمة في الخطوات الموجودة. '
+                      'لا تُضف أي جدول تلخيصي أو جدول منفصل للصيغ أو للعائلات أو للمؤشرات الأخرى.')
         prompt = (
             mode + ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. '
             + guide_rule + ' لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
@@ -62599,6 +62627,17 @@ def ai_repair_strategy_section(
                           'objectives': sections.get('vision', ''), 'diagnostic_context': diagnostic_context},
                          ensure_ascii=False, default=str)
             + '\n<existing_section>\n' + main_source + '\n</existing_section>')
+        if kpi_main_defects:
+            prompt += '\nKPI_MAIN_VALIDATION_CODES: ' + ','.join(kpi_main_defects)
+            if any(code.startswith('kpi_duplicate_') for code in kpi_main_defects):
+                prompt += '\nراجع هوية القياس في الاسم والصيغة والنطاق. احفظ الوقائع الأصلية في كل صف.'
+            if 'kpi_duplicate_family:awareness_phishing' in kpi_main_defects:
+                prompt += (' ميّز قياس إتمام التدريب بين الموظفين عن قياس تفاعل المستلمين مع رسائل التصيد '
+                           'إذا كانت المقامات والنتائج المختلفة صريحة في المصدر. لا تبتكر نطاقاً أو تغير قيماً.')
+            if 'kpi_main_unrelated_table' in kpi_main_defects:
+                prompt += ('\nتضمن الرد السابق جدولاً لم يمكن ربطه بالمؤشرات المطلوبة. '
+                           'أعد من النص الأصلي الجدول الرئيسي وحده، ومعه فقط أدلة الأرقام المذكورة إن طُلبت. '
+                           'لا تكتب جدولاً مستقلاً للتوصيات أو ملخصاً أو جدولاً إضافياً.')
         if (validation_error or '').startswith('canonical_provider_kpi_main_missing'):
             prompt += ('\nلم يُستخرج أي جدول رئيسي من الرد السابق. ابدأ بسطر العنوان ثم جدول Markdown '
                        'واحد من ثمانية أعمدة بصف فواصل وصفوف بيانات فعلية. أدلة التقييم '
