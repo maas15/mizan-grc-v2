@@ -905,3 +905,106 @@ def test_mixed_main_prompt_keeps_duplicate_reasons_source_ids_and_exact_step_sch
     with pytest.raises(PromptCaptured):
         _run_structural_repair(app, sections, 'kpis', _contract_context())
     assert sections['kpis'] == source
+
+
+def _cloud_residency_indicator(number=13):
+    return [str(number), 'نسبة امتثال إقامة البيانات السحابية في المنطقة المعتمدة', 'KPI', '100%',
+            '(عدد مجموعات البيانات السحابية المخزنة داخل المنطقة المعتمدة / '
+            'إجمالي مجموعات البيانات السحابية المشمولة بالتقييم) × 100',
+            'سجل إثبات إقامة البيانات السحابية وتقارير موقع التخزين', 'شهري', 'مالك أصول البيانات']
+
+
+@pytest.mark.parametrize('alter', [
+    '', 'database', 'unmatched_unit', 'controls_with_data_reference', 'misleading_second_count',
+    'negative_numerator', 'selected_denominator', 'generic_register', 'generic_label', 'combined_measure',
+    'uncounted_denominator', 'absent_register', 'extra_count', 'arbitrary_scale', 'policy_only',
+])
+def test_approved_cloud_residency_is_a_distinct_proven_measure_at_both_gates(alter):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    row = _cloud_residency_indicator()
+    if alter == 'database':
+        row[4] = row[4].replace('مجموعات البيانات', 'قواعد البيانات').replace(
+            'المخزنة داخل المنطقة المعتمدة', 'المستضافة ضمن النطاق الجغرافي المعتمد')
+    elif alter == 'unmatched_unit':
+        row[4] = row[4].replace('إجمالي مجموعات البيانات', 'إجمالي قواعد البيانات')
+    elif alter == 'controls_with_data_reference':
+        row[4] = row[4].replace('عدد مجموعات البيانات', 'عدد ضوابط إقامة مجموعات البيانات')
+    elif alter == 'misleading_second_count':
+        row[4] = row[4].replace('عدد مجموعات البيانات', 'عدد المواقع التي أبلغت عن عدد مجموعات البيانات')
+    elif alter == 'negative_numerator':
+        row[4] = row[4].replace('المخزنة', 'غير المخزنة')
+    elif alter == 'selected_denominator':
+        row[4] = row[4].replace('المشمولة بالتقييم', 'المخزنة داخل المنطقة المعتمدة')
+    elif alter == 'generic_register':
+        row[5] = 'سجل أدلة الضوابط العامة'
+    elif alter == 'generic_label':
+        row[1] = 'نسبة امتثال الضوابط السحابية'
+    elif alter == 'combined_measure':
+        row[4] = row[4].replace('المخزنة', 'المشفرة المخزنة')
+    elif alter == 'uncounted_denominator':
+        row[4] = row[4].replace('إجمالي مجموعات البيانات', 'حالة مجموعات البيانات')
+    elif alter == 'absent_register':
+        row[5] = 'سجل إقامة البيانات غير متاح'
+    elif alter == 'extra_count':
+        row[4] = row[4].replace(' / ', ' + عدد المواقع السحابية / ')
+    elif alter == 'arbitrary_scale':
+        row[4] = row[4].replace('100', '20')
+    elif alter == 'policy_only':
+        row[5] = 'سياسة إقامة البيانات'
+
+    main = _replace_compliance_rows([_control_indicator('ECC', 2), row])
+    defects = provider_section_contract_defects('kpis', main)
+    document_defects = check_duplicate_metric_labels(main, canonical_kpis=main)
+    if alter in ('', 'database'):
+        assert not defects and not document_defects
+    else:
+        assert 'kpi_duplicate_family:compliance' in defects
+        assert 'duplicate_compliance' in document_defects
+
+
+@pytest.mark.parametrize('label', [
+    'نسبة امتثال توطين البيانات السحابية', 'نسبة توطين البيانات السحابية',
+])
+def test_same_residency_outcome_still_collides_across_wording_and_framework_codes(label):
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    first, second = _cloud_residency_indicator(13), _cloud_residency_indicator(14)
+    first[1] += ' وفق NCA ECC'
+    second[1] = label
+    second[3] = '98%'
+    second[4] = second[4].replace(' / ', ' ÷ ')
+    second[5] += ' وفق NCA CCC'
+    second[7] = 'مالك المتابعة'
+    main = _replace_compliance_rows([_control_indicator('ECC', 2), first, second])
+    assert 'kpi_duplicate_family:compliance' in provider_section_contract_defects('kpis', main)
+    assert 'duplicate_compliance' in check_duplicate_metric_labels(main, canonical_kpis=main)
+
+
+def test_fourteen_source_kpis_with_residency_need_only_four_guide_batches(structural_application):
+    main, _, _ = _fourteen_measured_rows()
+    old = next(line for line in main.splitlines() if line.startswith('| 13 |'))
+    main = main.replace(old, '| ' + ' | '.join(_cloud_residency_indicator()) + ' |')
+    source_example = _guide_blocks(_structural_sections()['kpis'])['1']
+    example_steps = source_example.split('\n', 1)[1].split('**الصيغة:**', 1)[0]
+    batches = []
+
+    def provider(*, kpi_guide_request):
+        pending = kpi_guide_request['pending']
+        batches.append(list(pending))
+        guides = []
+        for number, (row, existing) in pending.items():
+            assert existing is None
+            steps = example_steps.replace('1-', f'{number}-')
+            guides.append(f"#### دليل تقييم المؤشر رقم {number}: {row['indicator']}\n"
+                          f"{steps}**الصيغة:** {row['formula']}")
+        return '\n\n'.join(guides)
+
+    result = structural_application._pr146_structural_kpi_candidate(main, 'ar', provider)
+    assert [len(batch) for batch in batches] == [4, 4, 4, 2]
+    assert {number for batch in batches for number in batch} == {str(n) for n in range(1, 15)}
+    assert result.startswith(main)
+    assert len(accepted_guide_tables(result, 'ar')) == 14
+    assert structural_application._pr146_kpi_guides_complete(result, 'ar')

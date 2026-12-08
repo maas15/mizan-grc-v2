@@ -184,10 +184,11 @@ def _kpi_table_uses_type_column(lines: List[str], rows: List[List[str]]) -> bool
 
 def _kpi_measure_family(row):
     family = resolve_kpi_canonical_family(row['name'])
-    if family == 'compliance':
+    if family in (None, 'compliance'):
         from release_engine.kpi_compliance import compliance_measure
         measure = compliance_measure(row)
-        return measure.operational_family or family, measure
+        if family == 'compliance' or measure.subject == 'cloud_data_residency':
+            return measure.operational_family or 'compliance', measure
     if family == 'awareness_phishing':
         from release_engine.kpi_compliance import awareness_outcome
         return family, awareness_outcome(row)

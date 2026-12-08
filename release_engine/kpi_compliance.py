@@ -67,6 +67,41 @@ def _counted_population(operand):
     return min(matches)[1] if matches else ''
 
 
+# A cloud residency ratio counts data objects, while a regulatory ratio
+# counts controls. Only classify the former when its source row proves both
+# the measured unit and a test of the approved storage location.
+_RESIDENCY_NAME = re.compile(r'(?:اقامة|توطين) (?:ال)?بيانات')
+_RESIDENCY_EVIDENCE = re.compile(r'(?:اقامة|توطين) (?:ال)?بيانات|'
+                                 r'(?:مواقع|موقع|مناطق|منطقة) (?:ال)?(?:تخزين|استضافة)')
+_DATA_UNIT = re.compile(r'^[(\s]*(?P<count>عدد|اجمالي|مجموع) (?:ال)?'
+                        r'(?P<unit>مجموعات|قواعد) (?:ال)?بيانات\b')
+_APPROVED_LOCATION = re.compile(
+    r'(?:ال)?سحابية (?:ال)?(?:مخزنة|مستضافة|محفوظة) (?:داخل|ضمن|في) '
+    r'(?:ال)?(?:منطقة|نطاق جغرافي|نطاق الجغرافي|مناطق) '
+    r'(?:ال)?(?:معتمد[ةه]?|مسموح(?:ة| به| بها)?)')
+_CLOUD_TOTAL = re.compile(
+    r'(?:ال)?سحابية(?: (?:المشمولة|الخاضعة) (?:بالتقييم|للتقييم|بالقياس|للقياس|للمراجعة))?'
+    r'\s*\)?\s*(?:[×*x]\s*(?:100|١٠٠))?')
+
+
+def _cloud_residency(name, numerator, denominator, source):
+    if not (_RESIDENCY_NAME.search(name) and 'سحابي' in name
+            and _RESIDENCY_EVIDENCE.search(source) and re.search(r'سجل|تقرير|تقارير|جرد|شهاد', source)):
+        return False
+    if (any(_EXCLUDED.search(value) or re.search(r'خارج|\b(?:غير|لم|دون|باستثناء)\b', value)
+            for value in (name, source))
+            or re.search(r'تشفير|مشفر|تصنيف|مصنف|تدريب|متدرب|ضوابط|ملاحظات', name)):
+        return False
+    measured = _DATA_UNIT.match(numerator)
+    population = _DATA_UNIT.match(denominator)
+    # Match whole operands. A control referring to datasets, a second count
+    # or a denominator restricted to approved locations is a different ratio.
+    return bool(measured and population and measured['unit'] == population['unit']
+                and population['count'] in ('اجمالي', 'مجموع')
+                and _APPROVED_LOCATION.fullmatch(numerator[measured.end():].strip())
+                and _CLOUD_TOTAL.fullmatch(denominator[population.end():].strip()))
+
+
 def compliance_measure(row):
     """Use the label and both sides of the actual ratio, never guides or owners."""
     name, formula, source = (_text(row.get(key)) for key in ('name', 'formula', 'source'))
@@ -98,6 +133,9 @@ def compliance_measure(row):
             and not any(_EXCLUDED.search(value) for value in (name, numerator, denominator, source))
             and (not source_codes or named <= source_codes)):
         cohorts = named
+
+    if not subject and _cloud_residency(name, numerator, denominator, source):
+        subject = 'cloud_data_residency'
 
     families = []
     numerator_unit = _counted_population(numerator)
