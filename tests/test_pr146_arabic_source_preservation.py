@@ -1243,7 +1243,7 @@ def _run_structural_repair(application, sections, key, context):
 
 
 @pytest.mark.parametrize('lang,absence,governance', [
-    ('ar', 'غياب إدارة الأمن السيبراني / CISO', 'مسؤوليات إدارة الأمن السيبراني'),
+    ('ar', 'أبلغت الجهة عن غياب هيكل تنظيمي معتمد', 'مسؤوليات إدارة الأمن السيبراني'),
     ('en', 'Absence of a Cybersecurity Department / CISO', 'Cybersecurity governance responsibilities'),
 ])
 @pytest.mark.parametrize('structure', ['hybrid', 'none'])
@@ -1268,7 +1268,9 @@ def test_cyber_gap_repair_binds_governance_claim_to_reported_structure(
     assert len(captured) == 1
     prompt = captured[0]
     assert (absence in prompt) == (structure == 'none')
-    assert (governance in prompt) == (structure == 'hybrid')
+    assert (governance in prompt) == (lang == 'ar' or structure == 'hybrid')
+    if lang == 'ar':
+        assert 'عدم وجود CISO' not in prompt
     assert 'SOC' in prompt and 'SIEM' in prompt and 'CSIRT' in prompt
 
 
@@ -3518,7 +3520,8 @@ def test_normal_primary_and_missing_gap_receive_grounded_sources(
     assert 'راجع القسم 4' in primary and 'راجع القسم 6' in primary
     assert 'أدلة أول 4 صفوف فقط' in recovery
     assert ('الوصول عن بُعد TCC' in recovery) == (scenario == 'none_and_tcc')
-    assert ('غياب إدارة الأمن السيبراني / CISO' in recovery) == (scenario == 'none_and_tcc')
+    assert ('أبلغت الجهة عن غياب هيكل تنظيمي معتمد' in recovery) == (scenario == 'none_and_tcc')
+    assert 'عدم وجود CISO' not in recovery
 
 
 def test_gap_sources_keep_separate_late_complete_facts_without_clipping_a_negation():
@@ -3541,3 +3544,78 @@ def test_noncanonical_primary_keeps_existing_drafting_gap_context(contract_appli
     primary = _capture_initial_prompt(contract_application, monkeypatch, _contract_context(generation_mode='drafting'))
     assert 'GAP_SOURCE_INPUTS_JSON' not in primary
     assert 'غياب منظومة السياسات' in primary and 'غياب خطة الاستجابة للحوادث' in primary
+
+
+@pytest.mark.parametrize('reported,conclusion', [
+    ('نحتاج إلى توحيد تصنيف الأصول، وتحديد مسؤوليات الوصول إلى السحابة.', 'unassessed'),
+    ('الجهة تشغّل مركز SOC وتستخدم SIEM، لكن تنبيهات الفرع لا ترسل إلى المنصة.', 'partial'),
+    ('أكد مسؤول الجهة عدم وجود منصة SIEM في فرع الشمال.', 'reported_absence'),
+])
+def test_canonical_gap_coverage_keeps_framework_obligations_separate_from_reported_control_state(
+        structural_application, monkeypatch, reported, conclusion):
+    import json
+    app = structural_application
+    context = _contract_context(technologies=['التشفير','النسخ الاحتياطي'],
+                                challenges=reported, additional_tech='', org_structure='hybrid',
+                                org_structure_is_none=True)
+    primary = _capture_initial_prompt(app,monkeypatch,context)
+    captured = []
+    def capture(prompt, **kwargs):
+        captured.append(prompt)
+        raise _PromptBoundaryReached()
+    monkeypatch.setattr(app, 'generate_ai_content', capture)
+    # Exercise the actual cross-section coverage caller, narrowing the outstanding
+    # coverage to one test family so the first outbound request belongs to gaps.
+    monkeypatch.setattr(app, '_compute_missing_selected_framework_coverage',
+                        lambda *args, **kw: [('ECC', 'monitoring', 'gaps')])
+    with pytest.raises(_PromptBoundaryReached):
+        app._convergence_cyber_framework_coverage_repair(
+            {'gaps': ''}, 'ar','cyber',context,{},1)
+    recovery, = captured
+    for prompt in (primary, recovery):
+        marker = 'GAP_SOURCE_INPUTS_JSON:\n'
+        assert prompt.count(marker)==1
+        sources=json.loads(prompt.split(marker,1)[1].splitlines()[0])
+        assert sources['reported_challenges']==[reported]
+        assert sources['reported_controls']==context['technologies']
+        assert sources['diagnosed_gaps']==[] and sources['reported_structure']==['hybrid']
+        assert ('عدم وجود منصة SIEM في فرع الشمال' in prompt) == (conclusion == 'reported_absence')
+        assert ('تنبيهات الفرع لا ترسل' in prompt) == (conclusion == 'partial')
+        assert 'بحاجة إلى تحقق' in prompt and 'التحقق من' in prompt
+        assert 'صفوف فجوات فعلية' not in prompt and 'سياسات غير موجودة بعد' not in prompt
+        assert 'لا يمكن تدريب' not in prompt and 'غياب إدارة الأمن السيبراني / CISO' not in prompt
+        assert 'عدم وجود CISO' not in prompt
+    assert 'مجالات تقنية للتحقق من تغطيتها: siem' not in primary
+    assert 'Coverage defect' in recovery or 'coverage defect' in recovery
+    assert 'موضوعات التغطية' in recovery and 'قاعدة تغطية الإطار المختار' not in recovery
+
+
+def test_gap_repair_reuses_only_the_active_requests_owned_advisory_snapshot(
+        structural_application, monkeypatch):
+    import json
+    from flask import g
+    from release_engine_v3.pr146_gap_sources import gap_source_prompt
+
+    app = structural_application
+    context = _contract_context(org_structure='hybrid', technologies=['التشفير'],
+                                challenges='تحتاج الجهة إلى التحقق من نطاق المراقبة.')
+    assessment = 'أفاد مسؤول الفرع بتوقف إرسال تنبيهات الشبكة إلى SIEM في الموقع الغربي.'
+    unrelated = 'قول غير موثوق من حقل داخلي في حمولة العميل.'
+    context['pr146_gap_source_inputs'] = unrelated
+    captured = []
+    def capture(prompt, **kwargs):
+        captured.append(prompt)
+        raise _PromptBoundaryReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', capture)
+    for has_assessment in (True, False):
+        with app.app.test_request_context('/api/generate-strategy', method='POST', json=context):
+            if has_assessment:
+                g.pr146_gap_source_inputs = gap_source_prompt(context,advisory={'gaps':[assessment]})
+            with pytest.raises(_PromptBoundaryReached):
+                _run_structural_repair(app, {'gaps':''}, 'gaps', context)
+        prompt = captured[-1]
+        assert unrelated not in prompt
+        facts = json.loads(prompt.split('GAP_SOURCE_INPUTS_JSON:\n')[1].splitlines()[0])
+        assert facts['advisory_gaps'] == ([assessment] if has_assessment else [])
+        assert facts['reported_controls'] == ['التشفير']

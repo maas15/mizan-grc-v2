@@ -31605,6 +31605,14 @@ def _convergence_cyber_framework_coverage_repair(
                 f'- {fw}:{canon} — Arabic concepts: {ar_join}; '
                 f'English concepts: {en_join}')
         guide = _CONV_CYBERFW_SECTION_GUIDANCE.get(sk, '')
+        gap_source_context = {}
+        if sk == 'gaps':
+            from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+            if provider_contract_enabled(domain, lang, selected_fws, ctx):
+                gap_source_context['request_context'] = ctx
+                guide = ('Cover each missing capability through an explicitly reported finding or an actionable '
+                         'verification row. Preserve original rows. A coverage defect describes what '
+                         'the document needs to cover. The current state of the capability requires separate evidence.')
         if any(fw == 'CCC' for fw, _ in miss_list):
             guide += (
                 ' CCC coverage requires executable table rows in pillars, '
@@ -31653,6 +31661,7 @@ def _convergence_cyber_framework_coverage_repair(
                     generation_mode=gen_mode,
                     validation_error=ve_current,
                     org_structure_is_none=osn,
+                    **gap_source_context,
                 )
             except RepairError as _re:
                 last_err = _re
@@ -61175,6 +61184,9 @@ def ai_repair_strategy_section(
             domain_context['code'], lang,
             selected_frameworks=domain_context.get('selected_frameworks'),
             request_context=contract_context))
+    if canonical_contract and section_key == 'gaps':
+        from release_engine_v3.pr146_gap_sources import explicitly_no_structure
+        org_structure_is_none = explicitly_no_structure(contract_context.get('org_structure'))
     canonical_confidence = (
         section_key == 'confidence' and provider_contract_enabled(
             domain_context['code'], lang,
@@ -61301,7 +61313,11 @@ def ai_repair_strategy_section(
         )
         if canonical_contract and section_key == 'gaps':
             from release_engine_v3.pr146_gap_sources import gap_source_prompt
-            prompt += '\n\n' + (gap_source_inputs or gap_source_prompt(contract_context))
+            from flask import has_request_context
+            # Primary, supplementation and pre-save convergence share the same
+            # authenticated generation request and its owned advisory results.
+            captured = getattr(g, 'pr146_gap_source_inputs', '') if has_request_context() else ''
+            prompt += '\n\n' + (gap_source_inputs or captured or gap_source_prompt(contract_context))
         if diagnostic_context:
             prompt += f"\n\nسياق التشخيص:\n{diagnostic_context.strip()[:2000]}"
         if validation_error:
@@ -61577,7 +61593,11 @@ def ai_repair_strategy_section(
         }
         _struct_ar = _GAPS_STRUCT_GAP_AR.get(_dom_code_inj or "cyber")
         _struct_en = _GAPS_STRUCT_GAP_EN.get(_dom_code_inj or "cyber")
-        if is_ar and _struct_ar:
+        if canonical_contract:
+            prompt += (
+                "\n\nأبلغت الجهة عن غياب هيكل تنظيمي معتمد. خصص صفاً لهذا النقص كما ورد، "
+                "واربط دليله بتوثيق الهيكل وتوزيع المسؤوليات. وظائف الأشخاص واللجان تحتاج إفادة مستقلة.")
+        elif is_ar and _struct_ar:
             prompt += (
                 "\n\nقاعدة الفجوة الهيكلية الإلزامية في جدول الفجوات "
                 "(إلزامية):\n"
@@ -62106,7 +62126,17 @@ def ai_repair_strategy_section(
                 "- Vulnerability management / DLP / TCC remote access"
             ),
         }
-        if _dom_code_inj in _GAP_CATEGORIES_AR:
+        if canonical_contract and _dom_code_inj == 'cyber':
+            prompt += (
+                "\n\nموضوعات التغطية في الأمن السيبراني: مسؤوليات إدارة الأمن السيبراني ودور CISO، "
+                "مركز العمليات الأمنية SOC / SIEM، إدارة الهوية IAM / PAM / MFA، الاستجابة للحوادث CSIRT، "
+                "إدارة الثغرات ومنع تسرب البيانات DLP و"
+                + ("الوصول عن بُعد TCC" if 'nca_tcc' in _prcy29_collect_known_framework_ids(fws)
+                   else "الوصول عن بُعد")
+                + ". كل موضوع لم تُقيّم حالته يُعالج بسؤال تحقق قابل للتنفيذ. "
+                "استعمل حالة «بحاجة إلى تحقق» في الصف، واربط الدليل المطلوب بالمنظمة والإطار المختار."
+            )
+        elif _dom_code_inj in _GAP_CATEGORIES_AR:
             if is_ar:
                 prompt += _GAP_CATEGORIES_AR[_dom_code_inj]
             else:
@@ -62331,7 +62361,13 @@ def ai_repair_strategy_section(
             _en_show = ', '.join((_en_kws or [])[:4]) or _fam_id
             _fam_lines_ar.append(f"- {_fam_id}: {_ar_show}")
             _fam_lines_en.append(f"- {_fam_id}: {_en_show}")
-        if is_ar:
+        if is_ar and canonical_contract and section_key == 'gaps':
+            prompt += (
+                f"\n\nتغطية الإطار المختار ({_spec.get('display', _fw_key)}): "
+                "اذكر كيف ستُقيّم القدرات المنطبقة الآتية ضمن الفجوات المثبتة أو مسائل التحقق. "
+                "اختيار الإطار يحدد نطاق التقييم. الحالة الحالية لكل قدرة تستمد من إفادة الجهة أو التشخيص.\n"
+                + '\n'.join(_fam_lines_ar))
+        elif is_ar:
             prompt += (
                 f"\n\nقاعدة تغطية الإطار المختار ({_spec.get('display', _fw_key)}) "
                 f"— إلزامية:\n"
@@ -64994,6 +65030,8 @@ def api_generate_strategy():
             if _canonical_provider_contract:
                 _has_no_org_ar = _model_org_is_none
                 _gap_source_inputs = gap_source_prompt(data, prepass=diag_gaps_ar, advisory=_gap_advisory)
+                from flask import g as generation_request
+                generation_request.pr146_gap_source_inputs = _gap_source_inputs
             if _has_no_org_ar:
                 domain_structure_gap_ar = {
                     'Cyber Security': ('غياب الهيكل التنظيمي للأمن السيبراني', 'لا توجد إدارة مختصة بالأمن السيبراني — وهي الأساس الذي تُبنى عليه جميع الضوابط'),
@@ -65080,9 +65118,7 @@ def api_generate_strategy():
             _tech_signal_ar = (f"الفجوات التقنية المشخّصة: {_tech_gaps_text_ar} — "
                                "يجب أن تعالجها الركائز وخارطة الطريق ومؤشرات الأداء")
             if _canonical_provider_contract:
-                _tech_signal_ar = "عدم إدراج تقنية في المدخلات لا يثبت غيابها."
-                if _model_tech_gaps:
-                    _tech_signal_ar += f" مجالات تقنية للتحقق من تغطيتها: {_tech_gaps_text_ar}."
+                _tech_signal_ar = "عدم إدراج تقنية في المدخلات لا يثبت غيابها. خطّط للتحقق من تغطية الضوابط وفعاليتها وفق ما أبلغت به الجهة."
                 if not data.get('org_structure'):
                     org_structure = "لم يرد في المدخلات"
             _reported_profile_ar = f"""- التقنيات القائمة: {tech_list if tech_list != 'None specified' else 'غير مُفصَح عنها — افترض بنية تحتية أساسية فقط'} — ابنِ عليها ولا تُوصِ بما هو موجود؛ اذكرها في وصف الفجوات حيثما كان مناسباً
@@ -65142,6 +65178,9 @@ def api_generate_strategy():
                 'Global Standards': 'إدارة مختصة بالامتثال والمعايير. يجب أن تتضمن الركيزة الأولى تفاصيل الهيكل المقترح (مدير الامتثال، منسقو المعايير، فريق التدقيق) مع تحديد الصلاحيات وخطوط التقارير.',
             }.get(domain, 'الإدارة المختصة مع تفاصيل الهيكل المقترح وتحديد الصلاحيات وخطوط التقارير.')
             org_struct_critical_ar = f"تنبيه حاسم: الهيكل التنظيمي الحالي لا يتضمن إدارة مختصة. يجب أن يكون الهدف الأول في الاستراتيجية هو إنشاء {_org_struct_detail_ar} هذا هو الأساس الذي تُبنى عليه جميع الأهداف الأخرى." if _has_no_org_ar else ""
+            if _canonical_provider_contract and _has_no_org_ar:
+                org_struct_critical_ar = ("وفق إفادة الجهة، يشمل نطاق العمل اعتماد الهيكل التنظيمي "
+                                          "وتوثيق توزيع المسؤوليات. تحقّق من شاغلي الأدوار الحاليين قبل اقتراح التعيينات.")
             
             if _canonical_provider_contract:
                 _environment_schema = _AI_REPAIR_SECTION_SCHEMA['environment']['ar']
@@ -65208,10 +65247,10 @@ def api_generate_strategy():
 )}
 
 قواعد التفكير (كيف يفكر مستشار GRC الكبير):
-1. كل هدف استراتيجي يجب أن يحل مشكلة حقيقية من النتائج التشخيصية — لا تطلعات عامة
+{"1. اربط الأهداف والمبادرات والمراحل والمؤشرات بالفجوات التي أثبتها المصدر أو بنتيجة تحقق أو تحسين محددة. اجعل تقييم الوضع القائم خطوة أولى عندما تكون الحالة غير مُقيّمة." if _canonical_provider_contract else '''1. كل هدف استراتيجي يجب أن يحل مشكلة حقيقية من النتائج التشخيصية — لا تطلعات عامة
 2. كل مبادرة في الركائز يجب أن تُغلق فجوة محددة — اذكر الفجوة التي تعالجها
 3. خارطة الطريق يجب أن تُسلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً — لا يمكن تدريب الموظفين على سياسات غير موجودة بعد
-4. المؤشرات يجب أن تقيس ما إذا كانت الفجوات تُغلق فعلاً — وليس نشاط العمل فقط
+4. المؤشرات يجب أن تقيس ما إذا كانت الفجوات تُغلق فعلاً — وليس نشاط العمل فقط'''}
 5. درجة الثقة يجب أن تعكس نقطة انطلاق هذه المنظمة تحديداً — نضج {maturity} في قطاع {_model_sector} بميزانية {budget} له قيود حقيقية يجب الاعتراف بها
 6. الجداول الزمنية يجب أن تكون واقعية للحجم ({_model_size}) والميزانية ({budget})
 7. استخدم "المنظمة" أو "الجهة" — لا "أنتم" أو "شركتكم"
@@ -65312,7 +65351,7 @@ def api_generate_strategy():
 
 ## 2. الركائز الاستراتيجية
 
-(هذا القسم يجيب على: كيف نحقق الرؤية؟ — محاور عمل تشغيلية. كل ركيزة تُغلق فجوات محددة من النتائج التشخيصية. اذكر الفجوة التي تعالجها كل مبادرة.)
+{"اربط كل مبادرة بفجوة مثبتة أو بحاجة تحقق أو تحسين فعلية من نطاق الاستراتيجية." if _canonical_provider_contract else "(هذا القسم يجيب على: كيف نحقق الرؤية؟ — محاور عمل تشغيلية. كل ركيزة تُغلق فجوات محددة من النتائج التشخيصية. اذكر الفجوة التي تعالجها كل مبادرة.)"}
 
 {provider_section_contract("pillars", lang) if _canonical_provider_contract else f'''عزل الركائز (لا تداخل بين الركائز):
 - الحوكمة: سياسات، لجان، هياكل، إدارة مخاطر فقط
@@ -65441,7 +65480,7 @@ def api_generate_strategy():
 
 {_CANONICAL_SECTION_HEADINGS['ar']['kpis'] if _canonical_provider_contract else '## 5. مؤشرات الأداء الرئيسية'}
 
-{"### مؤشرات الأداء:\n" + provider_section_contract("kpis", lang) + "\nكل مؤشر يقيس نتيجة قابلة للتحقق وإغلاق فجوة فعلية، بصيغة رياضية محددة ومستهدف واقعي لمستوى نضج المنظمة." if _canonical_provider_contract else f'''### مؤشرات الأداء:
+{"### مؤشرات الأداء:\n" + provider_section_contract("kpis", lang) + "\nكل مؤشر يقيس نتيجة محددة لمعالجة فجوة مثبتة أو التحقق من فعالية ضابط أو تحسينه، بصيغة كمية ومستهدف واقعي." if _canonical_provider_contract else f'''### مؤشرات الأداء:
 | # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |
 |---|------------|------------------|----------------|--------|--------------|
 (مؤشر واحد لكل هدف استراتيجي من القسم الأول. الصيغة معادلة رياضية حقيقية. المؤشرات تقيس إغلاق الفجوات لا النشاط فقط. لا خلايا فارغة.)
