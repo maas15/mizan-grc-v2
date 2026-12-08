@@ -210,6 +210,28 @@ def test_other_review_tasks_keep_markdown_cleanup(api, monkeypatch):
     assert 'QUALITY REVIEW OUTPUT CONTRACT' not in calls[0]['messages'][0]['content']
 
 
+def test_strategy_provider_system_preserves_explicit_guide_heading_depth(api, monkeypatch):
+    from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
+
+    ns, _, _ = api
+    raw = ('#### دليل تقييم المؤشر رقم 14: إتمام التوعية\n\n'
+           '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n'
+           '|---|---|---|---|---|\n'
+           '| 1 | جمع سجل الحضور | سجل التدريب | مسؤول التدريب | قائمة الحضور |')
+    calls, _, _ = _provider_fixture(ns, monkeypatch, raw)
+    ns['_check_strategy_token_quota'] = lambda language: None
+    app = Flask('strategy-guide-heading')
+    with app.test_request_context('/'):
+        actual = ns['generate_ai_content'](
+            'اكتب دليل المؤشر بعنوان #### دليل تقييم المؤشر رقم 14: إتمام التوعية',
+            language='ar', content_type='strategy')
+    assert len(calls) == 1
+    system = calls[0]['messages'][0]['content']
+    assert '####' in system and 'as ### or bold' not in system
+    assert GUIDE_HEADING.search(actual).group('num_ar') == '14'
+    assert calls[0]['messages'][1]['content'].startswith('اكتب دليل المؤشر')
+
+
 def test_json_review_does_not_bypass_token_quota(api, monkeypatch):
     ns, conn, call = api
     calls, usage, quotas = _provider_fixture(ns, monkeypatch, json.dumps(verdict(90)))

@@ -16073,6 +16073,14 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         system_prompt += translation_glossary
     
     # ── Markdown table formatting enforcement ──
+    if content_type == 'strategy':
+        heading_rule = (
+            "9. Use ## for top-level sections. Preserve the exact heading levels requested "
+            "by the strategy schema, including #### for individual numbered guides.\n")
+    else:
+        heading_rule = (
+            "9. Section headings use ONLY ##: ## 1. Section Name\n"
+            "   Sub-labels go on their OWN line as ### or bold: ### Vision  or  **Vision:**\n")
     table_format_rule = (
         "\n\nMARKDOWN TABLE FORMATTING — ABSOLUTE RULES (violations break the document):\n"
         "1. ALWAYS place TWO blank lines (empty lines) before every table — no exceptions.\n"
@@ -16092,9 +16100,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "Preceding text.\n"
         "| # | Item | Status |\n"
         "---|---|---| | 1 | First item |\n\n"
-        "9. Section headings use ONLY ##: ## 1. Section Name\n"
-        "   Sub-labels go on their OWN line as ### or bold: ### Vision  or  **Vision:**\n"
-        "   NEVER put a sub-label on the same line as the ## heading.\n"
+        + heading_rule
+        + "   NEVER put a sub-label on the same line as the ## heading.\n"
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
