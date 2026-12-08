@@ -595,6 +595,32 @@ def _source_contract_context():
             'org_name': 'جهة غيم-73', 'sector': 'Government', 'maturity': 'developing'}
 
 
+@pytest.mark.parametrize('maturity_fields,expected', [
+    ({'maturity_level': 'developing'}, 'developing'),
+    ({'maturity_level': 'developing', 'maturity': 'initial'}, 'developing'),
+    ({'maturity': 'initial'}, 'initial'),
+])
+def test_late_section_repair_uses_submitted_maturity(
+        source_repair_application, monkeypatch, maturity_fields, expected):
+    app = source_repair_application
+    sections = provider_sections()
+    keys = ('governance', 'traceability')
+    originals = {key: sections.pop(key) for key in keys}
+    context = _source_contract_context()
+    context.pop('maturity')
+    context.update(maturity_fields)
+    observed = {}
+
+    def repair(section_key, maturity, **kwargs):
+        observed[section_key] = maturity
+        return originals[section_key]
+
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', repair)
+    proof = app._pr146_repair_provider_source_sections(sections, 'ar', context)
+    assert set(proof['repaired_sections']) == set(keys)
+    assert observed == dict.fromkeys(keys, expected)
+
+
 def _source_data_lines(text):
     lines = text.splitlines()
     result = []

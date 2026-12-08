@@ -43940,7 +43940,7 @@ def _pr146_repair_provider_source_sections(sections, lang, context):
                 domain_context=domain_context,
                 org_name=context.get('org_name') or 'The Organization',
                 sector=context.get('sector') or 'Government',
-                maturity=context.get('maturity') or '',
+                maturity=context.get('maturity_level') or context.get('maturity') or '',
                 generation_mode=context.get('generation_mode') or 'consulting',
                 validation_error=requirements, min_rows=minimum[key],
                 org_structure_is_none=bool(context.get('org_structure_is_none')),
