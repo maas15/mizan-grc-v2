@@ -1512,3 +1512,87 @@ def test_rendered_pdf_bidi_requires_one_numbered_title_line(flat_heading, accept
     # accepted as a provider Markdown heading.
     markdown = source.replace(_THIRD_HEAD, '### ' + flat_heading)
     assert 'pillar_required_title_missing:3' in provider_pillar_contract_defects(markdown)
+
+
+@pytest.mark.parametrize('case', ['title', 'missing-owner', 'missing-row', 'changed-fact', 'sibling-row'])
+def test_existing_third_pillar_repair_does_not_require_reauthoring_its_narrative(
+        source_repair_application, monkeypatch, case):
+    from release_engine_v3.pr146_pillar_repair import third_pillar_repair_bounds
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+
+    expected = _pillar_diagnostic_sections()['pillars']
+    source = expected.replace(_THIRD_HEAD, '### الركيزة 3: اسم غير محسوم', 1)
+    start, end = third_pillar_repair_bounds(source)
+    block = source[start:end]
+    table = block[block.index('| المبادرة |'):].rstrip()
+    source_narrative = block[block.index('\n'):block.index('| المبادرة |')]
+    first_row = table.splitlines()[2]
+    if case in ('missing-owner', 'changed-fact'):
+        cells = first_row.split('|')
+        cells[-2] = ' — '
+        source = source[:start] + block.replace(first_row, '|'.join(cells), 1) + source[end:]
+    elif case in ('missing-row', 'sibling-row'):
+        source = source[:start] + block.replace(first_row + '\n', '', 1) + source[end:]
+    if case == 'changed-fact':
+        fields = first_row.split('|')
+        fields[3] = ' مخرج مختلف عن المخرج الأصلي '
+        table = table.replace(first_row, '|'.join(fields), 1)
+    elif case == 'sibling-row':
+        table = table.replace(first_row, expected.splitlines()[-1], 1)
+
+    section = {'pillars': source}
+    calls = []
+
+    def respond(prompt, **kwargs):
+        calls.append(prompt)
+        assert 'PILLAR_3_SOURCE_TARGET:' in prompt
+        return _THIRD_HEAD if case == 'title' else _THIRD_HEAD + '\n\n' + table
+
+    monkeypatch.setattr(source_repair_application, 'generate_ai_content', respond)
+    if case in ('changed-fact', 'sibling-row'):
+        with pytest.raises(source_repair_application.RepairError):
+            _pillar_diagnostic_synthesize(source_repair_application, section, _source_contract_context())
+        assert section['pillars'] == source
+    else:
+        context = _source_contract_context()
+        if case == 'missing-owner':
+            assert source_repair_application._pr146_repair_structural_provider_section(
+                section, 'pillars', 'ar', context)
+        else:
+            assert _pillar_diagnostic_synthesize(source_repair_application, section, context)['rebuilt']
+        repaired = section['pillars']
+        assert section_meets_provider_contract('pillars', repaired)
+        assert repaired.startswith(expected[:expected.index(_THIRD_HEAD)] + _THIRD_HEAD + source_narrative)
+        assert repaired.endswith(expected[expected.index('### الركيزة 4:'):])
+        if case == 'title':
+            assert repaired == expected
+        assert first_row in repaired
+        if case == 'title':
+            compilation = compile_canonical_strategy_document(
+                {**_pillar_diagnostic_sections(), 'pillars': repaired}, _context())
+            assert compilation.passed, compilation.blocking_errors
+            assert sum(row.pillar_family == _THIRD_HEAD[4:]
+                       for row in compilation.document.pillar_initiatives) == 3
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('source_shape', ['absent', 'unrelated'])
+def test_existing_third_pillar_heading_alone_cannot_create_unsupported_content(source_shape):
+    from release_engine_v3.pr146_pillar_repair import (
+        merge_third_pillar, third_pillar_prompt, third_pillar_repair_bounds,
+    )
+    expected = _pillar_diagnostic_sections()['pillars']
+    start, end = expected.index(_THIRD_HEAD), expected.index('### الركيزة 4:')
+    third = expected[start:end]
+    if source_shape == 'absent':
+        third = ''
+    else:
+        # Leave the true siblings intact. Only their titles/evidence still identify this scope.
+        second = expected[expected.index('### الركيزة 2:'):start]
+        third = '### الركيزة 3: اسم غير محسوم' + second[second.index('\n'):]
+    source = expected[:start] + third + expected[end:]
+    bounds = third_pillar_repair_bounds(source)
+    assert bounds is not None
+    assert 'PILLAR_3_SOURCE_TARGET:' not in third_pillar_prompt(source, {})
+    with pytest.raises(ValueError, match='pillar_3_'):
+        merge_third_pillar(source, bounds, _THIRD_HEAD)

@@ -62713,7 +62713,11 @@ def ai_repair_strategy_section(
 
     json_reply = structured_maturity and (raw or "").lstrip().startswith(('{', '[', '```'))
     cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
-    if not cleaned or len(cleaned) < 40:
+    short_pillar_heading = False
+    if pillar_bounds is not None and cleaned and len(cleaned) < 40:
+        from release_engine_v3.pr146_pillar_repair import third_pillar_heading
+        short_pillar_heading = third_pillar_heading(cleaned)
+    if not cleaned or (len(cleaned) < 40 and not short_pillar_heading):
         raise RepairError(
             f"ai_repair[{section_key}]: AI returned empty/insufficient content"
         )

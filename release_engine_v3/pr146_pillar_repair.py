@@ -48,7 +48,73 @@ def third_pillar_repair_bounds(source):
     return None
 
 
+def third_pillar_heading(text):
+    ordinal = _NUMBER.match(text)
+    return ('\n' not in text and ordinal is not None and int(ordinal[1]) == 3
+            and _cyber_pillar_title(text) == REQUIRED_PILLAR_TITLES[2])
+
+
+def _existing_third_target(source, bounds):
+    """Identify an existing third pillar whose own evidence supports a title correction."""
+    if bounds is None or bounds[0] == bounds[1]:
+        return None
+    start, end = bounds
+    original = source[start:end]
+    try:
+        span, header, indices, cells = _initiative_table(original)
+    except ValueError:
+        return None
+    if not header or len(header) != len(indices) or len(cells) > MAX_PILLAR_INITIATIVES:
+        return None
+    narrative = '\n'.join(
+        line for line in original[:span[0]].splitlines()[1:]
+        if line.strip() and not line.lstrip().startswith('#') and '|' not in line)
+    measures = ' '.join(row[indices[key]] for row in cells
+                        for key in ('initiative', 'description') if key in indices)
+    scope = narrative + ' ' + measures
+    if (len(narrative) < 100
+            or not re.search(r'الهوية|الهويات|الصلاحيات|التحكم في الوصول|\b(?:IAM|PAM|MFA)\b', scope, re.I)
+            or not re.search(r'حماية البيانات|تصنيف البيانات|تشفير|\bDLP\b', scope, re.I)
+            or not re.search(r'\b(?:ECC|DCC)\b', original.partition('\n')[2], re.I)):
+        return None
+    names = [row[indices['initiative']].casefold() for row in cells]
+    if len(set(names)) != len(names):
+        return None
+    full = len(indices) == len(_KEYS) and all(
+        row[i] not in _EMPTY for row in cells for i in indices.values())
+    block = _PillarBlock(3, start, end, original, span, header, indices, cells, full, False)
+    target = block.request()
+    if any(row['extend_fields'] for row in target['source_rows']):
+        return None
+    if full and target['rows_needed'] == 0:
+        # A title-only response can succeed only if the unchanged body already passes.
+        title_probe = '### الركيزة 3: ' + REQUIRED_PILLAR_TITLES[2]
+        title_end = start + len(original.splitlines()[0])
+        if not section_meets_provider_contract('pillars', source[:start] + title_probe + source[title_end:]):
+            return None
+    return block
+
+
 def third_pillar_prompt(source, context):
+    bounds = third_pillar_repair_bounds(source)
+    block = _existing_third_target(source, bounds)
+    if block is not None:
+        target = block.request()
+        needs_table = target['rows_needed'] or any(r['missing_fields'] for r in target['source_rows'])
+        instructions = ['أكمل الركيزة الثالثة فقط. سمّ النطاق المدعوم في النص الأصلي بعنوان Markdown واحد '
+                        'يبدأ بـ ### الركيزة 3: ويجمع الهوية والوصول وحماية البيانات.',
+                        'احتفظ بالنص الأصلي في المستند. لا تُعد إرسال الفقرات أو تعديلها. أجب بتنسيق Markdown فقط.']
+        if needs_table:
+            instructions.extend(['أرسل بعد العنوان جدول المبادرات فقط. انسخ كل قيمة موجودة في صفها الأصلي '
+                                 'واستكمل فقط الحقول والصفوف المحددة. لا تنقل مبادرات الركائز الأخرى.',
+                                 provider_section_header('pillars'), '|---|---|---|---|'])
+        else:
+            instructions.append('المبادرات والفقرات مكتملة. أرسل سطر العنوان وحده بلا جدول أو فقرة.')
+        instructions.extend([
+            'PILLAR_3_SOURCE_TARGET:', json.dumps(target, ensure_ascii=False),
+            json.dumps(context, ensure_ascii=False, default=str),
+            '<existing_section>', source, '</existing_section>'])
+        return '\n'.join(instructions)
     return '\n'.join([
         'أكمل الركيزة الثالثة فقط ضمن قسم الركائز في استراتيجية الأمن السيبراني.',
         'أرجع كتلة Markdown واحدة بهذا العنوان: ### الركيزة 3: ' + REQUIRED_PILLAR_TITLES[2],
@@ -66,16 +132,60 @@ def third_pillar_prompt(source, context):
     ])
 
 
+def _merge_existing_third_delta(source, block, title, table):
+    target = block.request()
+    additions = target['rows_needed']
+    incomplete = [row for row in target['source_rows'] if row['missing_fields']]
+    body = block.source
+    if table:
+        span, header, indices, cells = _initiative_table(table)
+        if (not header or set(indices) != set(_KEYS) or len(header) != len(_KEYS)
+                or table[:span[0]].strip() or table[span[1]:].strip()
+                or len(cells) != len(target['source_rows']) + additions):
+            raise ValueError('pillar_3_response_shape_invalid')
+        proposed = {
+            row[indices['initiative']]: {key: row[i] for key, i in indices.items()}
+            for row in cells}
+        if len(proposed) != len(cells):
+            raise ValueError('pillar_3_source_rows_changed')
+        updates = []
+        for row in target['source_rows']:
+            facts = row['facts']
+            new = proposed.pop(facts['initiative'], {})
+            if not facts.items() <= new.items():
+                raise ValueError('pillar_3_source_rows_changed')
+            if row['missing_fields']:
+                fields = {key: new[key] for key in row['missing_fields']}
+                updates.append({'row_id': row['row_id'], 'fields': fields})
+        if additions or incomplete:
+            siblings = _parse_pillar_initiative_rows(source[:block.start] + source[block.end:])
+            prior_names = [row['initiative'] for row in siblings]
+            prior_names.extend(row['facts']['initiative'] for row in target['source_rows'])
+            names = {' '.join(name.casefold().split()) for name in prior_names}
+            patch = {'number': 3, 'rows': list(proposed.values()), 'row_updates': updates}
+            body = _render_pillar_patch(block, patch, names)
+    elif additions or incomplete:
+        raise ValueError('pillar_3_contract_incomplete')
+    first_line = body.splitlines()[0]
+    candidate = source[:block.start] + title + body[len(first_line):] + source[block.end:]
+    if not section_meets_provider_contract('pillars', candidate):
+        raise ValueError('pillar_3_contract_incomplete')
+    return candidate
+
+
 def merge_third_pillar(source, bounds, response):
     """Accept one independently valid provider block and retain both adjacent slices."""
     heads = list(_HEAD.finditer(response))
-    if (len(heads) != 1 or heads[0].start() != 0 or not _NUMBER.match(heads[0][0])
-            or _cyber_pillar_title(heads[0][0]) != REQUIRED_PILLAR_TITLES[2]
+    if (len(heads) != 1 or heads[0].start() != 0 or not third_pillar_heading(heads[0][0])
             or re.search(r'^#{1,2}(?:[ \t]|$)', response, re.MULTILINE)):
         raise ValueError('pillar_3_response_shape_invalid')
     start, end = bounds
     before_body = source[start:end].partition('\n')[2]
     new_body = response.partition('\n')[2]
+    if not new_body.strip() or new_body.lstrip().startswith('|'):
+        block = _existing_third_target(source, bounds)
+        if block is not None:
+            return _merge_existing_third_delta(source, block, heads[0][0], new_body.strip())
     original_prose = [line.strip() for line in before_body.splitlines()
                       if line.strip() and not line.lstrip().startswith('|')]
     new_prose = [line.strip() for line in new_body.splitlines() if not line.lstrip().startswith('|')]
