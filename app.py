@@ -61108,7 +61108,7 @@ def ai_repair_strategy_section(
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
-        augment_pillar_blocks=False) -> str:
+        augment_pillar_blocks=False, gap_source_inputs='') -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -61266,6 +61266,9 @@ def ai_repair_strategy_section(
             "خرج صارم: Markdown فقط (لا HTML، لا JSON، لا تعليقات تتبع). "
             "لا تُدرج أقساماً أخرى. لا تكرر العناوين."
         )
+        if canonical_contract and section_key == 'gaps':
+            from release_engine_v3.pr146_gap_sources import gap_source_prompt
+            prompt += '\n\n' + (gap_source_inputs or gap_source_prompt(contract_context))
         if diagnostic_context:
             prompt += f"\n\nسياق التشخيص:\n{diagnostic_context.strip()[:2000]}"
         if validation_error:
@@ -62001,7 +62004,8 @@ def ai_repair_strategy_section(
                 "- إدارة الهوية والوصول IAM / PAM / MFA\n"
                 "- الاستجابة للحوادث / CSIRT\n"
                 "- إدارة الثغرات / منع تسرب البيانات DLP / "
-                "الوصول عن بُعد TCC"
+                + ("الوصول عن بُعد TCC" if not canonical_contract or
+                   'nca_tcc' in _prcy29_collect_known_framework_ids(fws) else "الوصول عن بُعد")
             ),
         }
         _GAP_CATEGORIES_EN = {
@@ -64655,6 +64659,7 @@ def api_generate_strategy():
         _provider_evidence_sources = {}
         _is_enriched     = _generation_mode in ('consulting', 'assurance')  # gets sector intel + diagnostic context
         _diagnostic_id   = data.get('diagnostic_id')
+        _gap_advisory = {}
         _diagnostic_context = ''  # enrichment injected into the strategy prompt
 
         # ── PR fix: hoist `_model_sector` / `_model_size` initialization ──
@@ -64694,12 +64699,17 @@ def api_generate_strategy():
         if _is_enriched and _diagnostic_id:
             try:
                 _conn_diag = get_db()
-                _diag_row = _conn_diag.execute(
-                    'SELECT summary, confidence_score, key_gaps, key_assumptions, key_unknowns, missing_evidence '
-                    'FROM diagnostic_sessions WHERE id = ? AND user_id = ?',
-                    (_diagnostic_id, session['user_id'])
-                ).fetchone()
-                if _diag_row:
+                _diag_query = ('SELECT * FROM diagnostic_sessions WHERE id = ? AND user_id = ?'
+                               if _canonical_provider_contract else
+                               'SELECT summary, confidence_score, key_gaps, key_assumptions, key_unknowns, '
+                               'missing_evidence FROM diagnostic_sessions WHERE id = ? AND user_id = ?')
+                _diag_row = _conn_diag.execute(_diag_query, (_diagnostic_id, session['user_id'])).fetchone()
+                if _diag_row and _canonical_provider_contract:
+                    from release_engine_v3.pr146_gap_sources import advisory_sources
+                    _saved_diag = dict(_diag_row)
+                    _questions = _DIAGNOSTIC_QUESTIONS_AR.get(_saved_diag.get('domain'), [])
+                    _gap_advisory = advisory_sources(_saved_diag, _questions)
+                elif _diag_row:
                     import json as _jd
                     _gaps_raw   = _diag_row['key_gaps'] or '[]'
                     _assum_raw  = _diag_row['key_assumptions'] or '[]'
@@ -64719,6 +64729,7 @@ def api_generate_strategy():
                         f"Unresolved Unknowns: {'; '.join(_unkn_list[:4]) if _unkn_list else 'None'}\n"
                         "=== END DIAGNOSTIC CONTEXT ===\n"
                     )
+                if _diag_row:
                     print(f"[ADVISORY] Injecting diagnostic context from session {_diagnostic_id}", flush=True)
             except Exception as _de:
                 print(f"[ADVISORY] Could not load diagnostic session: {_de}", flush=True)
@@ -64908,12 +64919,19 @@ def api_generate_strategy():
                 }
             # Translate framework names for Arabic
             frameworks_ar = translate_frameworks_list_ar(frameworks_list)
+            if _canonical_provider_contract:
+                from release_engine_v3.pr146_gap_sources import explicitly_no_structure, gap_source_prompt
+                _model_org_is_none = explicitly_no_structure(data.get('org_structure'))
+                org_profile_ar['org_structure_is_none'] = _model_org_is_none
             diag_gaps_ar = diagnose_org_gaps(org_profile_ar, domain, frameworks_ar, lang='ar')
 
             # Build Arabic gap table
             gaps_table = ""
             row_idx_ar = 1
             _has_no_org_ar = org_structure and any(w in org_structure.lower() for w in ('no ', 'none', 'not ', 'without', 'absent', 'lack', 'لا ', 'لا يوجد'))
+            if _canonical_provider_contract:
+                _has_no_org_ar = _model_org_is_none
+                _gap_source_inputs = gap_source_prompt(data, prepass=diag_gaps_ar, advisory=_gap_advisory)
             if _has_no_org_ar:
                 domain_structure_gap_ar = {
                     'Cyber Security': ('غياب الهيكل التنظيمي للأمن السيبراني', 'لا توجد إدارة مختصة بالأمن السيبراني — وهي الأساس الذي تُبنى عليه جميع الضوابط'),
@@ -64937,7 +64955,7 @@ def api_generate_strategy():
                     priority = pri_map.get(g.get('priority', 'high').lower(), 'عالية')
                     gaps_table += f"| {row_idx_ar} | {name} | {full_desc} | {priority} | مفتوحة - مؤكدة |\n"
                     row_idx_ar += 1
-            else:
+            elif not _canonical_provider_contract:
                 # Fallback defaults
                 domain_gaps_fallback_ar = {
                     'Cyber Security': [
@@ -64997,15 +65015,24 @@ def api_generate_strategy():
                 if _model_additional_tech
                 else 'لا توجد تقنيات إضافية مذكورة'
             )
+            _tech_signal_ar = (f"الفجوات التقنية المشخّصة: {_tech_gaps_text_ar} — "
+                               "يجب أن تعالجها الركائز وخارطة الطريق ومؤشرات الأداء")
+            if _canonical_provider_contract:
+                _tech_signal_ar = "عدم إدراج تقنية في المدخلات لا يثبت غيابها."
+                if _model_tech_gaps:
+                    _tech_signal_ar += f" مجالات تقنية للتحقق من تغطيتها: {_tech_gaps_text_ar}."
+                if not data.get('org_structure'):
+                    org_structure = "لم يرد في المدخلات"
+            _reported_profile_ar = f"""- التقنيات القائمة: {tech_list if tech_list != 'None specified' else 'غير مُفصَح عنها — افترض بنية تحتية أساسية فقط'} — ابنِ عليها ولا تُوصِ بما هو موجود؛ اذكرها في وصف الفجوات حيثما كان مناسباً
+- تقنيات إضافية مذكورة: {_additional_tech_text_ar}
+- {_tech_signal_ar}
+- التحديات المُعلنة: {_model_challenges or 'غير محدد'} — يجب معالجتها صراحةً في الفجوات وخارطة الطريق"""
             org_context_block_ar = f"""ملف المنظمة (استخدمه لجعل كل قسم خاصاً بهذه المنظمة تحديداً):
 - الاسم: {org_name}
 - القطاع: {_model_sector} — يحدد أولوية ضوابط {frameworks_ar}
 - الحجم: {_model_size} — يؤثر على تخصيص الموارد والجدولة الزمنية
 - مستوى النضج الحالي: {maturity} — يحدد درجة التأسيس المطلوبة قبل التطوير
-- التقنيات القائمة: {tech_list if tech_list != 'None specified' else 'غير مُفصَح عنها — افترض بنية تحتية أساسية فقط'} — ابنِ عليها ولا تُوصِ بما هو موجود؛ اذكرها في وصف الفجوات حيثما كان مناسباً
-- تقنيات إضافية مذكورة: {_additional_tech_text_ar}
-- الفجوات التقنية المشخّصة: {_tech_gaps_text_ar} — يجب أن تعالجها الركائز وخارطة الطريق ومؤشرات الأداء
-- التحديات المُعلنة: {_model_challenges or 'غير محدد'} — يجب معالجتها صراحةً في الفجوات وخارطة الطريق
+{_reported_profile_ar}
 - إشارات التشخيص الفعالة: {_flags_text_ar} — يجب أن تنعكس في الأقسام ذات الصلة
 - الهيكل التنظيمي: {org_structure}{' — (فجوة بنيوية مشخّصة: يجب أن يُعالَج إنشاء الهيكل في الركائز/الأهداف/خارطة الطريق)' if _model_org_is_none else ''}
 - الميزانية: {budget} — المراحل والأولويات يجب أن تكون واقعية مالياً
@@ -65041,7 +65068,8 @@ def api_generate_strategy():
             }.get(domain, 'ابقَ ضمن نطاق المجال المحدد')
             domain_isolation_text_ar = f"عزل المجال — حاسم: هذه استراتيجية {_domain_isolation_ar}. التزم حصرياً بنطاق {domain}."
             
-            _has_no_org_ar = org_structure and ('no' in org_structure.lower() or 'لا' in org_structure or 'not' in org_structure.lower() or 'none' in org_structure.lower())
+            if not _canonical_provider_contract:
+                _has_no_org_ar = org_structure and ('no' in org_structure.lower() or 'لا' in org_structure or 'not' in org_structure.lower() or 'none' in org_structure.lower())
             
             _org_struct_detail_ar = {
                 'Cyber Security': 'إدارة أو قسم مختص بالأمن السيبراني. يجب أن تتضمن الركيزة الأولى تفاصيل الهيكل المقترح (مدير الأمن السيبراني، فريق العمليات SOC، فريق الحوكمة، فريق الاستجابة CSIRT) مع تحديد الصلاحيات وخطوط التقارير.',
@@ -65062,21 +65090,26 @@ def api_generate_strategy():
                     + f'\nسمِّ كل إطار مختار صراحة في فقرة السياق التنظيمي: {frameworks_ar}.'
                     + '\n\n[SECTION]\n\n' + _CANONICAL_SECTION_HEADINGS['ar']['gaps']
                     + '\n\n### الفجوات المحددة\n' + provider_section_contract('gaps', lang)
-                    + '\nحافظ على أسماء الفجوات التشخيصية وحقائقها الواردة في مدخلات المنظمة أعلاه.'
+                    + '\nاربط الفجوات بإفادات الجهة والنتائج الواردة في المدخلات، وصف المسائل غير المحققة كاحتياجات للتحقق.'
                 )
+
+            _primary_org_context_ar = org_context_block_ar
+            if _canonical_provider_contract:
+                _primary_org_context_ar = org_context_block_ar.replace(
+                    _reported_profile_ar, _tech_signal_ar + '\nترِد إفادات الجهة عن التقنيات والتحديات في الحقول المرجعية أدناه.', 1)
 
             prompt = f"""أنت مستشار GRC كبير في شركة استشارات من الدرجة الأولى (مستوى ديلويت / PwC / EY / KPMG) متخصص في مجال {domain_desc}.
 
-لقد أجريت تشخيصاً أولياً لهذه المنظمة. نتائجك موثقة أدناه. مهمتك كتابة وثيقة استراتيجية احترافية كاملة تعالج الوضع الخاص لهذه المنظمة — وليس قالباً عاماً.
+{"اكتب استراتيجية تستند إلى إفادات الجهة ونتائج التقييم المتاحة أدناه." if _canonical_provider_contract else "لقد أجريت تشخيصاً أولياً لهذه المنظمة. نتائجك موثقة أدناه. مهمتك كتابة وثيقة استراتيجية احترافية كاملة تعالج الوضع الخاص لهذه المنظمة — وليس قالباً عاماً."}
 
-{org_context_block_ar}
+{_primary_org_context_ar}
 
-النتائج التشخيصية — الفجوات المحددة من تحليل ملف المنظمة:
+{_gap_source_inputs if _canonical_provider_contract else f'''النتائج التشخيصية — الفجوات المحددة من تحليل ملف المنظمة:
 هذه هي الفجوات التي يجب معالجتها في كل قسم من الاستراتيجية. كل هدف وكل ركيزة وكل نشاط في خارطة الطريق وكل مؤشر يجب أن يرتبط بإغلاق فجوة أو أكثر من هذه الفجوات.
 
 | # | الفجوة | الوصف | الأولوية | الحالة |
 |---|--------|-------|---------|--------|
-{gaps_table}
+{gaps_table}'''}
 
 الإطار التنظيمي: {frameworks_ar}
 - اذكر {frameworks_ar} بالاسم عند ربط الأهداف والفجوات بمتطلبات محددة
@@ -65145,7 +65178,7 @@ def api_generate_strategy():
 2. شامل وموجز: كل خلية في الجدول تحتوي محتوى حقيقياً — لا حشو ولا تكرار
 3. تطلعي: صِغ كل توصية بصياغة المستقبل "ستحقق المنظمة X" لا "X مفقود حالياً"
 4. خاص بهذه المنظمة: كل جملة يجب أن تنطبق على المنظمة بناءً على النتائج التشخيصية
-5. الربط والتكامل: اربط الفجوات بالأهداف بالمؤشرات: "يعالج الفجوة #X — راجع القسم 3" / "يقاس بالمؤشر #Y — راجع القسم 5" 
+5. الربط والتكامل: اربط الفجوات بالأهداف بالمؤشرات: "يعالج الفجوة #X — راجع القسم {4 if _canonical_provider_contract else 3}" / "يقاس بالمؤشر #Y — راجع القسم {6 if _canonical_provider_contract else 5}"
 
 {domain_isolation_text_ar}
 
@@ -67897,7 +67930,9 @@ RAW STRATEGY TO ENHANCE:
                             domain_context=_missing_domain_context, org_name=_org_val,
                             sector=_sector_val, maturity=maturity,
                             generation_mode=_generation_mode,
-                            diagnostic_context="\n".join((org_context_block_ar, gaps_table, _diagnostic_context)),
+                            diagnostic_context=("" if _ms == 'gaps' else
+                                                "\n".join((org_context_block_ar, gaps_table, _diagnostic_context))),
+                            gap_source_inputs=_gap_source_inputs if _ms == 'gaps' else '',
                             kpi_main_only=_missing_kpis,
                             first_guide_batch=(_ms == 'gaps'
                                                and not (sections.get(_ms) or '').strip()),

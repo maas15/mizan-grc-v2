@@ -3429,3 +3429,115 @@ def test_gap_repair_requires_unique_source_and_every_flagged_field_to_be_resolva
     monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: pytest.fail('model call'))
     with pytest.raises(structural_application.RepairError, match='gap_placeholder_required_value_missing'):
         structural_application._pr146_repair_gap_placeholders(source)
+
+
+@pytest.mark.parametrize('scenario', ['absent', 'unspecified_structure', 'multiple_sources', 'legacy', 'foreign', 'none_and_tcc'])
+def test_normal_primary_and_missing_gap_receive_grounded_sources(
+        structural_application, monkeypatch, scenario):
+    import json
+    import sqlite3
+    from flask import session
+
+    app = structural_application
+    controls = ['تشفير المخازن', 'نسخ قواعد البيانات']
+    extra = 'تشغّل الجهة دليلاً لمستويات الخدمة وتراجع تغييرات الصلاحيات.'
+    challenge = 'تأخر اعتماد الاستثناءات السحابية.' + ' مراجعة موثقة.' * 155 + ' المطلوب حصر الاستثناءات النشطة.'
+    context = _contract_context(technologies=controls, additional_tech=extra,
+                                challenges=challenge, org_structure='hybrid')
+    if scenario == 'unspecified_structure':
+        context.pop('org_structure')
+    if scenario == 'none_and_tcc':
+        context.update(org_structure='none', frameworks=_CONTRACT_FRAMEWORKS + ['nca_tcc'],
+                       requested_frameworks=_CONTRACT_FRAMEWORKS + ['nca_tcc'])
+    owned = scenario in ('multiple_sources', 'legacy')
+    advisory_summary = 'أظهر تقييم العينة أن ملف الاستثناءات يحتاج إلى مراجعة ثانية.'
+    finding = {'name': 'اختلاف في مصدر سجلات الاستثناء', 'description': 'لم تتطابق عينتان من السجلين.'}
+    prepass_finding = {'name': 'تأخر تحديث مسار الموافقات', 'description': 'أظهر القياس تأخراً في مسار الاعتماد.'}
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('CREATE TABLE diagnostic_sessions(id INTEGER, user_id INTEGER, domain TEXT, '
+               'diagnostic_data TEXT, summary TEXT, key_assumptions TEXT, key_unknowns TEXT, missing_evidence TEXT)')
+    if owned or scenario == 'foreign':
+        context.update(diagnostic_id=41)
+        db.execute('INSERT INTO diagnostic_sessions VALUES(?,?,?,?,?,?,?,?)', (
+            41, 146 if owned else 983, 'Cyber Security', '{"0":"partial"}', advisory_summary,
+            '["فرضية نطاق العينة"]', '["لم يوثق توقيت الاختبار"]', '["محضر إقرار القياس"]'))
+    if scenario == 'legacy':
+        db.execute('ALTER TABLE diagnostic_sessions ADD COLUMN key_gaps TEXT')
+        db.execute('UPDATE diagnostic_sessions SET key_gaps=?', ('["تباين مسارات التدقيق"]',))
+    if scenario == 'multiple_sources':
+        context.update(diagnostic_gaps=[finding], _diagnostic_gaps=['غياب الربط بين سجلي العينة'])
+        monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **kw: [prepass_finding])
+    monkeypatch.setattr(app, 'get_db', lambda: db)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **kw: 'offline-capture')
+    sections = _structural_sections()
+    sections['environment'] += '\n\n' + _environment_additions()
+    if scenario == 'none_and_tcc':
+        sections['environment'] = sections['environment'].replace('NCA CCC', 'NCA CCC وNCA TCC')
+    seed = '\n\n[SECTION]\n\n'.join(app._CANONICAL_SECTION_HEADINGS['ar'][key] + '\n' +
+                                   sections[key].partition('\n')[2] for key in
+                                   ('vision', 'pillars', 'environment', 'roadmap', 'kpis', 'confidence'))
+    captured = []
+    def transport(prompt, *args, **kwargs):
+        captured.append(prompt)
+        if len(captured) == 1:
+            return seed
+        raise _PromptBoundaryReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', transport)
+    with app.app.test_request_context('/api/generate-strategy', method='POST', json=context):
+        session['user_id'] = 146
+        with pytest.raises(_PromptBoundaryReached):
+            app.api_generate_strategy()
+    db.close()
+    primary, recovery = captured
+    marker = 'GAP_SOURCE_INPUTS_JSON:\n'
+    for prompt in (primary, recovery):
+        assert prompt.count(marker) == 1 and prompt.count(challenge) == prompt.count(extra) == 1
+        sources = json.loads(prompt.split(marker)[1].splitlines()[0])
+        assert sources['reported_controls'] == controls
+        assert sources['additional_technology'] == [extra] and sources['reported_challenges'] == [challenge]
+        assert sources['reported_structure'] == ([context['org_structure']] if context.get('org_structure') else [])
+        assert 'غياب منظومة السياسات' not in prompt and 'غياب خطة الاستجابة للحوادث' not in prompt
+        assert 'لا يوجد برنامج منظم لاكتشاف الثغرات' not in prompt
+        assert 'الفجوات التقنية المشخّصة:' not in prompt
+        assert sources['reported_diagnostic_gaps'] == ([finding, 'غياب الربط بين سجلي العينة']
+                                                       if scenario == 'multiple_sources' else [])
+        assert sources['diagnosed_gaps'] == ([prepass_finding] if scenario == 'multiple_sources' else [])
+        assert sources['advisory_gaps'] == (['تباين مسارات التدقيق'] if scenario == 'legacy' else [])
+        assert sources['advisory_summary'] == ([advisory_summary] if owned else [])
+        assert bool(sources['advisory_answers']) == owned
+        assert sources['missing_evidence'] == (['محضر إقرار القياس'] if owned else [])
+        assert sources['unknowns'] == (['لم يوثق توقيت الاختبار'] if owned else [])
+        assert sources['assumptions'] == (['فرضية نطاق العينة'] if owned else [])
+        assert all(code in prompt.upper() for code in ('ECC', 'DCC', 'CCC'))
+    assert 'راجع القسم 4' in primary and 'راجع القسم 6' in primary
+    assert 'أدلة أول 4 صفوف فقط' in recovery
+    assert ('الوصول عن بُعد TCC' in recovery) == (scenario == 'none_and_tcc')
+    assert ('غياب إدارة الأمن السيبراني / CISO' in recovery) == (scenario == 'none_and_tcc')
+
+
+def test_gap_sources_keep_separate_late_complete_facts_without_clipping_a_negation():
+    import json
+    from release_engine_v3.pr146_gap_sources import gap_source_prompt
+    prefix = 'أداة سجل الاستثناءات ليست معتمدة'
+    overlong = prefix + ' بعد' * 1800
+    final = 'تم إقرار خطة التدقيق بعد الاجتماع.'
+    result = json.loads(gap_source_prompt({
+        'challenges': overlong + '. ' + final, 'technologies': ['منصة المراجعة'],
+        'additional_tech': 'لم تُستكمل إجراءات الاستثناء.',
+        'diagnostic_gaps': [{'name': 'تأخر توثيق نتائج الاختبار'}]}).splitlines()[-1])
+    assert result['reported_challenges'] == [final]
+    assert result['partial_fields'] == ['reported_challenges']
+    assert result['reported_controls'] == ['منصة المراجعة']
+    assert result['reported_diagnostic_gaps'] == [{'name': 'تأخر توثيق نتائج الاختبار'}]
+
+
+def test_noncanonical_primary_keeps_existing_drafting_gap_context(contract_application, monkeypatch):
+    primary = _capture_initial_prompt(contract_application, monkeypatch, _contract_context(generation_mode='drafting'))
+    assert 'GAP_SOURCE_INPUTS_JSON' not in primary
+    assert 'غياب منظومة السياسات' in primary and 'غياب خطة الاستجابة للحوادث' in primary
