@@ -1461,3 +1461,28 @@ def test_third_pillar_rendered_framework_prefix_and_reversed_glyphs():
         candidate = flat.replace(_THIRD_HEAD[4:], title)
         assert not check_missing_pillars(candidate, domain='cyber')
         assert not check_pillars_after_strategic_heading(candidate, domain='cyber')
+
+
+@pytest.mark.parametrize('flat_heading,accepted', [
+    (': إدارة الهوية والوصول وحماية البيانات3 الركيزة', True),
+    (': حماية البيانات وإدارة الهوية والوصول٣ الركيزة', True),
+    (': إدارة الهوية والوصول وحماية البيانات2 الركيزة', False),
+    (': إدارة الهوية والوصول وحماية البيانات13 الركيزة', False),
+    (': إدارة الهوية والوصول3 الركيزة', False),
+    (': إدارة الهوية والوصول\nوحماية البيانات3 الركيزة', False),
+    ('شرح: إدارة الهوية والوصول وحماية البيانات3 الركيزة', False),
+    (': إدارة الهوية والوصول وحماية البيانات3 الركيزة في التقرير', False),
+])
+def test_rendered_pdf_bidi_requires_one_numbered_title_line(flat_heading, accepted):
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+    from release_engine_v3.pr146_provider_contract import provider_pillar_contract_defects
+    source = _pillar_diagnostic_sections()['pillars']
+    flat = re.sub(r'^#{2,3} ', '', source, flags=re.MULTILINE)
+    candidate = flat.replace(_THIRD_HEAD[4:], flat_heading)
+    for check in (check_missing_pillars, check_pillars_after_strategic_heading):
+        assert (not check(candidate, domain='cyber')) == accepted
+    # Extraction order is specific to flat export evidence; it is never
+    # accepted as a provider Markdown heading.
+    markdown = source.replace(_THIRD_HEAD, '### ' + flat_heading)
+    assert 'pillar_required_title_missing:3' in provider_pillar_contract_defects(markdown)

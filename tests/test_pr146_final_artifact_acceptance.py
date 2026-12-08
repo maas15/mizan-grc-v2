@@ -298,6 +298,9 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             for schema, table in zip(expected_schemas, tables):
                 source_headers[schema] = table['header']
                 source_rows.setdefault(schema, []).extend(table['rows'])
+        third_title = 'إدارة الهوية والوصول وحماية البيانات'
+        sections['pillars'] = sections['pillars'].replace(
+            '### الهوية وحماية البيانات', '### الركيزة 3: ' + third_title)
         catalog_name = 'غياب وظيفة CISO وهيكل حوكمة الأمن السيبراني'
         accepted_name = 'غياب سياسة الأمن السيبراني الموحدة للجهة'
         assert catalog_name in sections['gaps'] and catalog_name in sections['traceability']
@@ -448,6 +451,7 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             for phrase in ('تزيد التهديدات', 'تعتمد استمرارية الأعمال', '78%',
                            'تعكس مبررات التقييم', 'مستوى النضج الحالي', 'مسار تطور النضج'):
                 assert phrase in text, (route, phrase)
+        _assert_native_pdf_third_pillar_heading(routes['pdf'].pdf_bytes, third_title)
         _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name)
     for route, text in visible.items():
         assert "CCC" in text, route
@@ -463,6 +467,34 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             assert PROVIDER_MARKER in normalized or "73-غيم" in normalized, route
         else:
             assert PROVIDER_MARKER in text, route
+
+
+def _assert_native_pdf_third_pillar_heading(payload, title):
+    from release_engine.rel27_export_checks import check_missing_pillars
+    from release_engine.rel28_route_evidence import check_pillars_after_strategic_heading
+
+    checks = (check_missing_pillars, check_pillars_after_strategic_heading)
+    text = extract_pdf_visible_text(payload)
+    assert all(not check(text, domain='cyber') for check in checks)
+    with fitz.open(stream=payload, filetype='pdf') as doc:
+        matches = [(page.number, line) for page in doc
+                   for block in page.get_text('dict')['blocks'] if block['type'] == 0
+                   for line in block['lines']
+                   if title in unicodedata.normalize(
+                       'NFKC', ''.join(span['text'] for span in line['spans']))]
+        assert len(matches) == 1
+        number, line = matches[0]
+        page = doc[number]
+        assert page.rect.contains(fitz.Rect(line['bbox']))
+        assert all('Bold' in span['font'] for span in line['spans'])
+        # Remove just the visible heading from real returned bytes. Other
+        # initiatives and source mentions cannot supply the missing title.
+        page.add_redact_annot(fitz.Rect(line['bbox']))
+        page.apply_redactions()
+        without_heading = extract_pdf_visible_text(doc.tobytes())
+    assert check_missing_pillars(without_heading, domain='cyber') == ['missing_pillars']
+    assert check_pillars_after_strategic_heading(without_heading, domain='cyber') == [
+        'missing_pillars_after_heading']
 
 
 def _assert_native_trace_pair_tampering_blocked(routes, reopened, accepted_name):

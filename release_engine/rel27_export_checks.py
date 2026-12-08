@@ -145,7 +145,14 @@ _PILLAR_FRAMEWORK_SUFFIX = re.compile(
 )
 
 
-def is_identity_data_pillar_heading(line: str) -> bool:
+# MuPDF can return the mixed Arabic/numeric runs of a *single* heading as
+# ": <logical Arabic title>3 الركيزة". Reconstruct only that complete line.
+_PDF_PILLAR_LABEL_AT_END = re.compile(
+    r'[:：] *(?P<title>[^:：|\d]+?) *(?P<number>\d+) (?P<label>الركيزه(?: الاستراتيجيه)?)'
+)
+
+
+def is_identity_data_pillar_heading(line: str, *, flat_export: bool = False) -> bool:
     """Recognize one complete, visible title without changing provider text."""
     from release_engine_v3.rel33_pdf_evidence_norm import normalize_arabic_loose
     title = normalize_arabic_loose(line).strip()
@@ -154,6 +161,10 @@ def is_identity_data_pillar_heading(line: str) -> bool:
     if title.startswith('**') and title.endswith('**'):
         title = title[2:-2].strip()
     title = _PILLAR_FRAMEWORK_SUFFIX.sub('', title).strip()
+    if flat_export and title.startswith((':', '：')):
+        visual = _PDF_PILLAR_LABEL_AT_END.fullmatch(title)
+        if visual:
+            title = f"{visual['label']} {visual['number']}: {visual['title'].strip()}"
     prefix = _PILLAR_PREFIX.match(title)
     if prefix:
         return (re.fullmatch(_THIRD_ORDINAL, prefix[1]) is not None
@@ -190,7 +201,7 @@ def _identity_data_export_heading_present(blob: str) -> bool:
             # PDF bidi layout can move a Latin framework suffix before
             # its Arabic title while retaining both in reading order.
             line = _PDF_FRAMEWORK_PREFIX.sub('', line.strip())
-        if is_identity_data_pillar_heading(line):
+        if is_identity_data_pillar_heading(line, flat_export=not markdown):
             return True
         if not markdown and is_identity_data_pillar_heading(line[::-1]):
             return True
