@@ -54,9 +54,11 @@ _MONTH_NUMBER = r'(?:\d+|' + '|'.join('(?:' + v + ')' for v in _MONTH_NAMES.valu
 _DURATION = re.compile(
     r'(?:خلال|في غضون|على مدى|على مدار|في افق|بافق|بحلول|بنهاية|بعد|في مدة|في فترة|في نهاية|في حدود|ضمن|within)'
     r'\s+(?:(?:مدة|فترة|الاشهر|اشهر|شهور|شهر|المدة الزمنية|مدة تتراوح بين)\s+)?'
+    r'(?:(?:من|ما بين|بين)\s+)?'
     r'(?:(?P<years>(?:نهاية )?(?:العام الثاني|السنة الثانية)|عام ونصف(?: العام)?|سنة ونصف|'
-    r'عامين|سنتين|عام(?: واحد)?|سنة(?: واحدة)?)(?!\w)'
-    r'|(?P<one>' + _MONTH_NUMBER + r')(?:\s*(?:[-–—]|الى|و)\s*(?P<two>' + _MONTH_NUMBER
+    r'عامين(?: ونصف)?|سنتين(?: ونصف)?|عام(?: واحد)?|سنة(?: واحدة)?)(?!\w)'
+    r'|(?P<one>' + _MONTH_NUMBER + r')(?:\s*(?:(?:شهرا?|اشهر|شهور)\s+)?'
+    r'(?:[-–—]|الى|وحتى|حتى|و)\s*(?P<two>' + _MONTH_NUMBER
     + r'))?\s*(?:شهرا?|شهور|اشهر|months?)(?!\w))')
 _EVIDENCE = re.compile(r'اختبار|اختبارات|تدقيق|تقرير|تقارير|ادلة|دليل|اثبات|توثيق|سجل|سجلات|'
                        r'قياس|مؤشر|مراجعة|تحقق|محضر|عينة|مخرجات|اعتماد|استيفاء|نتائج|شهادة')
@@ -105,7 +107,8 @@ def _horizons(text):
     for match in _DURATION.finditer(text):
         years = match['years']
         if years:
-            duration = 18 if 'نصف' in years else (24 if years.endswith('ين') or 'الثاني' in years else 12)
+            base = 24 if years.startswith(('عامين', 'سنتين')) or 'الثاني' in years else 12
+            duration = base + 6 if 'نصف' in years else base
             result.add((duration, duration))
         else:
             first = _month_number(match['one'])

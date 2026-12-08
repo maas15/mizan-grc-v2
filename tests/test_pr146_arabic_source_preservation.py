@@ -2274,7 +2274,7 @@ def _projection_reply(level='الثالث', horizon='١٨ شهراً'):
 
 @pytest.mark.parametrize('horizon', [
     '١٨ شهراً', '۱۸ شهرًا', 'ثمانية عشر شهراً', 'عام ونصف', '١٢ إلى ٢٤ شهراً',
-    'الأشهر الثمانية عشر المقبلة', 'سنتين',
+    'الأشهر الثمانية عشر المقبلة', 'سنتين', 'من ١٢ شهراً إلى ٢٤ شهراً',
 ])
 def test_qualified_arabic_projection_recognizes_local_levels_horizons_and_evidence(
         structural_application, horizon):
@@ -2295,6 +2295,7 @@ def test_qualified_arabic_projection_recognizes_local_levels_horizons_and_eviden
     'خلال ١٨ شهراً.', 'مستوى النضج المستهدف.', 'المستوى المستهدف الثالث خلال ١٨ شهراً.',
     'المستوى المستهدف الثالث خلال ١٨ شهراً بشرط وجود دليل مناسب يثبت هذا الأمر.',
     _projection_reply(horizon='٣٦ شهراً'), _projection_reply(horizon='٦ أشهر'),
+    _projection_reply(horizon='عامين ونصف'), _projection_reply(horizon='١٨ شهراً إلى ٣٠ شهراً'),
     _projection_reply(level='الأول'), _projection_reply(level='الثاني'),
     'المستوى المستهدف الثالث خلال ١٨ شهراً بشرط مراجعة تقرير المشتريات الزراعية واعتماد حصاد الحقول.',
     _projection_reply() + ' درجة الثقة الحالية ٨٤٪.',
