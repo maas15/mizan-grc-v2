@@ -43718,7 +43718,7 @@ def _pr146_repair_structural_provider_section(
             generation_mode=context['generation_mode'], request_context=context,
             min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
                       if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
-            gap_table_extension=gap_extension, **options,
+            gap_table_extension=gap_extension, augment_pillar_blocks=(section_key == 'pillars'), **options,
             org_structure_is_none=bool(context.get('org_structure_is_none')),
             validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                               'substantive values, original gap/KPI identities and valid guides. '
@@ -60980,7 +60980,8 @@ def ai_repair_strategy_section(
         org_structure_is_none: bool = False,
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
-        kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None) -> str:
+        kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
+        augment_pillar_blocks=False) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62422,7 +62423,7 @@ def ai_repair_strategy_section(
         }
         if pillar_bounds is not None:
             prompt = third_pillar_prompt(existing_section, pillar_context)
-        else:
+        elif augment_pillar_blocks:
             pillar_plan = multi_pillar_repair_plan(existing_section)
             if pillar_plan:
                 prompt = multi_pillar_prompt(pillar_plan, pillar_context)
