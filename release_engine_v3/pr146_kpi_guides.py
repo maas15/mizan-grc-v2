@@ -102,14 +102,25 @@ def heading_row(heading, rows_by_id):
     return rows_by_id.get(key)
 
 
-def _heading_label(heading):
+def _heading_label(raw_label):
     # Keep the provider's label intact after the structural separator.
     return re.sub(r'^[ \t\u00a0\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*'
-                  r'(?::|：|[-–—](?=\s))?[ \t\u00a0]*', '', heading.group('label')).rstrip()
+                  r'(?::|：|[-–—](?=\s))?[ \t\u00a0]*', '', raw_label).rstrip()
 
 
-def heading_indicator(heading):
-    return indicator_label(_heading_label(heading))
+def bound_heading_label(heading, indicator):
+    """Prefer the original title, then allow one whitespace-separated ATX closing sequence."""
+    raw_label = heading.group('label')
+    label = _heading_label(raw_label)
+    expected = indicator_label(indicator)
+    if indicator_label(label) == expected:
+        return label
+    closing = re.search(r'[ \t]+#+[ \t]*\Z', raw_label)
+    if closing and expected:
+        label = _heading_label(raw_label[:closing.start()])
+        if indicator_label(label) == expected:
+            return label
+    return None
 
 
 _ARABIC_STEP_HEADER = ('الخطوة', 'الإجراء', 'الأداة / النظام', 'المسؤول', 'الناتج')
@@ -134,7 +145,7 @@ def _normalize_numbered_step_headers(text, rows_by_id=None):
                 if rows_by_id is None:
                     rows_by_id = unique_kpi_rows(identifiable_main_rows(text))
                 row = heading_row(guide, rows_by_id)
-                if row is None or heading_indicator(guide) != indicator_label(row['indicator']):
+                if row is None or bound_heading_label(guide, row['indicator']) is None:
                     raise ValueError('kpi_guide_unbound_source_heading')
                 line = lines[i] = alternate
         if re.match(r'^#{1,4}[ \t]+', line):
@@ -533,7 +544,7 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
             raise ValueError('kpi_guide_unrequested_or_duplicate')
         key = row['row_num']
         _, old = pending[key]
-        if heading_indicator(heading) != indicator_label(row['indicator']):
+        if bound_heading_label(heading, row['indicator']) is None:
             raise ValueError('kpi_guide_name_mismatch')
         found.add(key)
         end = matches[i+1].start() if i+1 < len(matches) else len(reply)
@@ -602,8 +613,10 @@ def accepted_guide_tables(source, lang):
     tables = []
     for heading in headings:
         row = heading_row(heading, rows_by_id)
-        if (row is None or row['row_num'] in seen
-                or heading_indicator(heading) != indicator_label(row['indicator'])):
+        if row is None or row['row_num'] in seen:
+            return []
+        label = bound_heading_label(heading, row['indicator'])
+        if label is None:
             return []
         number = row['row_num']
         seen.add(number)
@@ -625,12 +638,13 @@ def accepted_guide_tables(source, lang):
         # keeps English or localized source headings from being mistaken for
         # new KPI main tables by the preview/export quality readers.
         title = f'دليل تقييم المؤشر رقم {number}:'
-        if heading[0].rstrip('\r').startswith(f'#### {title} '):
+        if (heading[0].rstrip('\r').startswith(f'#### {title} ')
+                and label == _heading_label(heading.group('label'))):
             title = heading[0].lstrip('#').strip()
         else:
-            # Preserve the source label and entire guide body, changing just
-            # the structural heading prefix after exact source binding.
-            title += ' ' + _heading_label(heading)
+            # Preserve the source label and guide body, normalizing only
+            # the Markdown heading syntax after exact source binding.
+            title += ' ' + label
             markdown = '#### ' + title + markdown[len(heading[0].rstrip('\r')):]
         tables.append({
             'number': number, 'indicator': row['indicator'], 'title': title,

@@ -43253,7 +43253,7 @@ def _pr146_kpi_guide_sources(text, lang, *, main_rows=None):
         return re.sub(r'\s+', ' ', _strip_trace_comments(str(value))).strip()
 
     from release_engine_v3.pr146_kpi_guides import (
-        ACTION_HEADER, heading_indicator, heading_row, indicator_label, unique_kpi_rows,
+        ACTION_HEADER, bound_heading_label, heading_row, unique_kpi_rows,
     )
 
     # Bind actual main rows, retaining their original IDs. Formula
@@ -43266,7 +43266,7 @@ def _pr146_kpi_guide_sources(text, lang, *, main_rows=None):
     result = {}
     for match in _PER_KPI_GUIDE_HEADING_RE.finditer(text):
         row = heading_row(match, main)
-        if row is None or heading_indicator(match) != indicator_label(normalized(row['indicator'])):
+        if row is None or bound_heading_label(match, normalized(row['indicator'])) is None:
             continue
         identity = row['row_num']
         boundary = re.search(r'^#{2,4}\s+', text[match.end():], re.MULTILINE)

@@ -235,6 +235,61 @@ def test_localized_heading_still_cannot_reassign_or_duplicate_a_guide(
     assert accepted_guide_tables(source, 'ar') == []
 
 
+@pytest.mark.parametrize('title_suffix,closing', [
+    ('', ' ####'), (' C#', '\t## '), (' #', ''), (' ####', ''), (' ####', ' ####'),
+    (r' \#', ''), (r' \####', ' #'),
+])
+def test_atx_guide_binds_exact_source_label_and_preserves_literal_hashes(
+        structural_application, title_suffix, closing):
+    full = _structural_sections()['kpis']
+    block = _guide_blocks(full)['2']
+    heading = block.splitlines()[0]
+    name = heading.split(': ', 1)[1]
+    main, summary, guides = full.partition('### أدلة تقييم مؤشرات الأداء')
+    main = main.replace('| ' + name + ' |', '| ' + name + title_suffix + ' |', 1)
+    altered = guides.replace(heading + '\n', heading + title_suffix + closing + '\n', 1)
+    source = main + summary + altered
+
+    assert structural_application._pr146_kpi_guides_complete(source, 'ar')
+    count, bound = structural_application._pr146_kpi_guide_sources(source, 'ar')
+    raw = bound[('2', name + title_suffix)][0]
+    assert count == len(bound) == 12
+    assert source[raw['start']:raw['end']] == raw['markdown']
+    assert raw['markdown'].splitlines()[0] == heading + title_suffix + closing
+    exported = accepted_guide_tables(source, 'ar')[1]
+    assert exported['title'] == heading.removeprefix('#### ') + title_suffix
+    assert exported['markdown'] == block.replace(heading, heading + title_suffix, 1)
+
+
+@pytest.mark.parametrize('number,suffix', [
+    ('2', r' \####'), ('2', '####'), ('2', ' إضافي ####'), ('1', ' ####'), ('99', ' ####'),
+])
+def test_atx_guide_cannot_bind_a_different_label_or_id(structural_application, number, suffix):
+    full = _structural_sections()['kpis']
+    heading = _guide_blocks(full)['2'].splitlines()[0]
+    source = full.replace(heading, heading.replace('رقم 2:', f'رقم {number}:') + suffix, 1)
+    _, bound = structural_application._pr146_kpi_guide_sources(source, 'ar')
+    assert len(bound) == 11
+    assert accepted_guide_tables(source, 'ar') == []
+
+
+@pytest.mark.parametrize('level', ['###', '####'])
+def test_requested_guide_with_atx_markers_keeps_its_steps_and_formula(
+        structural_application, monkeypatch, level):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    last = _guide_blocks(full)['12']
+    heading = last.splitlines()[0]
+    response = last.replace(heading, level + heading[4:] + ' ####', 1)
+    source = full[:full.index(heading)].rstrip()
+    monkeypatch.setattr(app, 'generate_ai_content', lambda *args, **kwargs: response)
+    sections = {'kpis': source}
+    assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+    assert sections['kpis'].startswith(source)
+    assert app._pr146_kpi_guides_complete(sections['kpis'], 'ar')
+    assert accepted_guide_tables(sections['kpis'], 'ar')[-1]['markdown'] == last
+
+
 @pytest.mark.parametrize('change_formula', [False, True])
 def test_completion_reply_can_localize_an_id_but_cannot_change_its_formula(
         structural_application, monkeypatch, change_formula):
