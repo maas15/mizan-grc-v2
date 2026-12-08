@@ -24,7 +24,8 @@ from release_engine_v3.document_quality_spec import (
     check_so_families_present,
     check_pillar_positive_model,
     missing_cyber_pillar_numbers,
-    check_duplicate_metric_labels,
+    _kpi_duplicate_codes,
+    _kpi_inspection_cells,
     check_kpi_row_schema,
     check_kpi_semantic_defects,
     check_roadmap_coverage,
@@ -387,7 +388,7 @@ def _provider_kpi_defects(text, lang):
           for _, row in rows),
     ])
     names = [row['indicator'] for _, row in rows]
-    duplicates = check_duplicate_metric_labels(inspection, canonical_kpis=inspection)
+    duplicates = _kpi_duplicate_codes(_kpi_inspection_cells(rows))
     defects = []
     if duplicates or len(names) != len(set(names)):
         defects.append('kpi_duplicate_metric_labels')

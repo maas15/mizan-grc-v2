@@ -126,8 +126,12 @@ def resolve_kpi_canonical_family(name: str) -> Optional[str]:
     return None
 
 
+def _is_kpi_type(value: str) -> bool:
+    return (value or '').strip().upper() in ('KPI', 'KRI', 'مؤشر أداء', 'مؤشر مخاطر', 'مؤشر خطر')
+
+
 def _kpi_row_cells_to_dict(cells: List[str]) -> Dict[str, str]:
-    if len(cells) >= 6 and (cells[2] or '').upper() in ('KPI', 'KRI'):
+    if len(cells) >= 6 and _is_kpi_type(cells[2]):
         return {
             'num': cells[0],
             'name': cells[1],
@@ -178,7 +182,7 @@ def _kpi_table_uses_type_column(lines: List[str], rows: List[List[str]]) -> bool
         if ln.strip().startswith('|') and 'KPI' in ln.upper():
             return True
     if rows and len(rows[0]) >= 6:
-        return (rows[0][2] or '').upper() in ('KPI', 'KRI')
+        return _is_kpi_type(rows[0][2])
     return False
 
 
@@ -187,7 +191,7 @@ def _kpi_measure_family(row):
     if family in (None, 'compliance'):
         from release_engine.kpi_compliance import compliance_measure
         measure = compliance_measure(row)
-        if family == 'compliance' or measure.subject == 'cloud_data_residency':
+        if family == 'compliance' or measure.subject in ('cloud_data_residency', 'cloud_service_responsibility'):
             return measure.operational_family or 'compliance', measure
     if family == 'awareness_phishing':
         from release_engine.kpi_compliance import awareness_outcome
@@ -484,7 +488,8 @@ def _parse_kpi_rows(text: str) -> Tuple[List[str], List[List[str]]]:
             if rows:
                 break
             continue
-        cells = [c.strip() for c in ln.strip('|').split('|')]
+        # Retain Markdown escaping so existing repair callers can re-emit the cells.
+        cells = [c.strip() for c in re.split(r'(?<!\\)\|', ln.strip().strip('|'))]
         if cells and cells[0].isdigit():
             rows.append(cells)
     return lines, rows

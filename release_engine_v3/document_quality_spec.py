@@ -336,13 +336,26 @@ def check_pillar_generic_outputs(blob: str) -> List[str]:
     return list(dict.fromkeys(shallow))[:12]
 
 
+def _kpi_inspection_cells(bound):
+    """Use the named compiler fields in the same layout as the historical inspection data."""
+    keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'frequency', 'owner')
+    return [[row[key] for key in keys] for _, row in bound]
+
+
 def _parse_canonical_kpi_rows(canonical_kpis: str) -> List[List[str]]:
     """Parse KPI markdown rows from canonical section (not flat export text)."""
     from release_engine.kpi_model import _parse_kpi_rows
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
 
     raw = (canonical_kpis or '').strip()
     if not raw:
         return []
+    # The typed provider schema binds by column name. A localized type or
+    # an escaped pipe is data, not a reason to shift the formula or source.
+    # The seven-cell inspection layout is shared with older untyped exports.
+    _, bound, errors = _canonicalize_provider_tables(raw, 'kpi_main', lang='ar', preserve_row_numbers=True)
+    if bound and not errors:
+        return _kpi_inspection_cells(bound)
     _lines, rows = _parse_kpi_rows(raw)
     if rows:
         return rows
@@ -367,6 +380,36 @@ def _metric_tag_row_count(section_text: str, tag: str) -> int:
         if tag in ((cells[1] if len(cells) > 1 else '') or '').upper())
 
 
+def _kpi_duplicate_codes(rows):
+    from release_engine.kpi_model import _duplicate_kpi_families_from_rows, _kpi_row_cells_to_dict
+
+    dup_fams, _ = _duplicate_kpi_families_from_rows(rows)
+    canon_dupes: List[str] = []
+    for fam in dup_fams:
+        if fam == 'soc_mttd':
+            canon_dupes.append('duplicate_mttd')
+        elif fam == 'incident_response_mttr':
+            canon_dupes.append('duplicate_mttr')
+        else:
+            canon_dupes.append(f'duplicate_{fam}')
+    name_targets: Dict[str, List[str]] = {}
+    for cells in rows:
+        row = _kpi_row_cells_to_dict(cells)
+        name = row['name'].strip()
+        if name:
+            name_targets.setdefault(name, []).append(row['target'].strip())
+    for name, targets in name_targets.items():
+        if len(targets) > 1:
+            if not canon_dupes:
+                canon_dupes.append('duplicate_metric_labels')
+            uniq = {t for t in targets if t}
+            if len(uniq) > 1:
+                canon_dupes.append('conflicting_kpi_targets')
+    if not canon_dupes:
+        return []
+    return list(dict.fromkeys(canon_dupes))
+
+
 def check_duplicate_metric_labels(
         blob: str,
         *,
@@ -375,40 +418,14 @@ def check_duplicate_metric_labels(
     """Duplicate MTTD/MTTR or other metric labels in KPI section."""
     from release_engine.kpi_model import (
         _duplicate_kpi_families_from_rows,
-        _kpi_row_cells_to_dict,
         _parse_kpi_rows,
-        resolve_kpi_canonical_family,
     )
     from release_engine.rel27_export_checks import parse_flat_professional_kpi_cards
 
     section = flat_kpi_kri_section_blob(blob) or blob or ''
     canon_rows = _parse_canonical_kpi_rows(canonical_kpis)
     if canon_rows:
-        dup_fams, dup_labels = _duplicate_kpi_families_from_rows(canon_rows)
-        canon_dupes: List[str] = []
-        for fam in dup_fams:
-            if fam == 'soc_mttd':
-                canon_dupes.append('duplicate_mttd')
-            elif fam == 'incident_response_mttr':
-                canon_dupes.append('duplicate_mttr')
-            else:
-                canon_dupes.append(f'duplicate_{fam}')
-        name_targets: Dict[str, List[str]] = {}
-        for cells in canon_rows:
-            row = _kpi_row_cells_to_dict(cells)
-            name = row['name'].strip()
-            if name:
-                name_targets.setdefault(name, []).append(row['target'].strip())
-        for name, targets in name_targets.items():
-            if len(targets) > 1:
-                if not canon_dupes:
-                    canon_dupes.append('duplicate_metric_labels')
-                uniq = {t for t in targets if t}
-                if len(uniq) > 1:
-                    canon_dupes.append('conflicting_kpi_targets')
-        if not canon_dupes:
-            return []
-        return list(dict.fromkeys(canon_dupes))
+        return _kpi_duplicate_codes(canon_rows)
     _lines, rows = _parse_kpi_rows(section)
     if not rows and blob:
         _lines, rows = _parse_kpi_rows(blob)

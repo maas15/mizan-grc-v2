@@ -1106,3 +1106,117 @@ def test_residency_location_comes_from_the_source_row(location, qualifier, evide
     document_codes = check_duplicate_metric_labels(main, canonical_kpis=main)
     assert ('kpi_duplicate_family:compliance' not in provider_codes) == accepted
     assert ('duplicate_compliance' not in document_codes) == accepted
+
+
+def _service_matrix_kpi(number=13):
+    return [str(number), 'نسبة امتثال الخدمات السحابية لمتطلبات المسؤولية المشتركة', 'KPI', '95%',
+            '(عدد الخدمات السحابية التي اعتُمدت لها مصفوفة المسؤولية المشتركة / إجمالي الخدمات السحابية) × 100',
+            'سجل مصفوفات المسؤولية المشتركة للخدمات السحابية', 'شهري', 'مالك السحابة']
+
+
+@pytest.mark.parametrize('case,accepted', [
+    ('framework_list', True), ('literal_pipe', True), ('localized_type', True),
+    ('generic_label_with_control_evidence', True), ('service_register', True),
+    ('scope_overlap', False), ('control_reference_only', False), ('generic_label_unrelated_register', False),
+    ('generic_label_control_reference_only', False), ('second_arithmetic_slash', False),
+    ('service_reference_only', False), ('service_register_missing', False),
+    ('service_subpopulation', False), ('wrong_service_property', False),
+    ('service_register_only', False), ('combined_service_title', False),
+    ('same_service_measure_twice', False),
+])
+def test_original_numeric_populations_and_bound_cells_drive_both_duplicate_checks(case, accepted):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    from release_engine_v3.document_quality_spec import check_duplicate_metric_labels
+
+    control, other = _control_indicator('ECC/DCC/CCC', 2), _cloud_residency_indicator(13)
+    if case == 'literal_pipe':
+        control[1] += r' \| إطار مرجعي'
+    if case == 'localized_type':
+        control[2] = 'مؤشر أداء'
+        other[2] = 'مؤشر مخاطر'
+    if case.startswith('generic_label'):
+        control[1] = 'نسبة الامتثال لمتطلبات الأمن السيبراني'
+        control[4] = '(عدد الضوابط المطبقة / إجمالي الضوابط المنطبقة) × 100'
+        if case == 'generic_label_unrelated_register':
+            control[5] = 'سجل متابعة المشاريع للفترة'
+        if case == 'generic_label_control_reference_only':
+            control[4] = control[4].replace('عدد الضوابط', 'عدد الخدمات المرتبطة بسجل الضوابط')
+    if case == 'control_reference_only':
+        control[4] = control[4].replace('عدد ضوابط', 'عدد الحسابات التي تحقق ضوابط')
+    if case == 'scope_overlap':
+        other = _control_indicator('DCC', 13)
+    if case == 'second_arithmetic_slash':
+        control[4] = control[4].replace(') ×', ' / عدد الفترات) ×')
+    if 'service' in case:
+        other = _service_matrix_kpi()
+        if case == 'service_reference_only':
+            other[4] = other[4].replace('عدد الخدمات', 'عدد الضوابط المرتبطة بسجل الخدمات')
+        if case == 'service_register_missing':
+            other[5] = 'سجل جرد الخدمات السحابية'
+        if case == 'service_subpopulation':
+            other[4] = other[4].replace(') ×', ' التي لديها مصفوفة معتمدة) ×')
+        if case == 'wrong_service_property':
+            other[4] = other[4].replace('اعتُمدت لها', 'لم تعتمد لها')
+        if case == 'service_register_only':
+            other[4] = control[4]
+        if case == 'combined_service_title':
+            other[1] += ' والتشفير'
+    rows = [control, other]
+    if case == 'same_service_measure_twice':
+        another = _service_matrix_kpi(14)
+        another[1] = 'نسبة التزام الخدمات السحابية بمتطلبات المسؤولية المشتركة'
+        another[4] = another[4].replace(' / ', ' ÷ ')
+        another[5] += ' للفترة الحالية'
+        rows.append(another)
+    main = _replace_compliance_rows(rows)
+    provider = provider_section_contract_defects('kpis', main)
+    document = check_duplicate_metric_labels(main, canonical_kpis=main)
+    assert ('kpi_duplicate_family:compliance' not in provider) == accepted
+    assert ('duplicate_compliance' not in document) == accepted
+
+
+def test_native_mixed_formula_uses_named_typed_column_with_escaped_pipe_and_reordered_fields():
+    from release_engine_v3.document_quality_spec import check_mixed_metric_formulas
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables, _provider_table_cells
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels
+    column_order = (0, 3, 5, 1, 4, 6, 2, 7)
+    header = schema_header_labels('kpi_main', lang='ar')
+    row = ['1', r'مؤشر DLP \| الحماية', 'مؤشر أداء', '95%', 'عدد مفاتيح التشفير ÷ إجمالي المفاتيح',
+           'سجل القياس', 'شهري', 'مسؤول الأمن']
+    def render(values):
+        return '| ' + ' | '.join(values[i] for i in column_order) + ' |'
+    main = '\n'.join([render(header), '|---|---|---|---|---|---|---|---|', render(row)])
+    _, bound, errors = _canonicalize_provider_tables(main, 'kpi_main', lang='ar')
+    assert not errors and bound[0][1]['indicator'] == _provider_table_cells('| ' + row[1] + ' |')[0]
+    assert check_mixed_metric_formulas(main, canonical_kpis=main) == ['dlp_encryption_formula_mix']
+
+
+def test_twelve_original_typed_rows_keep_the_complete_guide_and_only_request_eleven(structural_application):
+    app = structural_application
+    controls = _control_indicator('ECC/DCC/CCC', 2)
+    controls[2] = 'مؤشر أداء'
+    controls[1] += r' \| النطاق المجمع'
+    # Substitute the service measure in the existing twelfth slot to keep 12 rows.
+    main = _replace_compliance_rows([controls, _service_matrix_kpi(12)])
+    lines = main.splitlines()
+    lines.pop(next(i for i, line in enumerate(lines) if line.startswith('| 12 |')))
+    main = '\n'.join(lines)
+    original = _guide_blocks(_structural_sections()['kpis'])['1']
+    steps = original.split('\n', 1)[1].split('**الصيغة:**', 1)[0]
+    source = main + '\n\n### أدلة تقييم مؤشرات الأداء\n\n' + original
+    requests = []
+    def provider(*, kpi_guide_request):
+        batch = kpi_guide_request['pending']
+        requests.append(list(batch))
+        guides = []
+        for number, (row, existing) in batch.items():
+            assert existing is None
+            guides.append(f"#### دليل تقييم المؤشر رقم {number}: {row['indicator']}\n"
+                          + steps.replace('1-', f'{number}-') + f"**الصيغة:** {row['formula']}")
+        return '\n\n'.join(guides)
+
+    result = app._pr146_structural_kpi_candidate(source, 'ar', provider)
+    assert result.startswith(source)
+    assert sorted(int(key) for batch in requests for key in batch) == list(range(2, 13))
+    assert [len(batch) for batch in requests] == [4, 4, 3]
+    assert app._pr146_kpi_guides_complete(result, 'ar')

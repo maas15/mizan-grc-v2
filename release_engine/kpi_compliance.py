@@ -116,12 +116,49 @@ def _cloud_residency(name, numerator, denominator, source):
     return True
 
 
+# A slash between two framework codes is a list separator inside one
+# measured population. Retain every other slash as an arithmetic operator.
+_FRAMEWORK_SLASH = re.compile(r'(?<=\b(?:ecc|dcc|ccc))\s*/\s*(?=(?:nca\s+)?(?:ecc|dcc|ccc)\b)')
+_COUNT_CONTROLS = re.compile(
+    r'^[(\s]*(?:(?:عدد|(?:اجمالي|مجموع)(?: عدد)?|كل) (?:ال)?ضوابط\b|'
+    r'(?:(?:total )?(?:number|count) of |total |all )(?:the )?'
+    r'(?:(?:applicable|compliant|implemented|satisfied|regulatory|security|cybersecurity|nca|ecc|dcc|ccc) )*'
+    r'controls?\b)')
+_GENERIC_COMPLIANCE = re.compile(r'(?:نسبة|معدل|مستوي) (?:ال)?امتثال لمتطلبات (?:ال)?امن (?:ال)?سيبراني')
+_CONTROL_EVIDENCE = re.compile(r'(?:سجل|تقرير|تقارير) (?:تقييم |تدقيق |اختبار )?(?:ال)?ضوابط\b')
+_SERVICE_UNIT = re.compile(r'^[(\s]*(?P<count>عدد|اجمالي|مجموع) (?:ال)?خدمات (?:ال)?سحابية\b')
+_RESPONSIBILITY = r'(?:ال)?مس(?:ؤ|و|ئ)ولية (?:ال)?مشتركة'
+_SERVICE_RESPONSIBILITY_LABEL = re.compile(
+    r'(?:نسبة|معدل) (?:امتثال |التزام )?(?:ال)?خدمات (?:ال)?سحابية (?:لمتطلبات |بمتطلبات |ذات مصفوفة )'
+    + _RESPONSIBILITY)
+_MATRIX = r'مصفوف(?:ة|ات) ' + _RESPONSIBILITY
+_APPROVED_MATRIX = re.compile(r'(?:التي (?:اعتمدت|تم اعتماد) لها ' + _MATRIX + r'|'
+                              r'ذات ' + _MATRIX + r' (?:ال)?معتمدة)')
+_TOTAL_SUFFIX = re.compile(r'(?:(?:المشمولة|الخاضعة) (?:بالتقييم|للتقييم|بالقياس|للقياس|للمراجعة))?'
+                           r'\s*\)?\s*(?:[×*x]\s*(?:100|١٠٠))?')
+
+
+def _cloud_service_responsibility(name, numerator, denominator, source):
+    if not (_SERVICE_RESPONSIBILITY_LABEL.fullmatch(name)
+            and re.search(r'(?:سجل|تقرير|تقارير) (?:ال)?' + _MATRIX, source)
+            and re.search(r'خدمات (?:ال)?سحابية', source)):
+        return False
+    if any(_EXCLUDED.search(value) or re.search(r'\b(?:غير|لم|دون)\b', value)
+           for value in (name, source)):
+        return False
+    measured = _SERVICE_UNIT.match(numerator)
+    population = _SERVICE_UNIT.match(denominator)
+    return bool(measured and population and population['count'] in ('اجمالي', 'مجموع')
+                and _APPROVED_MATRIX.fullmatch(numerator[measured.end():].strip())
+                and _TOTAL_SUFFIX.fullmatch(denominator[population.end():].strip()))
+
+
 def compliance_measure(row):
     """Use the label and both sides of the actual ratio, never guides or owners."""
     name, formula, source = (_text(row.get(key)) for key in ('name', 'formula', 'source'))
     # Framework pairs use slashes in ordinary prose. Requiring quantitative
     # operands below prevents a list of codes from becoming a measurement.
-    sides = re.split(r'\s*(?:÷|/|مقسوم(?:ا)? علي|divided by)\s*', formula)
+    sides = re.split(r'\s*(?:÷|/|مقسوم(?:ا)? علي|divided by)\s*', _FRAMEWORK_SLASH.sub(' ', formula))
     if len(sides) != 2:
         return ComplianceMeasure()
     numerator, denominator = sides
@@ -129,7 +166,11 @@ def compliance_measure(row):
             or not re.search(r'عدد|اجمالي|مجموع|كل |\b(?:count|number|all|total)\b', denominator)):
         return ComplianceMeasure()
 
-    controls = all(_CONTROL.search(text) for text in (name, numerator, denominator))
+    # Count the control itself. A service or account associated with a
+    # control remains a service or account in both arithmetic operands.
+    generic_control_label = (_GENERIC_COMPLIANCE.fullmatch(name) and _CONTROL_EVIDENCE.search(source)
+                             and not (_EXCLUDED.search(source) or re.search(r'\b(?:غير|لم|دون)\b', source)))
+    controls = (_CONTROL.search(name) or generic_control_label) and all(_COUNT_CONTROLS.match(side) for side in sides)
     if (controls and _POSITIVE_CONTROL.search(numerator) and not _NEGATIVE_CONTROL.search(numerator)
             and not any(_FINDING.search(side) for side in sides)):
         subject = 'controls'
@@ -150,6 +191,8 @@ def compliance_measure(row):
 
     if not subject and _cloud_residency(name, numerator, denominator, source):
         subject = 'cloud_data_residency'
+    if not subject and _cloud_service_responsibility(name, numerator, denominator, source):
+        subject = 'cloud_service_responsibility'
 
     families = []
     numerator_unit = _counted_population(numerator)
