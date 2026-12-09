@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import logging
 import re
 import unicodedata
 
@@ -329,6 +330,35 @@ def _unique_fields(pairs):
     return obj
 
 
+_NAMED_ZERO_TRUST = re.compile(r'(?<!\w)الثقة الصفرية(?!\w)')
+
+
+def _condition_defect(condition, normal, cited_texts):
+    if not re.search(r'[\u0621-\u064a]', normal):
+        return 'language'
+    if re.search(r'[\r\n#|`<>{}\[\]؛;!?؟]|\.(?!\d)', condition):
+        return 'format'
+    # A source-grounded named control is not a statement of confidence.
+    # Mask it only for this check; all content and evidence gates use the original.
+    score_text = normal
+    if (not re.search(r'(?:درجة|مؤشر|نسبة|تقييم)\s+الثقة الصفرية', normal)
+            and any(_NAMED_ZERO_TRUST.search(_normal(text)) for text in cited_texts)):
+        score_text = _NAMED_ZERO_TRUST.sub('ضابط', normal)
+    if re.search(r'(?:الثقة|ثقة|confidence)', score_text):
+        return 'confidence_rewrite'
+    if (re.search(r'(?:المستوى|مستوى|للمستوى|النضج) ' + _VALUE, normal)
+            or re.search(r'ال(?:نضج|مستوى) (?:الحالي|الراهن|المستهدف)', normal)
+            or _CURRENT.search(normal) or _TARGET.search(normal)):
+        return 'level_rewrite'
+    if _DURATION.search(normal):
+        return 'extra_duration'
+    if _PLACEHOLDER.search(normal):
+        return 'placeholder'
+    if re.search(r'(?:سبق ان|تم بالفعل|تحقق بالفعل|اكتمل بالفعل)', normal):
+        return 'completion_claim'
+    return None
+
+
 def _structured_projection(reply, old, refs):
     """Turn one provider-authored target and one cited future condition into prose."""
     if reply.startswith('```'):
@@ -364,11 +394,10 @@ def _structured_projection(reply, old, refs):
         raise ProjectionError('maturity_projection_invalid_response:condition')
     condition = condition.strip().rstrip('.').strip()
     normal = _normal(condition)
-    if (not re.search(r'[\u0621-\u064a]', normal) or re.search(r'[\r\n#|`<>{}\[\]؛;!?؟]|\.(?!\d)', condition)
-            or re.search(r'(?:الثقة|ثقة|confidence)|(?:المستوى|مستوى|للمستوى|النضج) ' + _VALUE, normal)
-            or re.search(r'ال(?:نضج|مستوى) (?:الحالي|الراهن|المستهدف)', normal)
-            or _CURRENT.search(normal) or _TARGET.search(normal) or _DURATION.search(normal)
-            or _PLACEHOLDER.search(normal) or re.search(r'(?:سبق ان|تم بالفعل|تحقق بالفعل|اكتمل بالفعل)', normal)):
+    defect = _condition_defect(condition, normal, refs[ref])
+    if defect:
+        # Log only fixed categories, never a generated condition or source evidence.
+        logging.getLogger(__name__).warning("maturity_projection_condition_rejected category=%s", defect)
         raise ProjectionError('maturity_projection_invalid_response:condition_content')
     grounded = _links_to(condition, ref, refs[ref])
     if grounded and ref.startswith('framework:'):
@@ -478,6 +507,8 @@ def projection_prompt(source, context):
         'مستقبلياً قابلاً للتحقق ودليله، تقتبس كلمتين متتاليتين على الأقل من الخطر أو المعالجة أو عامل النجاح '
         'المحدد. عند اختيار إطار، اذكر اسمه وعبارة من الإجراء أو العامل الأصلي الذي ستتحقق منه. '
         'لا تذكر مستوى أو موعداً أو درجة ثقة في هذا الحقل. '
+        'استخدم عبارة واحدة بلا أسطر أو فاصلة منقوطة أو نقاط فاصلة بين الجمل. '
+        'يجوز نقل اسم الضابط «الثقة الصفرية» من الدليل المشار إليه، لا تغيير درجة الثقة. '
         'التزم بالمستوى والمدة إذا وُجد هدف في الأفق المطلوب. اجعل الهدف المرحلي متسقاً مع جميع معالم المصدر. '
         'لا تضف مفاتيح أخرى أو نصاً خارج JSON.\n'
         + json.dumps({'request': context, 'maturity_source': prior, 'source_milestones': bound_milestones,

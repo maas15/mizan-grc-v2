@@ -3661,3 +3661,61 @@ def test_english_technical_consulting_register_keeps_existing_repair(structural_
     assert 'Consulting Insight:' in sections['pillars']
     assert 'consulting_register_missing' not in app._audit_doc_quality(
         sections, 'technical', 'en', 'consulting')[1]
+
+
+def test_structured_maturity_keeps_source_when_named_zero_trust_control_is_cited(
+        structural_application, monkeypatch):
+    from release_engine_v3.canonical_strategy_document import CanonicalStrategyDocument
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+
+    source = _structural_confidence_fixture(trajectory=False).replace(
+        'اختبار استعادة الخدمة', 'اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية')
+    condition = 'اجتياز اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية وتوثيق نتائجه في سجل المراجعة'
+    calls = []
+    sections = {'confidence': source}
+    monkeypatch.setattr(structural_application, 'generate_ai_content',
+                        lambda *a, **kw: calls.append(1) or _bounded_maturity_reply(
+                            intent='progress', verification_condition=condition))
+    assert _run_structural_repair(structural_application, sections, 'confidence', _contract_context())
+    updated = sections['confidence']
+    assert updated.startswith(source + '\n\n') and condition in updated[len(source):]
+    result = CanonicalStrategyDocument()
+    assert bind_provider_confidence(updated, 'ar', result) == updated
+    assert result.confidence_score == '78%' and len(result.risk_register) == 6 and calls == [1]
+
+
+@pytest.mark.parametrize(('suffix', 'category'), [
+    ('؛ مع توثيق آلية التدقيق', 'format'),
+    (' ورفع درجة الثقة إلى ٩٠٪', 'confidence_rewrite'),
+    (' ورفع درجة الثقة الصفرية إلى ٩٠٪', 'confidence_rewrite'),
+    (' عند بلوغ مستوى النضج الحالي الرابع', 'level_rewrite'),
+    (' خلال ٩ أشهر', 'extra_duration'),
+    (' والمصدر غير محدد', 'placeholder'),
+    (' وقد تم بالفعل التحقق', 'completion_claim'),
+])
+def test_structured_maturity_diagnostics_never_log_provider_text(caplog, suffix, category):
+    import logging
+    from release_engine_v3.pr146_maturity import ProjectionError, _structured_projection, projection_facts
+
+    condition = 'مراجعة سجل اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية' + suffix
+    with caplog.at_level(logging.WARNING, logger='release_engine_v3.pr146_maturity'):
+        with pytest.raises(ProjectionError, match=':condition_content$'):
+            _structured_projection(
+                _bounded_maturity_reply(intent='progress', verification_condition=condition),
+                projection_facts('مستوى النضج الحالي الثاني.'),
+                {'risk:1': ('اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية',)})
+    assert [r.getMessage() for r in caplog.records] == [
+        'maturity_projection_condition_rejected category=' + category]
+    assert condition not in caplog.text
+
+
+def test_structured_maturity_refuses_zero_trust_not_in_the_cited_source():
+    from release_engine_v3.pr146_maturity import ProjectionError, _structured_projection, projection_facts
+
+    condition = 'مراجعة سجل اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية'
+    with pytest.raises(ProjectionError, match=':condition_content$'):
+        _structured_projection(
+            _bounded_maturity_reply(intent='progress', verification_condition=condition),
+            projection_facts('مستوى النضج الحالي الثاني.'),
+            {'risk:1': ('اختبار استعادة الخدمة',),
+             'risk:2': ('التدقيق على ضوابط الثقة الصفرية',)})
