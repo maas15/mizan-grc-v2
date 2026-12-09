@@ -333,6 +333,21 @@ def _unique_fields(pairs):
 _NAMED_ZERO_TRUST = re.compile(r'(?<!\w)الثقة الصفرية(?!\w)')
 
 
+def _condition_evidence_for_named_control(condition, normal, cited_ref, refs):
+    if not cited_ref.startswith('framework:'):
+        return refs[cited_ref]
+    if (not _NAMED_ZERO_TRUST.search(normal)
+            or not _links_to(condition, cited_ref, refs[cited_ref])):
+        return ()
+    # The framework entry contains only its own name. For this exemption,
+    # require the same local evidence text to name the control AND bind
+    # the condition through an additional phrase independent of its name.
+    segments = _NAMED_ZERO_TRUST.split(normal)
+    return tuple(text for key, texts in refs.items() if not key.startswith('framework:')
+                 for text in texts if _NAMED_ZERO_TRUST.search(_normal(text))
+                 and any(_links_to(segment, key, (text,)) for segment in segments))
+
+
 def _condition_defect(condition, normal, cited_texts):
     if not re.search(r'[\u0621-\u064a]', normal):
         return 'language'
@@ -394,7 +409,8 @@ def _structured_projection(reply, old, refs):
         raise ProjectionError('maturity_projection_invalid_response:condition')
     condition = condition.strip().rstrip('.').strip()
     normal = _normal(condition)
-    defect = _condition_defect(condition, normal, refs[ref])
+    cited_texts = _condition_evidence_for_named_control(condition, normal, ref, refs)
+    defect = _condition_defect(condition, normal, cited_texts)
     if defect:
         # Log only fixed categories, never a generated condition or source evidence.
         logging.getLogger(__name__).warning("maturity_projection_condition_rejected category=%s", defect)

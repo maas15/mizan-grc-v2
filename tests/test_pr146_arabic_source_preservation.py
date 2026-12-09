@@ -3540,6 +3540,17 @@ def test_gap_sources_keep_separate_late_complete_facts_without_clipping_a_negati
     assert result['reported_diagnostic_gaps'] == [{'name': 'تأخر توثيق نتائج الاختبار'}]
 
 
+def test_consulting_initial_browser_prompt_plans_new_measures_before_guides(
+        contract_application, monkeypatch):
+    primary = _capture_initial_prompt(contract_application, monkeypatch, _contract_context())
+    kpis = primary.split('### مؤشرات الأداء:', 1)[1].split('[SECTION]', 1)[0]
+    assert 'خطة الجدول الجديد' in kpis
+    assert 'اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد' in kpis
+    assert 'لا تنشئ صفاً آخر يختلف فقط باسم الإطار أو المالك أو الدورية' in kpis
+    assert '#### دليل تقييم المؤشر رقم N:' in kpis
+    assert kpis.index('خطة الجدول الجديد') < kpis.index('#### دليل تقييم المؤشر رقم N:')
+
+
 def test_noncanonical_primary_keeps_existing_drafting_gap_context(contract_application, monkeypatch):
     primary = _capture_initial_prompt(contract_application, monkeypatch, _contract_context(generation_mode='drafting'))
     assert 'GAP_SOURCE_INPUTS_JSON' not in primary
@@ -3719,3 +3730,25 @@ def test_structured_maturity_refuses_zero_trust_not_in_the_cited_source():
             projection_facts('مستوى النضج الحالي الثاني.'),
             {'risk:1': ('اختبار استعادة الخدمة',),
              'risk:2': ('التدقيق على ضوابط الثقة الصفرية',)})
+
+
+@pytest.mark.parametrize(('condition', 'reason'), [
+    ('اجتياز اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية NCA DCC وتوثيق نتائجه في سجل المراجعة', None),
+    ('اجتياز اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية NCA DCC ورفع درجة الثقة إلى ٩٠٪', 'condition_content'),
+    ('توثيق ضوابط الثقة الصفرية وفق NCA DCC ومراجعة سجلات المحاصيل', 'condition_content'),
+    ('اجتياز اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية NCA CCC وتوثيق نتائجه', 'condition_content'),
+])
+def test_structured_maturity_framework_citation_needs_local_zero_trust_action(condition, reason):
+    from release_engine_v3.pr146_maturity import ProjectionError, _structured_projection, projection_facts
+
+    facts = projection_facts('مستوى النضج الحالي الثاني.')
+    refs = {'framework:NCA DCC': ('NCA DCC',),
+            'risk:1': ('اختبار استعادة الخدمة وفق ضوابط الثقة الصفرية',)}
+    reply = _bounded_maturity_reply(intent='progress', evidence_ref='framework:NCA DCC',
+                                   verification_condition=condition)
+    if reason:
+        with pytest.raises(ProjectionError, match=':' + reason + '$'):
+            _structured_projection(reply, facts, refs)
+    else:
+        addition = _structured_projection(reply, facts, refs)
+        assert 'المستوى 3 خلال 18 شهراً' in addition and condition in addition
