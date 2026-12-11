@@ -1,0 +1,256 @@
+"""Replay the actual Flask queue, worker, SQLite, History and export handlers offline."""
+import io
+import json
+import re
+import secrets
+import socket
+import sqlite3
+import threading
+import unicodedata
+
+import pytest
+
+from tests.fixtures.pr146_provider_strategy import SELECTED_FRAMEWORKS
+from tests.test_pr146_arabic_source_preservation import (
+    _bounded_maturity_reply, _contract_context, _environment_additions,
+    _structural_confidence_fixture, _structural_sections,
+)
+
+ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
+CASES = {
+    'clean': None,
+    'bare': 'غير محدد',
+    'generic': 'الحالة الحالية غير محددة',
+    'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
+    'wrapped': '(حالة التحقق: غير محددة)',
+    'trailing_fact': 'حالة التحقق غير محددة؛ يتولى فريق الحماية مراجعة نتائج سجل التسرب.',
+    'mixed': 'الحالة الحالية غير محددة',
+    'substantive_unknown': 'نطاق تغطية التشفير غير محدد',
+    'required_owner': 'المالك: غير محدد',
+    'ambiguous_wrap': '(حالة التحقق: غير محددة]؛ يتولى فريق الحماية مراجعة السجل.',
+}
+
+
+def folded(text):
+    return ''.join(c for c in unicodedata.normalize('NFKC', text).casefold() if c.isalnum())
+
+@pytest.fixture
+def replay_app(monkeypatch, tmp_path):
+    def deny(*args, **kwargs):
+        raise AssertionError('network/provider path is forbidden in offline replay')
+    monkeypatch.setattr(socket.socket, 'connect', deny)
+    monkeypatch.setattr(socket, 'create_connection', deny)
+    for key in ('OPENAI_API_KEY','ANTHROPIC_API_KEY','GOOGLE_API_KEY','GROQ_API_KEY','GEMINI_API_KEY','DEEPSEEK_API_KEY'):
+        monkeypatch.setenv(key,'')
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED','1')
+    monkeypatch.delenv('REL2_SKIP_EXPORT_EVIDENCE', raising=False)
+    monkeypatch.setenv('ADMIN_PASSWORD',secrets.token_urlsafe(32))
+    monkeypatch.setenv('SECRET_KEY',secrets.token_urlsafe(32))
+    monkeypatch.setenv('DATABASE_PATH',str(tmp_path/'mizan.db'))
+    monkeypatch.setenv('DATABASE_URL','sqlite:///'+str(tmp_path/'mizan.db'))
+    import app as app
+    import requests
+    monkeypatch.setattr(requests.sessions.Session,'request',deny)
+    monkeypatch.setattr(app.config,'DB_PATH',str(tmp_path/'mizan.db'))
+    app.init_db()
+    with sqlite3.connect(app.config.DB_PATH) as conn:
+        conn.execute("insert into users(id,username,password_hash,role) values (67,'fixture-maas','not-a-real-password','user')")
+    monkeypatch.setattr(app,'get_ai_provider',lambda *a,**k:'offline-fixture')
+    monkeypatch.setattr(app,'get_sector_intelligence',lambda *a,**k:'')
+    monkeypatch.setattr(app,'diagnose_org_gaps',lambda *a,**k:None)
+    monkeypatch.setattr(app,'_get_org_memory_context',lambda *a,**k:'')
+    return app
+
+def queued_post(app, client, monkeypatch, url, payload, csrf):
+    jobs=[]
+    class Deferred:
+        def __init__(self,target,args=(),kwargs=None,daemon=None):
+            jobs.append((target,args,kwargs or {}))
+        def start(self):
+            pass
+    with monkeypatch.context() as m:
+        m.setattr(threading,'Thread',Deferred)
+        response=client.post(url,json=payload,headers={'X-CSRFToken':csrf})
+    if jobs:
+        assert len(jobs)==1
+        fn,args,kwargs=jobs[0]
+        fn(*args,**kwargs)
+    return response
+
+def provider_fixture(case, partial):
+    from release_engine_v3.pr146_gap_placeholders import _source_units
+    sections=_structural_sections()
+    sections['roadmap'] = sections['roadmap'].replace(' | سجل إقامة البيانات السحابية غيم-73 مع', ' | سجل تصنيف البيانات وإقامة البيانات السحابية غيم-73 مع')
+    if 'تصنيف البيانات' not in sections['roadmap']:
+        lines = sections['roadmap'].splitlines()
+        i = next(i for i,x in enumerate(lines) if x.startswith('| المرحلة') and 'سجل إقامة البيانات السحابية' in x)
+        row = lines[i].split('|'); row[5] = row[5].rstrip() + ' مع إثبات تصنيف البيانات الحساسة '; lines[i]='|'.join(row)
+        sections['roadmap']='\n'.join(lines)
+    sections['kpis'] += ('\n\n### مؤشرات المخاطر الرئيسية (KRIs)\n\n'
+                      '| # | مؤشر المخاطر (KRI) | الحد الأعلى المقبول | مصدر القياس | الإطار الزمني |\n'
+                      '|---|---|---|---|---|\n'
+                      '| 1 | تأخر استجابة الحوادث | ≤ 4 ساعات | سجل SOC | شهري |\n')
+    t = sections['traceability'].splitlines()
+    for i,line in enumerate(t):
+        if line.startswith('|') and 'حماية البيانات أثناء النقل والتخزين' in line:
+            row=line.split('|'); row[-2]=row[-2].rstrip()+' مع مراجعة سياسة حماية البيانات ';t[i]='|'.join(row)
+    sections['traceability']='\n'.join(t)
+    parts=_environment_additions().split('\n\n')
+    sections['environment']+='\n\n'+'\n\n'.join(parts if not partial else parts[:2])
+    sections['confidence']=_structural_confidence_fixture(trajectory=not partial)
+    gap=sections['gaps']
+    unit,at,_=next((u,o,b) for u,o,b in _source_units(gap) if b.get('gap_id')=='3' and b['field']=='description')
+    repl=CASES[case]
+    if case in {'generic','wrapped','substantive_unknown'}:
+        repl=unit.strip()+'؛ '+repl+'.'
+    a=at+len(unit)-len(unit.lstrip())
+    if repl is not None:
+        sections['gaps']=gap[:a]+repl+gap[a+len(unit.strip()):]
+    if case=='mixed':
+        g=sections['gaps']
+        u, o, _ = next((u,o,b) for u,o,b in _source_units(g) if b.get('gap_id')=='5' and b['field']=='description')
+        sections['gaps']=g[:o]+' المالك: غير محدد '+g[o+len(u):]
+    seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
+                                        for i,key in enumerate(ORDER,1))
+    matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
+    return sections, seed, matrix
+
+@pytest.mark.parametrize('case,partial,should_save',[
+    ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
+    ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
+    ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
+])
+def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatch,tmp_path,case,partial,should_save):
+    app=replay_app
+    sections,seed,matrix=provider_fixture(case,partial)
+    calls=[]
+    def provider(prompt,*args,**kwargs):
+        if not calls:
+            calls.append('initial')
+            return seed
+        if kwargs.get('task_type') == 'review':
+            calls.append('offline-review')
+            return json.dumps({'overall_score':87,'issues':[],
+                               'recommendation':'board_ready','summary':'Simulated review result'})
+        if 'GAP_PLACEHOLDERS_JSON:\n' in prompt:
+            calls.append('description-note')
+            fields=json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n',1)[1])['fields']
+            assert [f['row_number'] for f in fields]==['3']
+            return json.dumps({'repairs':[{'id':fields[0]['id'],'verification_action':
+                'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق'}]},ensure_ascii=False)
+        if 'استكمل قسم البيئة التنظيمية والتهديدات' in prompt:
+            calls.append('environment')
+            return matrix
+        if kwargs.get('structured_maturity'):
+            calls.append('maturity')
+            return _bounded_maturity_reply(intent='progress')
+        for key in ('governance','traceability'):
+            title='## '+app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
+            if ('Output only the requested section under heading '+title) in prompt:
+                calls.append(key)
+                return title+'\n'+sections[key].split('\n',1)[1].replace('لجنة حوكمة البيانات','لجنة حوكمة الأمن السيبراني')
+        calls.append('unexpected:'+prompt[:360])
+        raise AssertionError('unmapped offline prompt: '+prompt[:360])
+    monkeypatch.setattr(app,'generate_ai_content',provider)
+    actual_repair=app.ai_repair_strategy_section
+    def report_repair(*args,**kwargs):
+        try:
+            return actual_repair(*args,**kwargs)
+        except app.RepairError as exc:
+            print('OFFLINE_REPAIR_DIAGNOSTIC',kwargs.get('section_key'), str(exc), flush=True)
+            raise
+    monkeypatch.setattr(app,'ai_repair_strategy_section',report_repair)
+    c=app.app.test_client()
+    token='offline-replay-csrf'
+    with c.session_transaction() as sess:
+        sess.update(user_id=67,username='fixture-maas',role='user',lang='ar',csrf_token=token)
+    payload=_contract_context(org_name='جهة قبول الأدلة السحابية 146',frameworks=list(SELECTED_FRAMEWORKS),
+                              requested_frameworks=['nca_ecc','nca_dcc','nca_ccc'],
+                              org_structure='hybrid',maturity_level='developing')
+    response=queued_post(app,c,monkeypatch,'/api/generate-strategy-async',payload,token)
+    assert response.status_code==200,response.get_json()
+    task=response.get_json()['task_id']
+    state=c.get('/api/strategy-status/'+task).get_json()
+    hist=c.get('/history?lang=ar')
+    assert hist.status_code==200
+    with sqlite3.connect(app.config.DB_PATH) as conn:
+        records=conn.execute('select id, content_json from strategies where user_id=67').fetchall()
+    if not should_save:
+        assert state['status']=='error', (state,calls)
+        assert 'تحليل الفجوات' in state['error'],(state,calls)
+        assert 'اختيار الإطار' not in state['error']
+        assert not records
+        assert 'description-note' not in calls
+        return
+    assert state['status']=='done',(state,calls)
+    assert len(records)==1,(records,calls)
+    sid=records[0][0]
+    assert sid>0 and str(sid)!=task
+    assert re.search(r'viewDocument\(\s*["\']strategy["\']\s*,\s*'+str(sid)+r'\b',hist.get_data(as_text=True),re.I)
+    view=c.get(f'/api/document/strategy/{sid}').get_json()
+    assert view['success'] and view['content']
+    preview=view['content']
+    assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if partial:
+        assert 'environment' in calls and 'maturity' in calls,(state,calls)
+    if case in {'bare','generic','wrapped','trailing_fact'}:
+        assert calls.count('description-note') == 1
+        assert 'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق' in preview
+    else:
+        assert 'description-note' not in calls
+    if case == 'trailing_fact':
+        assert 'يتولى فريق الحماية مراجعة نتائج سجل التسرب.' in preview
+    if case == 'wrapped':
+        assert '(لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة:' in preview
+    if case=='documented':
+        assert CASES[case] in preview
+    e=c.get(f'/api/artifact-status-v2?artifact_type=strategy&artifact_id={sid}')
+    assert e.status_code==200 and e.get_json()['next_action']=='review',e.get_json()
+    def export_payload():
+        return {'content':preview,'filename':f'strategy_{sid}','language':'ar',
+                'artifact_type':'strategy','artifact_id':sid,'domain':view['domain'],
+                'generation_mode':'consulting'}
+    for fmt in ('docx','pdf'):
+        blocked=c.post('/api/generate-'+fmt+'-async',json=export_payload(),headers={'X-CSRFToken':token})
+        assert blocked.status_code==403,(fmt,blocked.status_code,blocked.get_json())
+    review=c.post('/api/review-document-v2',json={'doc_type':'strategy','doc_id':sid,
+                  'content':preview,'language':'ar','domain':view['domain']},
+                  headers={'X-CSRFToken':token})
+    assert review.status_code==200 and review.get_json()['artifact_status']=='publishable',review.get_json()
+    assert calls.count('offline-review')==1
+    print('REPLAY_CASE',case,sid,'draft→review→publishable',calls,flush=True)
+    for fmt in ('docx','pdf'):
+        ep='/api/generate-'+fmt+'-async'
+        r=queued_post(app,c,monkeypatch,ep,export_payload(),token)
+        assert r.status_code==200,(fmt,r.status_code,r.get_json())
+        tid=r.get_json()['task_id']
+        q=c.get('/api/export-status/'+tid).get_json()
+        assert q['status']=='done',(fmt,q)
+        f=c.get('/api/export-download/'+tid)
+        assert f.status_code==200,(fmt,f.status_code,f.get_json())
+        binary=f.get_data()
+        assert binary.startswith(b'PK' if fmt=='docx' else b'%PDF'),fmt
+        if fmt=='docx':
+            from docx import Document
+            doc=Document(io.BytesIO(binary)); assert doc.tables
+        else:
+            import fitz
+            with fitz.open(stream=binary,filetype='pdf') as doc: assert doc.page_count>1
+        from release_engine.rendered_evidence_validator import extract_docx_visible_text,extract_pdf_visible_text
+        text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
+        assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
+        samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
+        if partial:
+            samples += ['سجل الخدمة 3', 'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
+        if case in {'bare','generic','wrapped','trailing_fact'}:
+            samples += ['مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق']
+        if case == 'trailing_fact':
+            samples += ['يتولى فريق الحماية مراجعة نتائج سجل التسرب']
+        if case == 'documented':
+            samples += [CASES[case]]
+        for sample in samples:
+            assert folded(sample) in folded(preview) and folded(sample) in folded(text), (fmt, sample)
+        (tmp_path/f'strategy-{case}.{fmt}').write_bytes(binary)
+        (tmp_path/f'strategy-{case}.{fmt}.txt').write_text(text)
+        print('REPLAY_EXPORT',case,fmt,len(binary),flush=True)
+    (tmp_path/'preview.md').write_text(preview)

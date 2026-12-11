@@ -184,6 +184,13 @@ jobs:
             --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-artifacts" \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-artifact-junit.xml"
 
+      - name: Offline PR146 generation through History and downloads
+        run: |
+          python -m pytest tests/test_pr146_full_worker_replay_local.py -q -ra \
+            -k "wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
+            --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay" \
+            --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay-junit.xml"
+
       - name: Strategy generation coverage and progress regressions
         run: |
           python -m pytest \
@@ -227,6 +234,7 @@ jobs:
             ${{ runner.temp }}/mizan-pr-checks/rawindex.stage-z
             ${{ runner.temp }}/mizan-pr-checks/rel32-junit.xml
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifact-junit.xml
+            ${{ runner.temp }}/mizan-pr-checks/pr146-async-replay-junit.xml
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy.pdf
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy.docx
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy-pdf-text.txt

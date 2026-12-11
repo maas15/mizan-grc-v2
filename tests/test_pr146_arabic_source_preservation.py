@@ -3054,6 +3054,35 @@ def test_gap_status_notes_repair_only_bound_descriptions(structural_application,
     assert not gap_markers(candidate)
 
 
+@pytest.mark.parametrize('description,slot_text', [
+    ('التقييم رصد تأخر المراجعة؛ (حالة التحقق: غير محددة).', 'حالة التحقق: غير محددة'),
+    ('( حالة التحقق: غير محددة )؛ راجع المالك سجل الأدلة.', 'حالة التحقق: غير محددة'),
+    ('الحالة الحالية غير محددة. راجع المالك سجل التقييم.', 'الحالة الحالية غير محددة'),
+    ('راجع المالك السجل؛ **التفاصيل: غير محددة**؛ وفحص نتائج التدقيق.', 'التفاصيل: غير محددة'),
+    ('راجع المالك السجل. [الوضع الحالي：غير محدد]؟', 'الوضع الحالي：غير محدد'),
+    ('أفاد فريق التقييم بأن حالة التحقق غير محددة؛ تابع الفحص.', None),
+    ('حالة التحقق غير محددة بعد على مستوى الإدارة.', None),
+    ('حالة التحقق غير محددة؛ لأن نطاق القياس لم يُعتمد.', None),
+    ('(حالة التحقق: غير محددة]؛ سجل التقرير.', None),
+    ('حالة التحقق غير محددة، والمالك لم يحدد تاريخ الاعتماد.', None),
+    ('نطاق التشفير غير محدد؛ وثقت نتيجة النسخ في السجل الذي راجعه الفاحص.', None),
+])
+def test_gap_status_clause_requires_exact_boundaries_and_preserves_adjacent_text(description, slot_text):
+    from release_engine_v3.pr146_gap_placeholders import apply_gap_actions, gap_markers
+    source = _gap_marker_source('description', description)
+    slot, = gap_markers(source)
+    assert slot['editable'] == (slot_text is not None)
+    if slot['editable']:
+        import json
+        action = 'مراجعة سجل تصنيف البيانات وتوثيق نتيجة التحقق'
+        assert source[slot['start']:slot['end']] == slot_text
+        reply = json.dumps({'repairs': [{'id': slot['id'], 'verification_action': action}]})
+        result = apply_gap_actions(source, [slot], reply)
+        assert result == source.replace(slot_text,
+            'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: ' + action, 1)
+        assert not gap_markers(result)
+
+
 @pytest.mark.parametrize('field,field_prefix', [
     ('description', 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '),
     ('action', 'إجراء تحقق مقترح: '),
@@ -3127,7 +3156,8 @@ def test_actual_generation_gate_distinguishes_gap_finding_from_missing_owner_bef
         else:
             response, status = app.api_generate_strategy()
             assert status == 422 and response.get_json()['strategy_id'] is None
-            assert 'gaps' in response.get_json()['error']
+            assert response.get_json()['placeholder_sections'] == ['gaps']
+            assert 'تحليل الفجوات' in response.get_json()['error']
 
 
 def _environment_placeholder_fixture():
@@ -3552,6 +3582,8 @@ def test_normal_primary_and_missing_gap_receive_grounded_sources(
         assert sources['unknowns'] == (['لم يوثق توقيت الاختبار'] if owned else [])
         assert sources['assumptions'] == (['فرضية نطاق العينة'] if owned else [])
         assert all(code in prompt.upper() for code in ('ECC', 'DCC', 'CCC'))
+    assert all('اربط الملاحظة ومصدرها في الجملة نفسها' in prompt for prompt in (primary, recovery))
+    assert all('لا تخمّن قيمة إلزامية ناقصة' in prompt for prompt in (primary, recovery))
     assert 'راجع القسم 4' in primary and 'راجع القسم 6' in primary
     assert 'أدلة أول 4 صفوف فقط' in recovery
     assert ('الوصول عن بُعد TCC' in recovery) == (scenario == 'none_and_tcc')

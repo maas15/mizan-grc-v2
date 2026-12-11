@@ -43564,9 +43564,15 @@ def _unresolved_placeholder_response(hits, lang):
     names = ', '.join(sections)
     print(f'[STRATEGY-GATE] save_decision=BLOCKED reason=unresolved_placeholders '
           f'sections={sections}', flush=True)
-    return jsonify({
-        'success': False, 'strategy_id': None, 'placeholder_sections': sections,
-        'error': (
+    if sections == ['gaps']:
+        message = (
+            'The strategy was not saved: some information in the generated gap analysis '
+            'could not be resolved from the available sources.'
+            if lang == 'en' else
+            'لم تُحفظ الاستراتيجية: تعذّر استكمال بعض المعلومات في تحليل الفجوات من المصادر المتاحة.'
+        )
+    else:
+        message = (
             f'Unresolved placeholder text ("Not specified" / "غير محدد") '
             f'remains in regulatory or rationale sections: {names}. '
             'Please complete framework / org profile selection and regenerate.'
@@ -43574,8 +43580,11 @@ def _unresolved_placeholder_response(hits, lang):
             f'توجد نصوص نائبة غير محلولة ("Not specified" / "غير محدد") '
             f'في أقسام تنظيمية أو مبررات: {names}. '
             'يُرجى استكمال اختيار الإطار التنظيمي / ملف المنظمة وإعادة التوليد.'
-        ),
+        )
+    return jsonify({
+        'success': False, 'strategy_id': None, 'placeholder_sections': sections, 'error': message,
     }), 422
+
 
 
 def _pr146_environment_framework_names(frameworks):
@@ -68198,7 +68207,8 @@ RAW STRATEGY TO ENHANCE:
                     sections['gaps'] = _pr146_repair_gap_placeholders(sections['gaps'])
                 except TokenQuotaExceededError as exc:
                     return _strategy_quota_response(exc)
-                except RepairError:
+                except RepairError as exc:
+                    print(f'[GAP-SOURCE-REPAIR] refused={exc}', flush=True)
                     return _unresolved_placeholder_response([('gaps', 'missing_value')], lang)
             # Capture the provider's sections before legacy enrichers replace their facts.
             _provider_evidence_sources = {

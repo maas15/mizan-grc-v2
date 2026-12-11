@@ -58,22 +58,38 @@ _STATUS_SUBJECT = re.compile(
     r'(?:الحالة(?: الحالية)?|حالة التحقق|الوضع الحالي|حالة التنفيذ|حالة التطبيق'
     r'|التفاصيل(?: الحالية)?|current status|verification status|details)', re.I)
 _STATUS_SEPARATOR = re.compile(r'[.!؟؛;]')
-_STATUS_TAIL = re.compile(r'[ \t]*(?:[.!؟؛;][ \t]*)?$')
+_STATUS_DEPENDENT_CLAUSE = re.compile(r'^\s*(?:لان|اذ|حيث|بسبب|لعدم|لغياب|نظرا)\b')
+_STATUS_WRAPPERS = (('(', ')'), ('[', ']'), ('«', '»'), ('**', '**'), ('__', '__'))
 
 
 def _description_status_span(unit, token):
-    if token[0].casefold() in ('tbd', 'todo') or not _STATUS_TAIL.fullmatch(unit[token.end():]):
+    """Bind only one complete clause or a balanced, standalone wrapped note."""
+    if token[0].casefold() in ('tbd', 'todo'):
         return None
     start = 0
-    for sep in _STATUS_SEPARATOR.finditer(unit[:token.start()]):
+    for sep in _STATUS_SEPARATOR.finditer(unit, 0, token.start()):
         start = sep.end()
-    label = unit[start:token.start()].strip()
-    label = label.removesuffix(':').removesuffix('：').strip()
-    if not _STATUS_SUBJECT.fullmatch(_word_key(label).strip()):
+    end = next((sep.start() for sep in _STATUS_SEPARATOR.finditer(unit, token.end())), len(unit))
+    # A dependent justification belongs to the original statement, not to a
+    # new proposed action. Keep it out of the editable set.
+    if _STATUS_DEPENDENT_CLAUSE.match(_word_key(unit[end + 1:])):
         return None
-    # Leave indentation and the terminal punctuation as supplied.
-    leading = len(unit[start:]) - len(unit[start:].lstrip(' \t'))
-    return start + leading, token.end()
+    left, right = unit[start:token.start()], unit[token.end():end]
+    begin = start + len(left) - len(left.lstrip(' \t'))
+    label = left.strip(' \t')
+    tail = right.strip(' \t')
+    for opener, closer in _STATUS_WRAPPERS:
+        if label.startswith(opener) and tail == closer:
+            begin += len(opener)
+            raw_label = unit[begin:token.start()]
+            begin += len(raw_label) - len(raw_label.lstrip(' \t'))
+            label = raw_label.strip()
+            tail = ''
+            break
+    if tail or not _STATUS_SUBJECT.fullmatch(_word_key(label.removesuffix(':').removesuffix('：').strip())):
+        return None
+    # Keep the wrappers, whitespace, sentence boundaries and any neighboring facts.
+    return begin, token.end()
 
 
 def _ordinal(value):
@@ -141,11 +157,11 @@ def gap_markers(source):
         for token in _UNSPECIFIED.finditer(unit):
             start = offset + token.start()
             slot = exact.get(start)
-            if not slot and _documented_observation(unit, token, field):
-                continue
-            is_bare = unit.strip(_STRIP) == token[0]
             status_span = (_description_status_span(unit, token)
                            if field == 'description' and loc.get('schema') == 'gap_main' else None)
+            if status_span is None and not slot and _documented_observation(unit, token, field):
+                continue
+            is_bare = unit.strip(_STRIP) == token[0]
             editable = bool((is_bare or status_span is not None)
                             and field in ('description', 'action') and loc.get('gap_id')
                             and _usable_fact(loc.get('row_label'))
