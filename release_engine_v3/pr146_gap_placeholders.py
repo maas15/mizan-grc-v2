@@ -52,6 +52,30 @@ def _documented_observation(unit, marker, field):
     return len(re.findall(r'\w+', normal)) >= 7 and bool(_PROVENANCE.search(normal))
 
 
+# A bounded generic status note is not a missing owner, metric, date,
+# regulatory reference, or evidence field. Retain every other clause.
+_STATUS_SUBJECT = re.compile(
+    r'(?:الحالة(?: الحالية)?|حالة التحقق|الوضع الحالي|حالة التنفيذ|حالة التطبيق'
+    r'|التفاصيل(?: الحالية)?|current status|verification status|details)', re.I)
+_STATUS_SEPARATOR = re.compile(r'[.!؟؛;]')
+_STATUS_TAIL = re.compile(r'[ \t]*(?:[.!؟؛;][ \t]*)?$')
+
+
+def _description_status_span(unit, token):
+    if token[0].casefold() in ('tbd', 'todo') or not _STATUS_TAIL.fullmatch(unit[token.end():]):
+        return None
+    start = 0
+    for sep in _STATUS_SEPARATOR.finditer(unit[:token.start()]):
+        start = sep.end()
+    label = unit[start:token.start()].strip()
+    label = label.removesuffix(':').removesuffix('：').strip()
+    if not _STATUS_SUBJECT.fullmatch(_word_key(label).strip()):
+        return None
+    # Leave indentation and the terminal punctuation as supplied.
+    leading = len(unit[start:]) - len(unit[start:].lstrip(' \t'))
+    return start + leading, token.end()
+
+
 def _ordinal(value):
     value = value.strip()
     return value if re.fullmatch(r'\d{1,4}', value) and int(value) > 0 else ''
@@ -120,13 +144,18 @@ def gap_markers(source):
             if not slot and _documented_observation(unit, token, field):
                 continue
             is_bare = unit.strip(_STRIP) == token[0]
-            editable = bool(is_bare and field in ('description', 'action') and loc.get('gap_id')
+            status_span = (_description_status_span(unit, token)
+                           if field == 'description' and loc.get('schema') == 'gap_main' else None)
+            editable = bool((is_bare or status_span is not None)
+                            and field in ('description', 'action') and loc.get('gap_id')
                             and _usable_fact(loc.get('row_label'))
                             and not _REQUIRED_ROW.fullmatch(_word_key(loc['row_label']).strip())
                             and not _REQUIRED_SUBJECT.fullmatch(_word_key(loc['row_label']).strip())
                             and (field != 'action' or loc.get('step')))
-            kind = 'bare_cell' if is_bare else 'labelled_slot' if slot else 'unbound_marker'
-            result.append(dict(loc, id=len(result) + 1, start=start, end=offset + token.end(),
+            kind = ('bare_cell' if is_bare else 'description_status_note' if status_span
+                    else 'labelled_slot' if slot else 'unbound_marker')
+            start, end = status_span if status_span is not None else token.span()
+            result.append(dict(loc, id=len(result) + 1, start=offset + start, end=offset + end,
                                kind=kind, editable=editable))
     ids = Counter()
     for (gap_id, _), count in names.items():

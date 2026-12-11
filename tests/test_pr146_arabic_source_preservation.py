@@ -3019,6 +3019,41 @@ def test_gap_required_values_fail_with_only_structural_diagnostic(
     assert marker not in log and 'إقامة البيانات' not in log
 
 
+
+def test_gap_status_notes_repair_only_bound_descriptions(structural_application, monkeypatch):
+    import json
+    from release_engine_v3.pr146_gap_placeholders import gap_markers
+
+    status5 = 'الحالة الحالية غير محددة'
+    status7 = 'الوضع الحالي غير محدد'
+    source = (
+        '## 4. تحليل الفجوات\r\n\r\n'
+        '| # | الفجوة | الوصف | الأولوية | الحالة |\r\n'
+        '|---|---|---|---|---|\r\n'
+        f'| 5 | تصنيف البيانات | تتطلب سجلات التصنيف مراجعة دورية؛ {status5}. | عالية | مفتوحة |\r\n'
+        f'| 7 | إدارة مفاتيح التشفير | تعتمد المتابعة على سجلات العمليات. {status7}؟ | متوسطة | مفتوحة |\r\n'
+    )
+    actions = {'5': 'مراجعة سجل تصنيف البيانات وتوثيق نتيجة التحقق',
+               '7': 'فحص سجل مفاتيح التشفير وتوثيق نتيجة التحقق'}
+    calls = []
+
+    def provider(prompt, **kwargs):
+        fields = json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n', 1)[1])['fields']
+        assert [field['row_number'] for field in fields] == ['5', '7']
+        calls.append(fields)
+        return json.dumps({'repairs': [
+            {'id': field['id'], 'verification_action': actions[field['row_number']]}
+            for field in fields]}, ensure_ascii=False)
+
+    monkeypatch.setattr(structural_application, 'generate_ai_content', provider)
+    candidate = structural_application._pr146_repair_gap_placeholders(source)
+    prefix = 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '
+    assert candidate == source.replace(status5, prefix + actions['5']).replace(
+        status7, prefix + actions['7'])
+    assert len(calls) == 1
+    assert not gap_markers(candidate)
+
+
 @pytest.mark.parametrize('field,field_prefix', [
     ('description', 'لم تتوفر معلومة موثقة في بيانات التقييم؛ خطوة التحقق المقترحة: '),
     ('action', 'إجراء تحقق مقترح: '),
