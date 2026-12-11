@@ -147,6 +147,48 @@ def provider_fixture(case, partial):
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
 
+
+def assert_coverage_delta_export_cells(preview, binary, fmt):
+    """Require all repaired fields in their native table, row and column."""
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
+    schemas = {
+        'strategic_objectives': ('objective', ('رفع امتثال NCA ECC', 'رفع التوعية والتدريب ضد التصيد')),
+        'kpi_main': ('indicator', ('نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي',)),
+    }
+    if fmt == 'pdf':
+        from tests.test_pr146_final_artifact_acceptance import _actual_pdf_provider_tables, _pdf_cell_key
+        # PDF emits pre-shaped Arabic visual lines; a whole-page substring
+        # can reverse or interleave wrapped lines from different columns.
+        tables = _actual_pdf_provider_tables(binary, schemas, preserve_percent=True)
+        normalize = _pdf_cell_key
+    else:
+        from docx import Document
+        document = Document(io.BytesIO(binary))
+        tables = {
+            schema: [[cell.text for cell in row.cells]
+                     for table in document.tables
+                     if [cell.text for cell in table.rows[0].cells] == schema_header_labels(schema, 'ar')
+                     for row in table.rows[1:]]
+            for schema in schemas
+        }
+        normalize = lambda value: value
+    for schema, (identity, prefixes) in schemas.items():
+        _, parsed, errors = _canonicalize_provider_tables(
+            preview, schema, lang='ar', preserve_row_numbers=True)
+        assert not errors, (schema, errors)
+        keys = schema_keys(schema)
+        label_column = keys.index(identity)
+        for prefix in prefixes:
+            matches = [row for _, row in parsed if row[identity].startswith(prefix)]
+            assert len(matches) == 1, (schema, prefix, len(matches))
+            expected = [matches[0][key] for key in keys]
+            actual = [row for row in tables[schema]
+                      if normalize(row[label_column]).startswith(normalize(prefix))]
+            assert len(actual) == 1 and len(actual[0]) == len(expected), (fmt, schema, prefix)
+            for key, received, wanted in zip(keys, actual[0], expected):
+                assert normalize(received) == normalize(wanted), (fmt, schema, key, received, wanted)
+
 @pytest.mark.parametrize('case,partial,should_save',[
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
@@ -265,6 +307,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     view=c.get(f'/api/document/strategy/{sid}').get_json()
     assert view['success'] and view['content']
     preview=view['content']
+    (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
     if case == 'coverage_delta':
         assert calls.count('vision-delta') == calls.count('kpi-delta') == 1, calls
@@ -321,11 +364,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
         if case == 'coverage_delta':
-            # Compare Arabic text runs. PDF extraction may put the synthetic
-            # Latin acronym/serial before an adjacent RTL run on the same line.
-            samples += ['إثبات مراجعة تعاقدية مستقلة',
-                        'رفع التوعية والتدريب ضد التصيد',
-                        'الحسابات المميزة للمستأجر السحابي']
+            assert_coverage_delta_export_cells(preview, binary, fmt)
         if partial:
             samples += ['سجل الخدمة 3', 'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
         if case in {'bare','generic','wrapped','trailing_fact'}:
@@ -339,4 +378,3 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         for sample in samples:
             assert folded(sample) in folded(preview) and folded(sample) in folded(text), (fmt, sample)
         print('REPLAY_EXPORT',case,fmt,len(binary),flush=True)
-    (tmp_path/'preview.md').write_text(preview)

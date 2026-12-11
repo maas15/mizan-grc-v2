@@ -95,7 +95,7 @@ def _expected_roadmap_rows(markdown):
     return [[row[key] for key in keys] for _, row in parsed]
 
 
-def _pdf_logical_cell(value):
+def _pdf_logical_cell(value, *, preserve_percent=False):
     # PyMuPDF table extraction returns positioned Arabic glyphs in visual
     # order. Reorder each physical line before expanding presentation-form
     # ligatures; doing NFKC first would reverse the letters inside lam-alef.
@@ -106,8 +106,10 @@ def _pdf_logical_cell(value):
             # Threshold glyphs are painted in conventional LTR order. Keep
             # their actual comparator; an inverse bidi pass must not turn a
             # correctly painted ≤ into ≥ (or hide an incorrect comparator).
-            line = re.sub(r'(?:<=|>=|[<>≤≥])\s*[+\-]?\d+(?:[.,]\d+)*(?:\s*%)?',
-                          lambda match: '\u202a' + match[0] + '\u202c', line)
+            runs = r'(?:<=|>=|[<>≤≥])\s*[+\-]?\d+(?:[.,]\d+)*(?:\s*%)?'
+            if preserve_percent:
+                runs += r'|(?<![0-9])\d+(?:[.,]\d+)*[%٪]'
+            line = re.sub(runs, lambda match: '\u202a' + match[0] + '\u202c', line)
             line = get_display(line, base_dir='R')
         decoded.append(line)
     raw = ' '.join(decoded)
@@ -123,7 +125,7 @@ def _pdf_cell_key(value):
                    and unicodedata.category(character) not in ("Mn", "Cf"))
 
 
-def _actual_pdf_provider_tables(pdf_bytes, schemas, source_headers=None):
+def _actual_pdf_provider_tables(pdf_bytes, schemas, source_headers=None, *, preserve_percent=False):
     header_schemas = {
         tuple(_pdf_cell_key(value) for value in schema_header_labels(schema, 'ar')): schema
         for schema in schemas
@@ -148,8 +150,9 @@ def _actual_pdf_provider_tables(pdf_bytes, schemas, source_headers=None):
                 schema = header_schemas.get(tuple(
                     _pdf_cell_key(_pdf_logical_cell(value)) for value in rows[0]))
                 if schema:
-                    extracted[schema].extend([[_pdf_logical_cell(value) for value in row]
-                                              for row in rows[1:]])
+                    extracted[schema].extend(
+                        [_pdf_logical_cell(value, preserve_percent=preserve_percent) for value in row]
+                        for row in rows[1:])
     return extracted
 
 
