@@ -316,7 +316,20 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
             assert sections['confidence'].startswith(source + '\n\n')
             assert not application._pr146_confidence_contract_defects(
                 sections['confidence'], 'ar', 'consulting')
-        if not localized_kpi_headings:
+        if missing_maturity:
+            threat, business, matrix = _environment_additions().split('\n\n')
+            original = '\n\n'.join((sections['environment'], threat, business))
+            # Exercise the exact save-blocking stage without a provider call.
+            # The model supplied all cells but omitted the optional edge
+            # pipes and blank-lined the Markdown rows.
+            provider_matrix = '\n\n'.join(line.strip('|').strip() for line in matrix.splitlines())
+            expected = matrix.replace('|---|---|---|---|---|', '| --- | --- | --- | --- | --- |')
+            with monkeypatch.context() as provider:
+                provider.setattr(application, 'generate_ai_content', lambda *a, **kw: provider_matrix)
+                sections['environment'] = application._pr146_recover_provider_environment(
+                    original, 'ملف الجهة', SELECTED_FRAMEWORKS)
+            assert sections['environment'] == original + '\n\n' + expected
+        elif not localized_kpi_headings:
             threat, business, matrix = _environment_additions().split('\n\n')
             original = sections['environment'] + '\n\n' + threat + '\n\n' + matrix
             replies = iter(('استجابة قصيرة.', business))

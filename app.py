@@ -43610,25 +43610,30 @@ def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=F
             'استكمل التغطية التنظيمية والتهديدات وأثرها على العمليات دون تكرار التحليل الموجود.')
     if missing_topics:
         instructions.append('غطِ صراحة: ' + '، '.join(topics_ar[key] for key in missing_topics))
-    if not _env_has_structured_table(source) and _count_env_bullets(source) < _RICHNESS_MIN_ENV_BULLETS:
+    has_matrix = _env_has_structured_table(source)
+    needs_structure = not has_matrix and _count_env_bullets(source) < _RICHNESS_MIN_ENV_BULLETS
+    if needs_structure:
         instructions.extend([
             'أضف مصفوفة من خمسة صفوف جوهرية على الأقل تربط البعد التنظيمي والتهديد والأعمال '
             'بإجراءات واقعية وأدلة مميزة. استخدم أعمدة الجدول التالية:',
             '| # | البُعد / التهديد | المصدر / الإشارة | التأثير المحتمل | المبادرة أو الإجراء المرتبط |',
+            '| --- | --- | --- | --- | --- |',
+            'ابدأ كل سطر من المصفوفة وأنهه بعلامة |، ولا تضع أسطراً فارغة بين صفوفها أو تضعها داخل كتلة شيفرة.',
         ])
     missing_frameworks = _compute_missing_framework_references_in_env(source, selected, 'Cyber Security')
     if missing_frameworks:
         instructions.append('اذكر المتطلبات المنطبقة للأطر التالية بأسمائها الصريحة: '
                             + '، '.join(missing_frameworks))
     instructions.extend(['ملف المنظمة والنص الحالي مراجع للحقائق:', str(profile), source])
-    has_matrix = _env_has_structured_table(source)
     if retry:
         instructions.extend([
             'أكمل الأجزاء الناقصة فقط. احتفظ بكل خلية وفقرة أصلية. أرجع الإضافة وحدها '
-            'دون إعادة القسم أو كتابة مصفوفة بديلة. افصل الفقرات السردية بسطر فارغ.',
+            'دون إعادة القسم. افصل الفقرات السردية بسطر فارغ.',
+            'أضف المصفوفة المطلوبة أعلاه؛ لا توجد بنية مكتملة في المصدر.'
+            if needs_structure else 'لا تستبدل المصفوفة أو البنية الموجودة.',
             'ENVIRONMENT_MISSING_PARTS_JSON:', json.dumps({
                 'missing_paragraphs': paragraphs, 'missing_topics': missing_topics,
-                'missing_structure': not has_matrix and _count_env_bullets(source) < _RICHNESS_MIN_ENV_BULLETS,
+                'missing_structure': needs_structure,
                 'missing_frameworks': missing_frameworks,
             }, ensure_ascii=False),
         ])
@@ -43642,6 +43647,11 @@ def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=F
     added = _ai_repair_strip_html_and_trace(raw or '').strip()
     if not added or '[SECTION]' in added:
         raise RepairError('environment_supplement_invalid')
+    from release_engine_v3.pr146_environment_evidence import (
+        appended_environment_blocks, normalize_environment_supplement_matrix,
+    )
+    if needs_structure:
+        added = normalize_environment_supplement_matrix(added)
     top_headings = re.findall(r'^#{1,2}(?:[ \t]+|$).*', added, re.MULTILINE)
     if top_headings:
         supplied = _pr146_split_arabic_provider_sections(added)
@@ -43649,7 +43659,6 @@ def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=F
                 or set(supplied) != {'environment'}):
             raise RepairError('environment_supplement_wrong_section')
         added = supplied['environment'].partition('\n')[2].strip()
-    from release_engine_v3.pr146_environment_evidence import appended_environment_blocks
     try:
         new_blocks = appended_environment_blocks(source, added, has_matrix)
     except ValueError as exc:

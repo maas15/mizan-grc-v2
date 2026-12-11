@@ -218,6 +218,78 @@ def _changed_paragraph_echo(original, candidate):
     return max(len(original), len(candidate)) - common_prefix - common_suffix <= 2
 
 
+_ENV_SUPPLEMENT_MATRIX_HEADER = (
+    '#', 'البُعد / التهديد', 'المصدر / الإشارة',
+    'التأثير المحتمل', 'المبادرة أو الإجراء المرتبط',
+)
+
+
+def normalize_environment_supplement_matrix(added):
+    """Fix only Markdown layout on a complete, uniquely recognized new matrix.
+
+    Do not infer headers or rows, convert prose into evidence, or edit
+    existing source. Leave unrecognized/ambiguous layouts for the gate.
+    """
+    lines = added.splitlines()
+
+    def cells(line):
+        parts = re.split(r'(?<!\\)\|', line.strip())
+        if parts and not parts[0].strip():
+            parts.pop(0)
+        if parts and not parts[-1].strip():
+            parts.pop()
+        return [part.strip() for part in parts]
+
+    def heading(values):
+        return tuple(re.sub(r'[\s\u064b-\u065f\u0670]', '', val)
+                     for val in values)
+
+    def next_line(index):
+        while index < len(lines) and not lines[index].strip():
+            index += 1
+        return index
+
+    matches = []
+    expected = heading(_ENV_SUPPLEMENT_MATRIX_HEADER)
+    for i, line in enumerate(lines):
+        if heading(cells(line)) != expected:
+            continue
+        sep = next_line(i + 1)
+        if sep >= len(lines):
+            continue
+        divider = cells(lines[sep])
+        if len(divider) != len(expected) or not all(
+                re.fullmatch(r':?-{3,}:?', cell) for cell in divider):
+            continue
+        table = [cells(line), divider]
+        at = next_line(sep + 1)
+        while at < len(lines):
+            row = cells(lines[at])
+            if len(row) != len(expected) or not row[0].isdecimal() or not all(row):
+                break
+            table.append(row)
+            last = at
+            at = next_line(at + 1)
+        if len(table) < 4:
+            continue
+        # Never turn a valid prefix of a malformed table into a new table.
+        if at < len(lines) and len(cells(lines[at])) > 1:
+            continue
+        first = i
+        fence = i - 1
+        if (fence >= 0 and re.fullmatch(r'\s*```(?:markdown|md)?\s*', lines[fence], re.I)
+                and at < len(lines) and re.fullmatch(r'\s*```\s*', lines[at])):
+            first, last = fence, at
+        matches.append((first, last, table))
+    if len(matches) != 1:
+        return added
+    first, last, table = matches[0]
+    rendered = ['| ' + ' | '.join(row) + ' |' for row in table]
+    before = '\n'.join(lines[:first]).rstrip()
+    after = '\n'.join(lines[last + 1:]).lstrip()
+    return '\n\n'.join(part for part in (before, '\n'.join(rendered), after) if part)
+
+
 def appended_environment_blocks(source, added, has_matrix):
     """Drop exact echoes and reject alterations to a retained source matrix or paragraph."""
     seen_blocks = {block.strip() for block in re.split(r'\n\s*\n', source)}
