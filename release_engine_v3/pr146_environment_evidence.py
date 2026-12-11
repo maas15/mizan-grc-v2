@@ -1,5 +1,6 @@
 """Shared environment-depth checks and binding of accepted provider evidence."""
 
+import json
 import re
 
 _MIN_PARAGRAPHS = 2
@@ -222,6 +223,93 @@ _ENV_SUPPLEMENT_MATRIX_HEADER = (
     '#', 'البُعد / التهديد', 'المصدر / الإشارة',
     'التأثير المحتمل', 'المبادرة أو الإجراء المرتبط',
 )
+
+
+_ENV_MATRIX_FIELDS = ('category', 'dimension', 'evidence', 'impact', 'action')
+_ENV_MATRIX_CATEGORIES = ('regulatory', 'threat', 'business')
+
+
+def structured_environment_matrix_prompt(source, profile, selected, missing):
+    """Use a different wire format on retry; the application owns table layout."""
+    return '\n'.join((
+        'استكمل قسم البيئة التنظيمية والتهديدات بالإضافات فقط، بصيغة JSON دون Markdown.',
+        'أعد مفاتيح paragraphs وrows فقط. paragraphs مصفوفة فقرات سردية مستقلة؛ '
+        'أضف على الأقل العدد الناقص من الفقرات، وإلا فلتكن فارغة. الفقرة المضافة 100 حرف على الأقل.',
+        'rows مصفوفة من خمسة إلى اثني عشر صفاً متميزاً. الحقول النصية لكل صف: '
+        + ', '.join(_ENV_MATRIX_FIELDS) + '.',
+        'category واحدة من regulatory أو threat أو business، وغطِ الفئات الثلاث. '
+        'dimension البعد المحدد، evidence الإفادة أو دليل التحقق المطلوب، impact أثر محتمل، '
+        'action الإجراء المقترح. لا تضع أرقام صفوف أو رموز جداول في القيم.',
+        'لا تكرر النص الحالي أو تغيره، ولا تنسب للجهة دليلاً لم يرد في المصدر. '
+        'إذا لم تتوفر أدلة، صف ما يلزم التحقق منه ولا تقدّم الادعاء على أنه حقيقة. '
+        'لا تستخدم عبارات نائبة أو أطر عمل إضافية.',
+        'ENVIRONMENT_CONTEXT_JSON:',
+        json.dumps({'selected_frameworks': selected, 'missing_parts': missing,
+                    'organization': profile, 'existing_source': source}, ensure_ascii=False),
+    ))
+
+
+def render_structured_environment_matrix(raw, missing_paragraphs):
+    """Validate provider-authored text and render it; never fabricate cell values."""
+    from release_engine_v3.pr146_environment_placeholders import _UNSPECIFIED
+
+    def fail():
+        raise ValueError('environment_supplement_invalid_matrix')
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                fail()
+            result[key] = value
+        return result
+
+    def plain(value, low, high):
+        if not isinstance(value, str):
+            fail()
+        value = value.strip()
+        if (not low <= len(value) <= high or _UNSPECIFIED.search(value)
+                or re.search(r'[|\x00-\x1f\x7f]|</?[a-z][^>]*>|\[SECTION\]', value, re.I)
+                or value.startswith(('#', '>', '`', '-', '*'))
+                or len(re.findall(r'\w+', value)) < 2):
+            fail()
+        return value
+
+    content = (raw or '').strip()
+    if not content or len(content) > 38000:
+        fail()
+    fence = re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n```', content, re.S | re.I)
+    if fence:
+        content = fence[1]
+    try:
+        data = json.loads(content, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        fail()
+    if not isinstance(data, dict) or set(data) != {'paragraphs', 'rows'}:
+        fail()
+    paragraphs, rows = data['paragraphs'], data['rows']
+    if (not isinstance(paragraphs, list) or not missing_paragraphs <= len(paragraphs) <= 6
+            or not isinstance(rows, list) or not 5 <= len(rows) <= 12):
+        fail()
+    prose = [plain(p, 100, 2400) for p in paragraphs]
+    matrix = [_ENV_SUPPLEMENT_MATRIX_HEADER, ['---'] * len(_ENV_SUPPLEMENT_MATRIX_HEADER)]
+    seen, categories = set(), set()
+    for n, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or set(row) != set(_ENV_MATRIX_FIELDS):
+            fail()
+        category = row['category']
+        if category not in _ENV_MATRIX_CATEGORIES:
+            fail()
+        dimension = plain(row['dimension'], 3, 200)
+        identity = tuple(re.findall(r'\w+', dimension.casefold()))
+        if identity in seen:
+            fail()
+        seen.add(identity)
+        categories.add(category)
+        matrix.append([str(n), dimension, *(plain(row[k], 8, 650) for k in _ENV_MATRIX_FIELDS[2:])])
+    if categories != set(_ENV_MATRIX_CATEGORIES):
+        fail()
+    return '\n\n'.join([*prose, '\n'.join('| ' + ' | '.join(row) + ' |' for row in matrix)])
 
 
 def normalize_environment_supplement_matrix(added):

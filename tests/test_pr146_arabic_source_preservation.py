@@ -320,6 +320,90 @@ def _environment_additions():
                 for i in range(1, 6)))
 
 
+
+def _structured_environment_reply():
+    import json
+    threat, business, matrix = _environment_additions().split('\n\n')
+    keys = ('dimension', 'evidence', 'impact', 'action')
+    categories = ['regulatory', 'threat', 'business', 'threat', 'business']
+    rows = [dict(zip(keys, map(str.strip, line.strip('|').split('|')[1:])), category=cat)
+            for cat, line in zip(categories, matrix.splitlines()[2:])]
+    return json.dumps({'paragraphs': [threat, business], 'rows': rows}, ensure_ascii=False)
+
+
+def test_environment_matrix_retry_switches_wire_format_and_keeps_source_bytes(monkeypatch, tmp_path):
+    import json
+    import socket
+    def deny_network(*a, **k):
+        pytest.fail('provider I/O forbidden')
+    monkeypatch.setattr(socket, 'create_connection', deny_network)
+    monkeypatch.setattr(socket.socket, 'connect', deny_network)
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED', '1')
+    monkeypatch.setenv('ADMIN_PASSWORD', secrets.token_urlsafe(32))
+    monkeypatch.setenv('SECRET_KEY', secrets.token_urlsafe(32))
+    monkeypatch.setenv('DATABASE_URL', 'sqlite:///' + str(tmp_path / 'structured-env.db'))
+    import app
+    original = ('## 3. البيئة التنظيمية والتهديدات\r\n\r\nتحدد اللوائح التنظيمية NCA ECC وNCA DCC و'
+                'NCA CCC مسؤوليات المنظمة وملاك خدماتها في حماية المعلومات وتوثيق التفويض وقياس الامتثال.')
+    calls = []
+    def provider(system, prompt, language):
+        calls.append((system, prompt))
+        if len(calls) == 1:
+            return 'تحليل إضافي لا يحتوي على مصفوفة.'
+        assert 'Return exactly one JSON object with paragraphs and rows' in system
+        assert 'WRONG — NEVER produce this' not in system
+        data = json.loads(prompt.split('ENVIRONMENT_CONTEXT_JSON:\n', 1)[1])
+        assert data['existing_source'] == original
+        assert data['missing_parts']['missing_structure'] is True
+        return _structured_environment_reply()
+
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'anthropic')
+    monkeypatch.setattr(app, '_generate_anthropic', provider)
+    real_cleanup = app.clean_ai_response
+
+    def no_json_cleanup(raw):
+        assert not raw.startswith('{')
+        return real_cleanup(raw)
+
+    monkeypatch.setattr(app, 'clean_ai_response', no_json_cleanup)
+    recovered = app._pr146_recover_provider_environment(original, 'ملف الاختبار', _CONTRACT_FRAMEWORKS)
+    assert len(calls) == 2
+    assert recovered == original + '\n\n' + _environment_additions().replace('|---|---|---|---|---|', '| --- | --- | --- | --- | --- |')
+    assert not app.validate_environment_richness({'environment': recovered}, 'ar')
+
+
+@pytest.mark.parametrize('defect', [
+    'missing_cell', 'duplicate_key', 'one_category', 'duplicate_dimension',
+    'injected_column', 'placeholder', 'truncated', 'too_few', 'missing_paragraph',
+])
+def test_environment_json_renderer_fails_closed_on_malformed_or_incomplete_rows(defect):
+    import json
+    from release_engine_v3.pr146_environment_evidence import render_structured_environment_matrix
+    d = json.loads(_structured_environment_reply())
+    rows = d['rows']
+    if defect == 'missing_cell':
+        rows[0].pop('evidence')
+    elif defect == 'one_category':
+        for row in rows:
+            row['category'] = 'threat'
+    elif defect == 'duplicate_dimension':
+        rows[1]['dimension'] = rows[0]['dimension']
+    elif defect == 'injected_column':
+        rows[0]['action'] += ' | عمود غير مصرح به'
+    elif defect == 'placeholder':
+        rows[0]['evidence'] = 'الدليل غير محدد'
+    elif defect == 'too_few':
+        rows.pop()
+    elif defect == 'missing_paragraph':
+        d['paragraphs'].pop()
+    raw = json.dumps(d, ensure_ascii=False)
+    if defect == 'duplicate_key':
+        raw = raw.replace('"evidence":', '"evidence": "سجل آخر", "evidence":', 1)
+    if defect == 'truncated':
+        raw = raw[:-12]
+    with pytest.raises(ValueError, match='environment_supplement_invalid_matrix'):
+        render_structured_environment_matrix(raw, 2)
+
 def _numbered_environment_table():
     return ('# | البُعد / التهديد | المصدر / الإشارة | التأثير المحتمل | المبادرة أو الإجراء المرتبط\r\n'
             '---|---|---|---|---\r\n'

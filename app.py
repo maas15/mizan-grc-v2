@@ -15862,7 +15862,7 @@ def _resolve_provider_timeout_excs(provider: str):
 
 
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None, *,
-                        structured_maturity=False):
+                        structured_maturity=False, structured_environment=False):
     """Generate content using the user's preferred AI provider.
     
     Args:
@@ -16105,7 +16105,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    if not (_json_quality_review or structured_maturity):
+    if not (_json_quality_review or structured_maturity or structured_environment):
         system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
@@ -16129,6 +16129,12 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             "\n\nReturn exactly one valid JSON object with the requested maturity target, horizon, "
             "intent, source reference and verification condition. Do not reproduce the existing "
             "document, its score, example text or any text outside that object."
+        )
+    elif structured_environment:
+        system_prompt += (
+            "\n\nReturn exactly one JSON object with paragraphs and rows as requested. "
+            "Do not output Markdown, headings, extra keys or surrounding text. Preserve source facts; "
+            "if a fact is not established, label a proposed verification action rather than asserting it."
         )
     elif _json_quality_review:
         system_prompt += (
@@ -16272,7 +16278,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         # Markdown repair can insert literal newlines inside quoted table
         # excerpts or strip JSON closing braces as "footer" prose. Preserve
         # structured review output for the endpoint's schema validator.
-        json_reply = _json_quality_review or (structured_maturity and result.lstrip().startswith(('{', '[', '```')))
+        json_reply = _json_quality_review or structured_environment or (structured_maturity and result.lstrip().startswith(('{', '[', '```')))
         result = result.strip() if json_reply else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
@@ -43633,34 +43639,48 @@ def _pr146_complete_provider_environment(source, profile, frameworks, *, retry=F
     if missing_frameworks:
         instructions.append('اذكر المتطلبات المنطبقة للأطر التالية بأسمائها الصريحة: '
                             + '، '.join(missing_frameworks))
-    instructions.extend(['ملف المنظمة والنص الحالي مراجع للحقائق:', str(profile), source])
-    if retry:
-        instructions.extend([
-            'أكمل الأجزاء الناقصة فقط. احتفظ بكل خلية وفقرة أصلية. أرجع الإضافة وحدها '
-            'دون إعادة القسم. افصل الفقرات السردية بسطر فارغ.',
-            'أضف المصفوفة المطلوبة أعلاه؛ لا توجد بنية مكتملة في المصدر.'
-            if needs_structure else 'لا تستبدل المصفوفة أو البنية الموجودة.',
-            'ENVIRONMENT_MISSING_PARTS_JSON:', json.dumps({
-                'missing_paragraphs': paragraphs, 'missing_topics': missing_topics,
-                'missing_structure': needs_structure,
-                'missing_frameworks': missing_frameworks,
-            }, ensure_ascii=False),
-        ])
+    missing = {
+        'missing_paragraphs': paragraphs, 'missing_topics': missing_topics,
+        'missing_structure': needs_structure, 'missing_frameworks': missing_frameworks,
+    }
+    from release_engine_v3.pr146_environment_evidence import (
+        appended_environment_blocks, normalize_environment_supplement_matrix,
+        render_structured_environment_matrix, structured_environment_matrix_prompt,
+    )
+    # If a second attempt still needs a matrix, do not ask the model to guess
+    # the same Markdown boundaries again. Validate keyed cells and render them.
+    structured = retry and needs_structure
+    if structured:
+        prompt = structured_environment_matrix_prompt(source, profile, selected, missing)
+    else:
+        instructions.extend(['ملف المنظمة والنص الحالي مراجع للحقائق:', str(profile), source])
+        if retry:
+            instructions.extend([
+                'أكمل الأجزاء الناقصة فقط. احتفظ بكل خلية وفقرة أصلية. أرجع الإضافة وحدها '
+                'دون إعادة القسم. افصل الفقرات السردية بسطر فارغ.',
+                'لا تستبدل المصفوفة أو البنية الموجودة.',
+                'ENVIRONMENT_MISSING_PARTS_JSON:', json.dumps(missing, ensure_ascii=False),
+            ])
+        prompt = '\n'.join(instructions)
+    options = {'structured_environment': True} if structured else {}
     try:
-        raw = generate_ai_content('\n'.join(instructions), language='ar',
-                                  task_type='generate', content_type='strategy')
+        raw = generate_ai_content(prompt, language='ar',
+                                  task_type='generate', content_type='strategy', **options)
     except TokenQuotaExceededError:
         raise
     except RuntimeError as exc:
         raise RepairError('environment_supplement_provider_failed') from exc
-    added = _ai_repair_strip_html_and_trace(raw or '').strip()
-    if not added or '[SECTION]' in added:
-        raise RepairError('environment_supplement_invalid')
-    from release_engine_v3.pr146_environment_evidence import (
-        appended_environment_blocks, normalize_environment_supplement_matrix,
-    )
-    if needs_structure:
-        added = normalize_environment_supplement_matrix(added)
+    if structured:
+        try:
+            added = render_structured_environment_matrix(raw, paragraphs)
+        except ValueError as exc:
+            raise RepairError(str(exc)) from None
+    else:
+        added = _ai_repair_strip_html_and_trace(raw or '').strip()
+        if not added or '[SECTION]' in added:
+            raise RepairError('environment_supplement_invalid')
+        if needs_structure:
+            added = normalize_environment_supplement_matrix(added)
     top_headings = re.findall(r'^#{1,2}(?:[ \t]+|$).*', added, re.MULTILINE)
     if top_headings:
         supplied = _pr146_split_arabic_provider_sections(added)

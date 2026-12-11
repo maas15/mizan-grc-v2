@@ -13,12 +13,14 @@ import pytest
 from tests.fixtures.pr146_provider_strategy import SELECTED_FRAMEWORKS
 from tests.test_pr146_arabic_source_preservation import (
     _bounded_maturity_reply, _contract_context, _environment_additions,
-    _structural_confidence_fixture, _structural_sections,
+    _structural_confidence_fixture, _structural_sections, _structured_environment_reply,
 )
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 CASES = {
     'clean': None,
+    'environment_json_retry': None,
+    'environment_json_rejected': None,
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -116,6 +118,7 @@ def provider_fixture(case, partial):
     return sections, seed, matrix
 
 @pytest.mark.parametrize('case,partial,should_save',[
+    ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
@@ -138,8 +141,18 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert [f['row_number'] for f in fields]==['3']
             return json.dumps({'repairs':[{'id':fields[0]['id'],'verification_action':
                 'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق'}]},ensure_ascii=False)
+        if kwargs.get('structured_environment'):
+            calls.append('environment-json')
+            assert 'ENVIRONMENT_CONTEXT_JSON:' in prompt
+            payload = json.loads(_structured_environment_reply())
+            payload['paragraphs'] = []
+            if case == 'environment_json_rejected':
+                payload['rows'][0].pop('evidence')
+            return json.dumps(payload, ensure_ascii=False)
         if 'استكمل قسم البيئة التنظيمية والتهديدات' in prompt:
             calls.append('environment')
+            if case.startswith('environment_json_'):
+                return 'هذه فقرة توضيحية فقط لا تستكمل مصفوفة البيئة.'
             return matrix
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
@@ -177,7 +190,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         records=conn.execute('select id, content_json from strategies where user_id=67').fetchall()
     if not should_save:
         assert state['status']=='error', (state,calls)
-        assert 'تحليل الفجوات' in state['error'],(state,calls)
+        if case == 'environment_json_rejected':
+            assert 'قسم البيئة' in state['error'],(state,calls)
+            assert calls == ['initial', 'environment', 'environment-json']
+        else:
+            assert 'تحليل الفجوات' in state['error'],(state,calls)
         assert 'اختيار الإطار' not in state['error']
         assert not records
         assert 'description-note' not in calls
@@ -191,6 +208,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     assert view['success'] and view['content']
     preview=view['content']
     assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if case == 'environment_json_retry':
+        assert calls[:3] == ['initial', 'environment', 'environment-json'],calls
     if partial:
         assert 'environment' in calls and 'maturity' in calls,(state,calls)
     if case in {'bare','generic','wrapped','trailing_fact'}:
