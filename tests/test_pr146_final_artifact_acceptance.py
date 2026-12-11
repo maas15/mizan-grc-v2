@@ -262,11 +262,11 @@ def _isolated_provider(monkeypatch):
     _clear_saved_artifact_caches()
 
 
-@pytest.mark.parametrize('noncatalog_source,localized_kpi_headings', [
-    (False, False), (True, False), (True, True),
-], ids=('catalog', 'accepted-source-name', 'localized-kpi-headings'))
+@pytest.mark.parametrize('noncatalog_source,localized_kpi_headings,missing_maturity', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+], ids=('catalog', 'accepted-source-name', 'localized-kpi-headings', 'repair-missing-maturity'))
 def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
-        monkeypatch, tmp_path, noncatalog_source, localized_kpi_headings):
+        monkeypatch, tmp_path, noncatalog_source, localized_kpi_headings, missing_maturity):
     sections = provider_sections("ar")
     if localized_kpi_headings:
         # Run the language audit/repair boundary before freeze and export.
@@ -295,6 +295,27 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
                 '#### دليل تقييم المؤشر رقم 2:', '#### KPI #2 Assessment Guide:', 1,
             )
         sections['confidence'] = _structural_confidence_fixture()
+        if missing_maturity:
+            from tests.test_pr146_arabic_source_preservation import (
+                _bounded_maturity_reply, _contract_context,
+            )
+            source = _structural_confidence_fixture(trajectory=False).replace(
+                'مستوى النضج الحالي تطويري ويتطلب إثبات التنفيذ الفعلي للضوابط.',
+                'يتطلب إثبات التنفيذ الفعلي للضوابط مراجعة سجل المخرجات.')
+            sections['confidence'] = source
+
+            def provider(prompt, **options):
+                assert options.get('structured_maturity') is True
+                assert 'مستوى النضج الحالي: المستوى 2.' in prompt
+                return _bounded_maturity_reply(intent='progress')
+
+            with monkeypatch.context() as repair:
+                repair.setattr(application, 'generate_ai_content', provider)
+                assert application._pr146_repair_structural_provider_section(
+                    sections, 'confidence', 'ar', _contract_context())
+            assert sections['confidence'].startswith(source + '\n\n')
+            assert not application._pr146_confidence_contract_defects(
+                sections['confidence'], 'ar', 'consulting')
         if not localized_kpi_headings:
             threat, business, matrix = _environment_additions().split('\n\n')
             original = sections['environment'] + '\n\n' + threat + '\n\n' + matrix
@@ -416,6 +437,12 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     assert reopened["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
     assert reopened["rel3_canonical_hash"] == artifact["rel3_canonical_hash"]
     assert reopened["final_markdown"] == artifact["final_markdown"]
+    if missing_maturity:
+        from release_engine_v3.pr146_maturity import projection_facts
+
+        assert projection_facts(reopened["sections"]["confidence"]).complete
+        assert 'مستوى النضج الحالي: المستوى 2.' in reopened["sections"]["confidence"]
+        assert 'المستوى 3 خلال 18 شهراً' in reopened["sections"]["confidence"]
     if noncatalog_source:
         from release_engine_v3.pr146_source_traceability import source_traceability_from_artifact
         frozen = reopened.get('rel3_artifact')
@@ -509,8 +536,9 @@ def test_provider_ccc_rows_survive_final_builder_database_reopen_and_exports(
     _assert_actual_provider_tables(routes, expected_source, source_headers, source_rows)
     if noncatalog_source:
         for route, text in visible.items():
+            maturity_phrase = 'مستوى النضج المستهدف' if missing_maturity else 'مسار تطور النضج'
             for phrase in ('تزيد التهديدات', 'تعتمد استمرارية الأعمال', '78%',
-                           'تعكس مبررات التقييم', 'مستوى النضج الحالي', 'مسار تطور النضج'):
+                           'تعكس مبررات التقييم', 'مستوى النضج الحالي', maturity_phrase):
                 assert phrase in text, (route, phrase)
         _assert_native_pdf_third_pillar_heading(routes['pdf'].pdf_bytes, third_title)
         _assert_native_pillar_narratives(routes, expected_source['pillars'])

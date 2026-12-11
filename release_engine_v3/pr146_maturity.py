@@ -29,10 +29,15 @@ _LEVEL = (r'(?P<level>[1-5](?:\.[0-9]+)?|'
 _VALUE = (r'[\s*:：()«»"=،\-–]*(?:(?:هو|عند|نحو|من|الى|على|بلوغ|تحقيق|الوصول|'
           r'الانتقال|مرحلة|المرحلة|المستوى رقم|المستوي|المستوى|مستوى|مستوي|level)\s+)*'
           + _LEVEL)
-_CURRENT = re.compile(
+_CURRENT_ROLE = (
     r'(?:مستوى النضج (?:الحالي|الراهن)|النضج (?:الحالي|الراهن)|المستوى (?:الحالي|الراهن)'
-    r'|مستوى النضج حاليا|النضج حاليا|المستوى الحالي للنضج|حاليا (?:عند |في )?(?:المستوى|مستوى)|current maturity(?: level)?|current level|من (?:المستوى|مستوى))'
-    + _VALUE)
+    r'|مستوى النضج حاليا|النضج حاليا|المستوى الحالي للنضج|حاليا (?:عند |في )?(?:المستوى|مستوى)'
+    r'|current maturity(?: level)?|current level)')
+_CURRENT = re.compile(r'(?:' + _CURRENT_ROLE + r'|من (?:المستوى|مستوى))' + _VALUE)
+_FORM_LEVELS = {'initial': 1, 'developing': 2, 'defined': 3, 'managed': 4, 'optimized': 5}
+_UNASSESSED_BASELINE = re.compile(
+    r'(?:لم (?:يتم )?(?:توثيق|يوثق|يقيم|يحدد)|لا يوجد|غياب)\s+'
+    r'(?:(?:تقييم|قياس|توثيق|تحديد)\s+)?(?:مستوى\s+)?(?:النضج|نضج)')
 _TARGET = re.compile(
     r'(?:مستوى النضج (?:المستهدف|المتوقع)|النضج (?:المستهدف|المتوقع)'
     r'|المستوى (?:المستهدف|المنشود|المتوقع)|نستهدف|تستهدف|يستهدف'
@@ -244,6 +249,9 @@ def projection_facts(source):
     current, milestones = set(), []
     unknown_target = False
     for block in _blocks(source):
+        # Strip Markdown emphasis delimiters, not the content or clause boundaries.
+        # Providers commonly use **مستوى النضج الحالي:** المستوى 2.
+        block = re.sub(r'\*\*|__', '', block)
         block = _ROLE_PAREN_LEVEL.sub(lambda m: m['prefix'].rstrip() + ' ' + m['number'], block)
         current.update(_levels(_CURRENT, block))
         sentences = _SENTENCE.split(block)
@@ -282,6 +290,28 @@ def projection_facts(source):
                     bool(_INTERIM.search(before + sentence[goal.start():end])),
                 ))
     return Projection(current, milestones, unknown_target)
+
+
+def missing_form_baseline(source, form_value):
+    """Format an omitted baseline from an explicit enum in the owner's request.
+
+    Never replace provider prose, supply a default, or resolve an ambiguous
+    declaration by guessing. The number is a form field, not AI evidence of
+    achieved maturity. A target still needs provider-authored local proof.
+    """
+    level = _FORM_LEVELS.get(form_value) if isinstance(form_value, str) else None
+    if level is None:
+        return None
+    facts = projection_facts(source)
+    if facts.current or facts.unknown_target:
+        return None
+    prose = re.sub(r'<!--[\s\S]*?-->', '', source or '')
+    lines = (_normal(re.sub(r'\*\*|__', '', line))
+             for line in prose.splitlines() if not line.lstrip().startswith('|'))
+    if any(re.search(_CURRENT_ROLE, line) or _UNASSESSED_BASELINE.search(line) for line in lines):
+        return None
+    gap = '\r\n\r\n' if '\r\n' in source else '\n\n'
+    return gap + f'مستوى النضج الحالي: المستوى {level}.'
 
 
 class ProjectionError(ValueError):

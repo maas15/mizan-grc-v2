@@ -43827,15 +43827,25 @@ def _pr146_structural_kpi_candidate(before, lang, request_candidate):
     return candidate
 
 
-def _pr146_structural_confidence_candidate(before, lang, mode, defects, request, selected):
+def _pr146_structural_confidence_candidate(
+        before, lang, mode, defects, request, selected, *, form_maturity=None):
     """Stage a single risk insertion and/or projection append before any assignment."""
-    from release_engine_v3.pr146_maturity import ProjectionError, append_projection
+    from release_engine_v3.pr146_maturity import (
+        ProjectionError, append_projection, missing_form_baseline,
+    )
     from release_engine_v3.pr146_risk_control import (
         RiskControlError, append_control_evidence, missing_control_target,
     )
     trajectory = 'confidence_maturity_trajectory_missing'
+    current = 'confidence_maturity_current_missing'
     projection_needed = trajectory in defects and _pr146_has_unique_accepted_score(before)
-    other = [code for code in defects if code != trajectory] if projection_needed else defects
+    baseline = (missing_form_baseline(before, form_maturity)
+                if projection_needed and current in defects and lang == 'ar'
+                and mode in ('consulting', 'assurance') else None)
+    handled = {trajectory} if projection_needed else set()
+    if baseline:
+        handled.add(current)
+    other = [code for code in defects if code not in handled]
     try:
         risk = missing_control_target(before, other)
         if not risk and (not projection_needed or other):
@@ -43843,6 +43853,8 @@ def _pr146_structural_confidence_candidate(before, lang, mode, defects, request,
         staged = before
         if risk:
             staged = append_control_evidence(before, risk, request(risk_control_target=risk))
+        if baseline:
+            staged += baseline
         if projection_needed:
             reply = request(maturity_projection_source=staged)
             if '|' in reply or re.search(r'^\s*##\s', reply, re.M):
@@ -43944,7 +43956,8 @@ def _pr146_repair_structural_provider_section(
     risk_patched = False
     if is_confidence:
         candidate, risk_patched = _pr146_structural_confidence_candidate(
-            before, lang, context['generation_mode'], confidence_defects, request_candidate, selected)
+            before, lang, context['generation_mode'], confidence_defects, request_candidate, selected,
+            form_maturity=context.get('maturity_level'))
     elif section_key == 'kpis':
         candidate = _pr146_structural_kpi_candidate(before, lang, request_candidate)
     elif guide_state is None:
