@@ -25926,6 +25926,7 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
     repair_reason = f'so_rows_insufficient:{n_so}/{eff_min}'
     previous_candidate_key = '_pr146_vision_candidate_codes'
     objective_delta = None
+    objective_scope = None
     if canonical_contract:
         source_codes = provider_section_contract_defects('vision', vision, lang)
         if source_codes:
@@ -25936,6 +25937,9 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
                                  'so_duplicate_family:framework_compliance'} and n_so >= eff_min:
             from release_engine_v3.pr146_coverage_delta import plan_coverage_delta
             objective_delta = plan_coverage_delta(vision, 'strategic_objectives')
+        if not objective_delta:
+            from release_engine_v3.pr146_objective_scope import plan_objective_scope
+            objective_scope = plan_objective_scope(vision, source_codes, eff_min)
         # This tuple is written by this request's prior rejected attempt.
         # External JSON cannot supply it. Never put source prose in diagnostics.
         previous = contract_context.get(previous_candidate_key)
@@ -25975,7 +25979,16 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         min_rows=eff_min,
         request_context=contract_context,
         **({'coverage_delta': objective_delta} if objective_delta else {}),
+        **({'objective_scope': objective_scope} if objective_scope else {}),
     )
+    if objective_scope:
+        from release_engine_v3.pr146_objective_scope import merge_objective_scope
+        try:
+            repaired = merge_objective_scope(objective_scope, repaired)
+        except ValueError as exc:
+            error = RepairError(f'synthesize_objectives_depth: {exc}')
+            error.section = 'vision'
+            raise error from exc
     if objective_delta:
         from release_engine_v3.pr146_coverage_delta import merge_coverage_delta
         try:
@@ -26023,7 +26036,7 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         setattr(_err, 'section', 'vision')
         raise _err
 
-    if (canonical_contract and not objective_delta
+    if (canonical_contract and not (objective_delta or objective_scope)
             and not _pr146_provider_rows_preserved(vision, repaired, 'vision', lang)):
         if isinstance(request_context, dict):
             request_context[previous_candidate_key] = ('so_source_row_changed',)
@@ -61298,7 +61311,8 @@ def ai_repair_strategy_section(
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
-        augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=(), coverage_delta=None) -> str:
+        augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=(), coverage_delta=None,
+        objective_scope=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62867,6 +62881,14 @@ def ai_repair_strategy_section(
             'objectives': sections.get('vision', '') if section_key == 'kpis' else '',
         }, ensure_ascii=False, default=str), validation_error)
 
+    if canonical_contract and section_key == 'vision' and objective_scope:
+        from release_engine_v3.pr146_objective_scope import objective_scope_prompt
+        prompt = objective_scope_prompt(objective_scope, json.dumps({
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'frameworks': fws, 'forbidden_terms': forbidden,
+            'environment': sections.get('environment', ''),
+        }, ensure_ascii=False, default=str), validation_error)
+
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
     structured_maturity = canonical_confidence and maturity_projection_source is not None
@@ -62900,7 +62922,7 @@ def ai_repair_strategy_section(
         setattr(_re, 'section', section_key)
         raise _re
 
-    json_reply = structured_maturity and (raw or "").lstrip().startswith(('{', '[', '```'))
+    json_reply = (structured_maturity or objective_scope is not None) and (raw or "").lstrip().startswith(('{', '[', '```'))
     cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
     short_pillar_heading = False
     if pillar_bounds is not None and cleaned and len(cleaned) < 40:

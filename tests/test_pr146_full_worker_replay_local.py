@@ -23,6 +23,8 @@ CASES = {
     'environment_json_rejected': None,
     'coverage_delta': None,
     'coverage_delta_rejected': None,
+    'objective_scope': None,
+    'objective_scope_rejected': None,
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -142,13 +144,22 @@ def provider_fixture(case, partial):
             sections['kpis'] = sections['kpis'].replace(old, new)
         for old, new in replacements.items():
             sections['traceability'] = sections['traceability'].replace('| '+old+' |', '| '+new+' |')
+    if case.startswith('objective_scope'):
+        lines = sections['vision'].splitlines()
+        index = next(i for i, line in enumerate(lines) if line.startswith('| 6 |'))
+        lines[index] = ('| 6 | توحيد سجل الأصول الرقمية غيم-73 | '
+                        'جرد 45 أصلاً في سجل الجهة | منع تضارب بيانات الجرد | 12 شهراً |')
+        index = next(i for i, line in enumerate(lines) if line.startswith('| 2 |'))
+        lines[index] = lines[index].replace('95% من الضوابط المختارة لها أدلة اختبار معتمدة',
+                                            '95')
+        sections['vision'] = '\n'.join(lines)
     seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
                                         for i,key in enumerate(ORDER,1))
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
 
 
-def assert_coverage_delta_export_cells(preview, binary, fmt):
+def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True):
     """Require all repaired fields in their native table, row and column."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
@@ -156,6 +167,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt):
         'strategic_objectives': ('objective', ('رفع امتثال NCA ECC', 'رفع التوعية والتدريب ضد التصيد')),
         'kpi_main': ('indicator', ('نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي',)),
     }
+    if not include_kpi:
+        schemas.pop('kpi_main')
     if fmt == 'pdf':
         from tests.test_pr146_final_artifact_acceptance import _actual_pdf_provider_tables, _pdf_cell_key
         # PDF emits pre-shaped Arabic visual lines; a whole-page substring
@@ -190,6 +203,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt):
                 assert normalize(received) == normalize(wanted), (fmt, schema, key, received, wanted)
 
 @pytest.mark.parametrize('case,partial,should_save',[
+    ('objective_scope',False,True),('objective_scope_rejected',False,False),
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
@@ -208,6 +222,19 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             calls.append('offline-review')
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
+        if prompt.startswith('PR146_BOUNDED_OBJECTIVE_SCOPE'):
+            calls.append('objective-scope')
+            return json.dumps({
+                'scopes': [{'id': '2', 'scope': (
+                    'من الضوابط المختارة ذات أدلة اختبار معتمدة'
+                    if case == 'objective_scope' else '100% من الضوابط المختارة ذات أدلة اختبار معتمدة')}],
+                'awareness': {
+                    'id': '9', 'objective': 'رفع التوعية والتدريب ضد التصيد غيم-73',
+                    'target': '90% من الموظفين يبلغون محاكاة التصيد خلال يوم',
+                    'rationale': 'قياس سلوك الإبلاغ التجريبي في قنوات البلاغات',
+                    'timeframe': '12 شهراً',
+                },
+            }, ensure_ascii=False)
         if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA'):
             if 'استخدم رقم الصف 9.' in prompt:
                 calls.append('vision-delta')
@@ -290,6 +317,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if case == 'environment_json_rejected':
             assert 'قسم البيئة' in state['error'],(state,calls)
             assert calls == ['initial', 'environment', 'environment-json']
+        elif case == 'objective_scope_rejected':
+            assert 'synth_failed:vision' in state['error'], (state,calls)
+            assert calls.count('objective-scope') == 2 and 'offline-review' not in calls, (state,calls)
         elif case == 'coverage_delta_rejected':
             assert 'CCC:measurable_kpi' in state['error'], (state,calls)
             assert calls.count('kpi-delta') == 2 and 'offline-review' not in calls, (state,calls)
@@ -309,6 +339,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     preview=view['content']
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if case == 'objective_scope':
+        assert calls.count('objective-scope') == 1, calls
+        assert '95 (من الضوابط المختارة ذات أدلة اختبار معتمدة)' in preview
+        assert 'توحيد سجل الأصول الرقمية غيم-73' in preview
+        assert 'منع تضارب بيانات الجرد' in preview
     if case == 'coverage_delta':
         assert calls.count('vision-delta') == calls.count('kpi-delta') == 1, calls
         assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview
@@ -363,6 +398,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
+        if case == 'objective_scope':
+            # These two targets must survive in the named objectives in the
+            # same physical table in Word and PDF. The supporting proposal
+            # remains separate and may wrap visually.
+            assert_coverage_delta_export_cells(preview, binary, fmt, include_kpi=False)
         if case == 'coverage_delta':
             assert_coverage_delta_export_cells(preview, binary, fmt)
         if partial:
