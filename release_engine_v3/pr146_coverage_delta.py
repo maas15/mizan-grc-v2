@@ -1,0 +1,149 @@
+"""Bounded additions for complete, provider-authored strategy tables.
+
+Read the original table once, then splice only the permitted row/guide delta.
+The caller still owns final schema, cross-framework and save-gate admission.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+from release_engine_v3.document_quality_spec import _objective_family
+from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
+from release_engine_v3.pr146_gap_guides import _lines, _tables
+from release_engine_v3.pr146_kpi_guides import (
+    GUIDE_HEADING, completion_edits, apply_completion_edits,
+)
+from release_engine_v3.rel32_compiler import _provider_column_indices
+from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS, schema_header_labels
+
+
+@dataclass(frozen=True)
+class CoverageDelta:
+    schema: str
+    source: str
+    next_id: str
+    duplicates: tuple[int, ...] = ()
+
+
+def _read(text, schema):
+    columns = REL32_TABLE_SCHEMAS[schema]['columns']
+    matches = [(table, indices) for table in _tables(_lines(text))
+               if (indices := _provider_column_indices(list(table.header), columns))
+               is not None]
+    if len(matches) != 1:
+        raise ValueError('coverage_delta_table_ambiguous')
+    table, indices = matches[0]
+    if (len(table.header) != len(columns) or not table.separator_valid
+            or not table.rows or any(len(row) != len(columns) for row in table.rows)):
+        raise ValueError('coverage_delta_source_shape')
+    rows = [dict(zip((column['key'] for column in columns), (row[i] for i in indices)))
+            for row in table.rows]
+    if any(strategy_cell_is_placeholder(value) for row in rows for value in row.values()):
+        raise ValueError('coverage_delta_empty_cell')
+    ids = [row['row_num'] for row in rows]
+    if not all(re.fullmatch(r'[1-9][0-9]{0,5}', key) for key in ids) or len(set(ids)) != len(ids):
+        raise ValueError('coverage_delta_id_invalid')
+    return table, indices, rows
+
+
+def plan_coverage_delta(text, schema):
+    """Restrict objective consolidation to two positive, duplicate compliance rows."""
+    try:
+        _, _, rows = _read(text, schema)
+    except ValueError:
+        return None
+    duplicates = ()
+    if schema == 'strategic_objectives':
+        duplicates = tuple(i for i, row in enumerate(rows)
+                           if _objective_family(row['objective']) == 'compliance_ecc_dcc')
+        if len(duplicates) != 2:
+            return None
+    return CoverageDelta(schema, text, str(max(int(row['row_num']) for row in rows)+1), duplicates)
+
+
+def _markdown_row(row, indices):
+    cells = [''] * len(indices)
+    for value, index in zip(row.values(), indices):
+        cells[index] = value.replace('|', r'\|')
+    return '| ' + ' | '.join(cells) + ' |'
+
+
+def merge_coverage_delta(plan, reply):
+    """Accept one new ID and (KPI only) exactly one guide bound to its formula."""
+    source = plan.source
+    incoming, _, new = _read(reply, plan.schema)
+    tables = _tables(_lines(reply))
+    if len(new) != 1 or new[0]['row_num'] != plan.next_id or tables[0] != incoming:
+        raise ValueError('coverage_delta_wrong_row')
+    if reply[:incoming.start].strip():
+        raise ValueError('coverage_delta_unexpected_prefix')
+    tail = reply[incoming.end:].strip()
+    original, indices, rows = _read(source, plan.schema)
+    addition = _markdown_row(new[0], indices)
+
+    if plan.schema == 'strategic_objectives':
+        if tail or _objective_family(new[0]['objective']) != 'awareness_or_resilience':
+            raise ValueError('coverage_delta_not_awareness')
+        first, second = plan.duplicates
+        a, b = rows[first], rows[second]
+        # Keep every distinct compliance obligation, target, rationale and
+        # timeframe. The same original numbers align both sub-outcomes
+        # across cells; no unmerged objective or source prose is edited.
+        consolidated = {'row_num': a['row_num']}
+        for key in ('objective', 'target', 'rationale', 'timeframe'):
+            if a[key] == b[key]:
+                consolidated[key] = a[key]
+            else:
+                consolidated[key] = (a[key] + f' ({a["row_num"]})؛ '
+                                     + b[key] + f' ({b["row_num"]})')
+        original_lines = _lines(source[original.start:original.end])
+        a_line, b_line = original_lines[first+2], original_lines[second+2]
+        newline = source[original.start+a_line.start:original.start+a_line.end]
+        newline = newline[len(newline.rstrip('\r\n')):]
+        prefix = (source[:original.start+a_line.start] + _markdown_row(consolidated, indices)
+                  + newline + source[original.start+a_line.end:original.start+b_line.start]
+                  + source[original.start+b_line.end:original.end])
+        return prefix.rstrip('\r\n') + '\n' + addition + '\n' + source[original.end:]
+
+    if len(tables) != 2 or not GUIDE_HEADING.match(tail):
+        raise ValueError('coverage_delta_missing_guide')
+    updated = (source[:original.end].rstrip('\r\n') + '\n' + addition +
+               '\n' + source[original.end:])
+    guides = list(GUIDE_HEADING.finditer(updated))
+    if not guides:
+        raise ValueError('coverage_delta_missing_source_guides')
+    last_end = guides[-1].end()
+    boundary = re.search(r'^#{2,4}\s+', updated[last_end:], re.M)
+    add_at = last_end + boundary.start() if boundary else len(updated)
+    guide_plan = {'pending': {plan.next_id: (new[0], None)},
+                  'add_at': add_at, 'heading_at': None}
+    edits, additions = completion_edits(updated, tail, guide_plan, GUIDE_HEADING,
+                                       strategy_cell_is_placeholder)
+    return apply_completion_edits(updated, guide_plan, edits, additions)
+
+
+def coverage_delta_prompt(plan, context, defects):
+    labels = schema_header_labels(plan.schema, 'ar')
+    table = '| ' + ' | '.join(labels) + ' |\n|' + '|'.join('---' for _ in labels) + '|'
+    if plan.schema == 'strategic_objectives':
+        task = ('اكتب صفاً جديداً واحداً للتوعية والتدريب الأمني فقط، بنتيجة مستقلة لا تعيد صياغة الامتثال، '
+                'ومستهدف مقترح قابل للتحقق لفئة محددة وإطار زمني ومبرر مرتبط بالجهة. '
+                'لا تعِد طباعة أهداف الامتثال أو أي صف قديم؛ سيحفظ النظام تفاصيلها.')
+        extra = ''
+    else:
+        task = ('اكتب صف مؤشر جديداً واحداً لقياس تطبيق ضوابط الحوسبة السحابية (CCC) في نطاق سحابي محدد، '
+                'بقياس مستقل عن المؤشرات الحالية. اختر قدرة مثبتة في سياق الطلب أو اقترح مساراً للتحقق '
+                'منها دون الادعاء بتطبيقها فعلاً. ضع هدفاً رقمياً مقترحاً، وصيغة قابلة للحساب بمصدر معلوم '
+                'ومالك ودورية. إن كانت الصيغة نسبة، فحدد المقام المقيد بنطاق السحابة وكيفية مطابقته مع '
+                'السجل، ولا تعتبر المقام الصفري أو غياب الدليل نجاحاً. مجرد ذكر CCC لا يكفي.')
+        extra = ('\nبعد الصف أضف دليلاً واحداً فقط بالعنوان '
+                 f'#### دليل تقييم المؤشر رقم {plan.next_id}: اسم المؤشر المطابق للصف\n'
+                 '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
+                 'اكتب أربع خطوات مكتملة على الأقل ثم سطر **الصيغة:** وانسخ صيغة الصف حرفياً.')
+    return ('PR146_BOUNDED_COVERAGE_DELTA\n' + task +
+            f'\nاستخدم رقم الصف {plan.next_id}. ابدأ برأس الجدول دون عنوان أو نص أو سياج Markdown:\n'
+            + table + extra +
+            '\nلا تستبدل أو تعِد طباعة أي نص مصدر. لا تستخدم عبارات جاهزة ولا تختلق نتائج فعلية.'
+            '\nالسياق والمحتوى الحالي للقراءة فقط:\n' + context +
+            '\n' + plan.source + '\nسبب الاستكمال: ' + defects)

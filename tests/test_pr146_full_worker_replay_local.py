@@ -21,6 +21,8 @@ CASES = {
     'clean': None,
     'environment_json_retry': None,
     'environment_json_rejected': None,
+    'coverage_delta': None,
+    'coverage_delta_rejected': None,
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -112,12 +114,41 @@ def provider_fixture(case, partial):
         g=sections['gaps']
         u, o, _ = next((u,o,b) for u,o,b in _source_units(g) if b.get('gap_id')=='5' and b['field']=='description')
         sections['gaps']=g[:o]+' المالك: غير محدد '+g[o+len(u):]
+    if case.startswith('coverage_delta'):
+        vision = sections['vision'].splitlines()
+        duplicate = next(i for i, line in enumerate(vision) if line.startswith('| 6 |'))
+        vision[duplicate] = ('| 6 | رفع امتثال NCA CCC لعقود غيم-73 | '
+                             '90% من عقود الخدمات تتضمن شروط التحقق من الامتثال | '
+                             'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73 | 18 شهراً |')
+        sections['vision'] = '\n'.join(vision)
+        replacements = {
+            'نسبة اعتماد حوكمة المسؤولية المشتركة للخدمات السحابية NCA CCC غيم-73':
+                'نسبة اعتماد مراجعات الحوكمة التشغيلية غيم-73',
+            'عدد الخدمات السحابية ذات مصفوفة مسؤولية مشتركة معتمدة / إجمالي الخدمات السحابية':
+                'عدد الخدمات ذات حوكمة تشغيلية معتمدة / إجمالي الخدمات',
+            'مصفوفة المسؤولية المشتركة غيم-73': 'سجل قرارات الحوكمة غيم-73',
+            'نسبة مراجعة IAM MFA PAM لأدوار المستأجر السحابي NCA CCC غيم-73':
+                'نسبة مراجعة IAM MFA PAM للحسابات المميزة داخل مقر الجهة غيم-73',
+            'عدد الحسابات السحابية المميزة التي اجتازت اختبار أقل صلاحية وMFA / إجمالي الحسابات السحابية المميزة':
+                'عدد الحسابات المميزة داخل مقر الجهة التي اجتازت اختبار أقل صلاحية وMFA / إجمالي الحسابات المميزة داخل مقر الجهة',
+            'مراجعة أدوار المستأجر السحابي غيم-73': 'مراجعة الأدوار الداخلية غيم-73',
+            'نسبة تصنيف النسخ وإقامة البيانات السحابية داخل المنطقة المعتمدة NCA CCC غيم-73':
+                'نسبة تصنيف نسخ البيانات الحساسة غيم-73',
+            'عدد النسخ السحابية الحساسة المصنفة داخل المنطقة المعتمدة / إجمالي النسخ السحابية الحساسة':
+                'عدد النسخ الحساسة المصنفة / إجمالي النسخ الحساسة',
+            'سجل إقامة البيانات السحابية غيم-73': 'سجل تصنيف النسخ الحساسة غيم-73',
+        }
+        for old, new in replacements.items():
+            sections['kpis'] = sections['kpis'].replace(old, new)
+        for old, new in replacements.items():
+            sections['traceability'] = sections['traceability'].replace('| '+old+' |', '| '+new+' |')
     seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
                                         for i,key in enumerate(ORDER,1))
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
 
 @pytest.mark.parametrize('case,partial,should_save',[
+    ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
@@ -135,6 +166,30 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             calls.append('offline-review')
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
+        if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA'):
+            if 'استخدم رقم الصف 9.' in prompt:
+                calls.append('vision-delta')
+                return ('| # | الهدف الاستراتيجي | المستهدف القابل للقياس | المبرر | الإطار الزمني |\n'
+                        '|---|---|---|---|---|\n'
+                        '| 9 | رفع التوعية والتدريب ضد التصيد غيم-73 | '
+                        '90% من الموظفين يبلغون محاكاة التصيد خلال يوم | '
+                        'قياس سلوك الإبلاغ التجريبي في قنوات البلاغات | 12 شهراً |')
+            assert 'استخدم رقم الصف 13.' in prompt
+            calls.append('kpi-delta')
+            indicator = 'نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73'
+            formula = '(عدد حسابات المستأجر السحابي المميزة ذات MFA مُختبر / إجمالي الحسابات المميزة في جرد المستأجر السحابي) × 100'
+            row_id = 4 if case == 'coverage_delta_rejected' else 13
+            return ('| # | وصف المؤشر | النوع | القيمة المستهدفة | صيغة الاحتساب | مصدر | التكرار | المالك |\n'
+                    '|---|---|---|---|---|---|---|---|\n'
+                    + f'| {row_id} | {indicator} | KPI | ≥ 95% | {formula} | جرد حسابات المستأجر وسجل اختبار MFA | شهري | مدير الهوية السحابية |\n\n'
+                    + f'#### دليل تقييم المؤشر رقم {row_id}: {indicator}\n\n'
+                    '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n'
+                    '|---|---|---|---|---|\n'
+                    '| 1 | مطابقة جرد الحسابات مع سجل الصلاحيات السحابي | جرد المستأجر | محلل الهوية | قائمة الحسابات المميزة |\n'
+                    '| 2 | التحقق من نجاح اختبار MFA لكل حساب مميز | سجل المصادقة | محلل الهوية | نتائج موثقة |\n'
+                    '| 3 | وسم القياس غير متاح إذا خلا الجرد من الحسابات | جدول القياس | مدير الهوية | حالة القياس |\n'
+                    '| 4 | اعتماد النتيجة ومراجعة أسباب النقص | سجل القياس | مدير الهوية | نتيجة معتمدة |\n\n'
+                    + '**الصيغة:** ' + formula)
         if 'GAP_PLACEHOLDERS_JSON:\n' in prompt:
             calls.append('description-note')
             fields=json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n',1)[1])['fields']
@@ -193,6 +248,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if case == 'environment_json_rejected':
             assert 'قسم البيئة' in state['error'],(state,calls)
             assert calls == ['initial', 'environment', 'environment-json']
+        elif case == 'coverage_delta_rejected':
+            assert 'CCC:measurable_kpi' in state['error'], (state,calls)
+            assert calls.count('kpi-delta') == 2 and 'offline-review' not in calls, (state,calls)
         else:
             assert 'تحليل الفجوات' in state['error'],(state,calls)
         assert 'اختيار الإطار' not in state['error']
@@ -208,6 +266,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     assert view['success'] and view['content']
     preview=view['content']
     assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if case == 'coverage_delta':
+        assert calls.count('vision-delta') == calls.count('kpi-delta') == 1, calls
+        assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview
     if case == 'environment_json_retry':
         assert calls[:3] == ['initial', 'environment', 'environment-json'],calls
     if partial:
@@ -259,6 +320,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
+        if case == 'coverage_delta':
+            samples += ['إثبات مراجعة تعاقدية مستقلة لعقود غيم-73',
+                        'رفع التوعية والتدريب ضد التصيد غيم-73',
+                        'نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73']
         if partial:
             samples += ['سجل الخدمة 3', 'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
         if case in {'bare','generic','wrapped','trailing_fact'}:

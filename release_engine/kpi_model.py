@@ -186,6 +186,28 @@ def _kpi_table_uses_type_column(lines: List[str], rows: List[List[str]]) -> bool
     return False
 
 
+def _iam_population(row):
+    """Distinguish positive, disjoint cloud-tenant and on-premises cohorts.
+
+    A cloud owner/source or a scope named only in the metric label is not
+    evidence that the denominator excludes the other population.
+    """
+    name, formula = row['name'], row['formula']
+    if len(re.findall(r'[/÷]', formula)) != 1:
+        return None
+    numerator, denominator = re.split(r'[/÷]', formula, maxsplit=1)
+    cloud = re.compile(r'(?:ال|لل)مستأجر السحابي|(?:ال|لل)حسابات السحابية|cloud tenant|cloud accounts', re.I)
+    local = re.compile(r'داخل مقر الجهة|في مركز البيانات المحلي|on[ -]premises?', re.I)
+    populations = []
+    for part in (name, numerator, denominator):
+        hits = {kind for kind, pattern in (('cloud', cloud), ('on_prem', local))
+                if pattern.search(part)}
+        populations.append(hits)
+    if populations[0] == populations[1] == populations[2] and len(populations[0]) == 1:
+        return populations[0].pop()
+    return None
+
+
 def _kpi_measure_family(row):
     family = resolve_kpi_canonical_family(row['name'])
     if family in (None, 'compliance'):
@@ -193,6 +215,8 @@ def _kpi_measure_family(row):
         measure = compliance_measure(row)
         if family == 'compliance' or measure.subject in ('cloud_data_residency', 'cloud_service_responsibility'):
             return measure.operational_family or 'compliance', measure
+    if family == 'iam_mfa_pam':
+        return family, _iam_population(row)
     if family == 'awareness_phishing':
         from release_engine.kpi_compliance import awareness_outcome
         return family, awareness_outcome(row)
@@ -217,9 +241,9 @@ def _duplicate_kpi_families_from_rows(
         for (first, left), (second, right) in combinations(members, 2):
             if family == 'compliance' and distinct_compliance_rows(first, second, left, right):
                 continue
-            if family == 'awareness_phishing' and left and right and left != right:
-                # Identical labels or formulas still require resolution even
-                # if peripheral wording happens to mention another activity.
+            if family in ('awareness_phishing', 'iam_mfa_pam') and left and right and left != right:
+                # Scope/outcome changes alone cannot excuse an identical
+                # label or formula.
                 if first['name'] != second['name'] and first['formula'] != second['formula']:
                     continue
             duplicate_families.append(family)
@@ -305,7 +329,7 @@ def repair_kpi_canonical_families(
             # Preserve known distinct populations when another family requires
             # a legacy repair. Unresolved overlaps remain for the final gate.
             group = (family, measure.framework_cohorts, measure.subject)
-        elif family == 'awareness_phishing' and measure:
+        elif family in ('awareness_phishing', 'iam_mfa_pam') and measure:
             group = (family, measure)
         if group in merged:
             dropped.append(name)

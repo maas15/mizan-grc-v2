@@ -1137,7 +1137,8 @@ def _preserve_provider_structured_sections(
         source = provider_sections.get(key, '')
         text, grouped, errors = _canonicalize_provider_tables(
             source, schema, lang=lang,
-            preserve_row_numbers=key == 'gaps' and source_traceability_reference is not None)
+            preserve_row_numbers=(key in ('gaps', 'kpis', 'vision')
+                                  and source_traceability_reference is not None))
         blockers.extend(errors)
         if not grouped:
             blockers.append(f'rel32_provider_schema:{key}:missing_table')

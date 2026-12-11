@@ -1260,3 +1260,21 @@ def test_official_label_reference_never_establishes_or_separates_a_measure(chang
     main = _replace_compliance_rows(rows)
     assert 'kpi_duplicate_family:compliance' in provider_section_contract_defects('kpis', main)
     assert 'duplicate_compliance' in check_duplicate_metric_labels(main, canonical_kpis=main)
+
+
+@pytest.mark.parametrize('cloud_formula, duplicate', [
+    ('عدد حسابات المستأجر السحابي ذات MFA / إجمالي حسابات المستأجر السحابي', False),
+    ('عدد حسابات المستأجر السحابي ذات MFA / إجمالي الحسابات ذات الامتيازات', True),
+    ('عدد حسابات المستأجر السحابي ذات MFA / إجمالي حسابات المستأجر السحابي وداخل مقر الجهة', True),
+    ('عدد الحسابات ذات MFA / إجمالي حسابات المستأجر السحابي', True),
+])
+def test_iam_metrics_need_disjoint_measured_populations(cloud_formula, duplicate):
+    from release_engine.kpi_model import _duplicate_kpi_families_from_rows
+    rows = [
+        ['2', 'نسبة مراجعة MFA للحسابات داخل مقر الجهة', '95%',
+         'عدد الحسابات ذات MFA داخل مقر الجهة / إجمالي الحسابات داخل مقر الجهة',
+         'سجل الحسابات', 'شهري', 'مالك الهوية'],
+        ['8', 'نسبة تطبيق MFA للمستأجر السحابي', '100%', cloud_formula,
+         'سجل الحسابات السحابية', 'شهري', 'مالك الهوية'],
+    ]
+    assert ('iam_mfa_pam' in _duplicate_kpi_families_from_rows(rows)[0]) is duplicate

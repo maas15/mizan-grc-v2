@@ -25925,12 +25925,17 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
 
     repair_reason = f'so_rows_insufficient:{n_so}/{eff_min}'
     previous_candidate_key = '_pr146_vision_candidate_codes'
+    objective_delta = None
     if canonical_contract:
         source_codes = provider_section_contract_defects('vision', vision, lang)
         if source_codes:
             repair_reason = 'canonical_provider_vision:' + ','.join(source_codes)
             print(f'[VISION-SOURCE-REPAIR] stage=original rows={n_so} '
                   f'codes={",".join(source_codes)}', flush=True)
+        if set(source_codes) == {'so_required_family_missing:awareness_training',
+                                 'so_duplicate_family:framework_compliance'} and n_so >= eff_min:
+            from release_engine_v3.pr146_coverage_delta import plan_coverage_delta
+            objective_delta = plan_coverage_delta(vision, 'strategic_objectives')
         # This tuple is written by this request's prior rejected attempt.
         # External JSON cannot supply it. Never put source prose in diagnostics.
         previous = contract_context.get(previous_candidate_key)
@@ -25969,7 +25974,16 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         validation_error=repair_reason,
         min_rows=eff_min,
         request_context=contract_context,
+        **({'coverage_delta': objective_delta} if objective_delta else {}),
     )
+    if objective_delta:
+        from release_engine_v3.pr146_coverage_delta import merge_coverage_delta
+        try:
+            repaired = merge_coverage_delta(objective_delta, repaired)
+        except ValueError as exc:
+            error = RepairError(f'synthesize_objectives_depth: {exc}')
+            error.section = 'vision'
+            raise error from exc
 
     n_after = count_valid_objective_rows(repaired)
     if n_after < eff_min or (canonical_contract
@@ -26009,7 +26023,8 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         setattr(_err, 'section', 'vision')
         raise _err
 
-    if canonical_contract and not _pr146_provider_rows_preserved(vision, repaired, 'vision', lang):
+    if (canonical_contract and not objective_delta
+            and not _pr146_provider_rows_preserved(vision, repaired, 'vision', lang)):
         if isinstance(request_context, dict):
             request_context[previous_candidate_key] = ('so_source_row_changed',)
         error = RepairError('synthesize_objectives_depth: so_source_row_changed')
@@ -31683,6 +31698,16 @@ def _convergence_cyber_framework_coverage_repair(
             'the selected list. AI-first only — no placeholders, no '
             'dashy rows.'
         )
+        kpi_delta = None
+        if sk == 'kpis' and ('CCC', 'measurable_kpi') in target_families:
+            from release_engine_v3.pr146_coverage_delta import plan_coverage_delta
+            from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+            if (provider_contract_enabled(domain, lang, selected_fws, ctx)
+                    and _pr146_kpi_guides_complete(before_text, lang)):
+                kpi_delta = plan_coverage_delta(before_text, 'kpi_main')
+                if kpi_delta:
+                    gap_source_context['request_context'] = ctx
+                    gap_source_context['coverage_delta'] = kpi_delta
         attempt = 0
         accepted = False
         unmet = set()
@@ -31725,6 +31750,23 @@ def _convergence_cyber_framework_coverage_repair(
                       f'attempt={attempt} empty_response',
                       flush=True)
                 break
+            if kpi_delta:
+                from release_engine_v3.pr146_coverage_delta import merge_coverage_delta
+                from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+                try:
+                    new_text = merge_coverage_delta(kpi_delta, new_text)
+                    codes = provider_section_contract_defects('kpis', new_text, lang)
+                    if not _pr146_kpi_guides_complete(new_text, lang):
+                        codes.append('kpi_guide_coverage_incomplete')
+                    if not _pr146_structural_guides_preserved(before_text, new_text, 'kpis', lang):
+                        codes.append('kpi_source_guides_changed')
+                    if codes:
+                        raise ValueError('coverage_delta_kpi_contract:' + ','.join(codes))
+                except ValueError as exc:
+                    last_err = exc
+                    ve_current = ve_base + '\nPrevious bounded delta refused: ' + str(exc)
+                    print('[CCC-KPI-DELTA] rejected=' + str(exc), flush=True)
+                    continue
             sections[sk] = new_text
             still_missing = (
                 _compute_missing_selected_framework_coverage(
@@ -31770,6 +31812,8 @@ def _convergence_cyber_framework_coverage_repair(
             if (not unmet) and (not new_defects) and source_rows_preserved:
                 accepted = True
                 accepted_count += len(target_families)
+                if kpi_delta:
+                    log['accepted_kpi_coverage_delta'] = new_text
                 print(
                     '[CONVERGENCE-CYBER-FRAMEWORK-COVERAGE-REPAIR] '
                     f'cycle={cycle_no} section={sk} '
@@ -54459,6 +54503,9 @@ def _build_cyber_final_strategy_artifact(
         _coverage_repair_log = {}
         _repaired_families = _convergence_cyber_framework_coverage_repair(
             _sections, lang_n, dcode, _repair_ctx, _coverage_repair_log, 1)
+        _late_kpi_evidence = _coverage_repair_log.get('accepted_kpi_coverage_delta')
+        if _late_kpi_evidence:
+            provider_evidence_sources = {**(provider_evidence_sources or {}), 'kpis': _late_kpi_evidence}
         _source_schema_proof = _pr146_repair_provider_source_sections(
             _sections, lang_n, _repair_ctx)
         if _repaired_families or _source_schema_proof.get('repaired_sections'):
@@ -61251,7 +61298,7 @@ def ai_repair_strategy_section(
         request_context: dict = None,
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
-        augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=()) -> str:
+        augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=(), coverage_delta=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -62810,6 +62857,15 @@ def ai_repair_strategy_section(
             'organization': org_name, 'sector': sector, 'maturity': maturity,
             'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
         })
+
+    if canonical_contract and coverage_delta:
+        from release_engine_v3.pr146_coverage_delta import coverage_delta_prompt
+        prompt = coverage_delta_prompt(coverage_delta, json.dumps({
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'frameworks': fws, 'forbidden_terms': forbidden,
+            'environment': sections.get('environment', ''),
+            'objectives': sections.get('vision', '') if section_key == 'kpis' else '',
+        }, ensure_ascii=False, default=str), validation_error)
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
@@ -71764,6 +71820,14 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 ctx=_final_ctx, doc_subtype=doc_subtype,
                                 max_iter=3, synth_status=_synth_status,
                             )
+                            # Snapshot the exact validated table and bound guides
+                            # before downstream presentation enrichers add derivative
+                            # blocks. A rolled-back cycle never becomes evidence.
+                            _coverage_kpi_evidence = _converge.get('accepted_kpi_coverage_delta')
+                            if (_converge['converged'] and _coverage_kpi_evidence
+                                    and sections.get('kpis') == _coverage_kpi_evidence
+                                    and _canonical_provider_contract):
+                                _provider_evidence_sources['kpis'] = _coverage_kpi_evidence
                             # PR-5B.5F1: merge convergence-time synth
                             # failures into the request-scoped
                             # _synth_status so the post-normalization
