@@ -15862,7 +15862,8 @@ def _resolve_provider_timeout_excs(provider: str):
 
 
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None, *,
-                        structured_maturity=False, structured_environment=False):
+                        structured_maturity=False, structured_environment=False,
+                        structured_dcc_objective=False):
     """Generate content using the user's preferred AI provider.
     
     Args:
@@ -16105,7 +16106,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    if not (_json_quality_review or structured_maturity or structured_environment):
+    if not (_json_quality_review or structured_maturity or structured_environment or structured_dcc_objective):
         system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
@@ -16135,6 +16136,13 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             "\n\nReturn exactly one JSON object with paragraphs and rows as requested. "
             "Do not output Markdown, headings, extra keys or surrounding text. Preserve source facts; "
             "if a fact is not established, label a proposed verification action rather than asserting it."
+        )
+    elif structured_dcc_objective:
+        system_prompt += (
+            "\n\nReturn exactly one JSON object for the requested strategic objective, with "
+            "only row_num, objective, target, rationale and timeframe. No Markdown, extra text "
+            "or extra rows. State an operational result on sensitive data and a proposed, "
+            "measurable target; do not invent completed work or a regulator-mandated threshold."
         )
     elif _json_quality_review:
         system_prompt += (
@@ -16278,7 +16286,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         # Markdown repair can insert literal newlines inside quoted table
         # excerpts or strip JSON closing braces as "footer" prose. Preserve
         # structured review output for the endpoint's schema validator.
-        json_reply = _json_quality_review or structured_environment or (structured_maturity and result.lstrip().startswith(('{', '[', '```')))
+        json_reply = (_json_quality_review or structured_environment or
+                      ((structured_maturity or structured_dcc_objective)
+                       and result.lstrip().startswith(('{', '[', '```'))))
         result = result.strip() if json_reply else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
@@ -27432,6 +27442,32 @@ def _mark_synth_failed(container, section, error):
     status = container.setdefault('synth_status', {})
     status[section] = 'failed'
     print(f'[STRATEGY-DIAG] synth_failed:{section}: {error}', flush=True)
+
+
+def _pr146_clear_rebuilt_synthesis_failures(status, final, sections, lang, domain, fw_short, ctx):
+    """Earlier failed attempts do not override verified later replacements."""
+    from release_engine_v3.pr146_provider_contract import (
+        provider_contract_enabled, section_meets_provider_contract,
+    )
+    if not provider_contract_enabled(domain, lang, fw_short, ctx):
+        return ()
+    cleared = []
+    for section, key in (('vision', 'objectives'), ('pillars', 'pillars')):
+        if ((final.get('synth_status') or {}).get(section) == 'failed'
+                or (final.get(key) or {}).get('rebuilt') is not True
+                or not section_meets_provider_contract(section, sections.get(section, ''), lang)):
+            continue
+        nested = status.get('synth_status')
+        changed = False
+        for layer in (status, nested):
+            if isinstance(layer, dict) and layer.get(section) == 'failed':
+                del layer[section]
+                changed = True
+        if isinstance(nested, dict) and not nested:
+            status.pop('synth_status', None)
+        if changed:
+            cleared.append(section)
+    return tuple(cleared)
 
 
 def _apply_final_synthesis_pass(sections, lang, domain, fw_short, ctx=None):
@@ -62899,7 +62935,11 @@ def ai_repair_strategy_section(
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
     structured_maturity = canonical_confidence and maturity_projection_source is not None
+    typed_dcc_delta = (coverage_delta is not None and section_key == 'vision'
+                       and coverage_delta.objective_family == 'data_protection_dcc')
     response_options = {'structured_maturity': True} if structured_maturity else {}
+    if typed_dcc_delta:
+        response_options['structured_dcc_objective'] = True
     try:
         raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
                                   task_type="generate", content_type="strategy", **response_options)
@@ -62929,7 +62969,8 @@ def ai_repair_strategy_section(
         setattr(_re, 'section', section_key)
         raise _re
 
-    json_reply = (structured_maturity or objective_scope is not None) and (raw or "").lstrip().startswith(('{', '[', '```'))
+    json_reply = (structured_maturity or objective_scope is not None or typed_dcc_delta
+                  ) and (raw or "").lstrip().startswith(('{', '[', '```'))
     cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
     if pillar_bounds is not None:
         from release_engine_v3.pr146_pillar_repair import normalize_third_pillar_reply
@@ -70274,10 +70315,28 @@ The confidence score is based on a comprehensive assessment of the organization'
                             _wb_kpi_g = count_kpi_guides(sections.get('kpis', '') or '')
                             if _wb_kpis > 0 and _wb_kpi_g < _wb_kpis:
                                 _wb_flags.append(('kpi_guide_coverage', f'{_wb_kpi_g}/{_wb_kpis}'))
-                            _wb_gaps = count_substantive_gaps(sections.get('gaps', '') or '')
-                            _wb_gap_g = count_gap_guides(sections.get('gaps', '') or '')
-                            if _wb_gaps > 0 and _wb_gap_g < _wb_gaps:
-                                _wb_flags.append(('gap_guide_coverage', f'{_wb_gap_g}/{_wb_gaps}'))
+                            _wb_gap_text = sections.get('gaps', '') or ''
+                            if _canonical_provider_contract:
+                                # The provider uses identity-bound «دليل تطبيق الفجوة» headings,
+                                # not the legacy generated-guide labels. Use the same evidence
+                                # predicate as convergence, regardless of which section failed first.
+                                from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+                                _wb_gap_report = inspect_gap_guides(_wb_gap_text, lang=lang)
+                                _wb_gap_state = _provider_contract_context.get('_pr146_gap_guide_state') or {}
+                                _wb_gap_valid = _pr146_gap_guide_content_valid(
+                                    _wb_gap_text, lang, domain,
+                                    _pr146_gap_guide_selection(domain, request_context=_provider_contract_context),
+                                    source=_wb_gap_state.get('source_markdown'),
+                                    completed_guide_ids=_wb_gap_state.get('completed_guide_ids', ()),
+                                    accepted_guide_blocks=_wb_gap_state.get('accepted_guide_blocks'))
+                                if not _wb_gap_valid:
+                                    _wb_flags.append(('gap_guide_coverage',
+                                        f'{len(_wb_gap_report.valid_guide_ids)}/{_wb_gap_report.row_count}'))
+                            else:
+                                _wb_gaps = count_substantive_gaps(_wb_gap_text)
+                                _wb_gap_g = count_gap_guides(_wb_gap_text)
+                                if _wb_gaps > 0 and _wb_gap_g < _wb_gaps:
+                                    _wb_flags.append(('gap_guide_coverage', f'{_wb_gap_g}/{_wb_gaps}'))
                             _wb_ph = count_placeholder_kpi_rows(sections.get('kpis', '') or '')
                             if _wb_ph > 0:
                                 _wb_flags.append(('placeholder_kpis', _wb_ph))
@@ -71549,6 +71608,11 @@ The confidence score is based on a comprehensive assessment of the organization'
                             ).items():
                                 if _st == 'failed':
                                     _synth_status[_sec] = 'failed'
+                            _resolved_synth = _pr146_clear_rebuilt_synthesis_failures(
+                                _synth_status, _final_synth, sections, lang, domain, fw_short, _final_ctx)
+                            if _resolved_synth:
+                                print(f'[STRATEGY-DIAG] prior_synth_failures_reconciled={_resolved_synth}',
+                                      flush=True)
                             # Rebuild content once more so the pre-gate
                             # diagnostic + validators below see the
                             # synthesized payload.

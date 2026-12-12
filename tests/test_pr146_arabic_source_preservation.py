@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 
 import pytest
@@ -3434,6 +3435,58 @@ def test_dcc_objective_requires_independent_outcome_not_framework_name():
 
     assert _objective_family('حماية البيانات الحساسة وفق NCA DCC') == 'data_protection_dcc'
     assert _objective_family('رفع امتثال NCA DCC لأصول الجهة') == 'compliance_ecc_dcc'
+
+
+@pytest.mark.parametrize('title,accepted', [
+    ('رفع تغطية تصنيف البيانات الحساسة (ضوابط NCA DCC)', True),
+    ('إثبات الامتثال لضوابط DCC من خلال تصنيف البيانات', False),
+    ('رفع مستوى الامتثال لضوابط حماية البيانات وفق DCC', False),
+])
+def test_dcc_json_delta_binds_one_operational_row(title, accepted):
+    from release_engine_v3.pr146_coverage_delta import merge_coverage_delta, plan_coverage_delta
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    source = _contract_sections()['vision']
+    lines = source.splitlines()
+    last = next(i for i, line in enumerate(lines) if line.startswith('| 8 |'))
+    lines[last] = ('| 8 | رفع امتثال NCA CCC لعقود غيم-73 | '
+                   '90% من عقود الخدمات تتضمن شروط التحقق من الامتثال | '
+                   'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73 | 18 شهراً |')
+    source = '\n'.join(lines)
+    plan = plan_coverage_delta(source, 'strategic_objectives', objective_family='data_protection_dcc')
+    assert plan is not None
+    row = {'row_num': '9', 'objective': title,
+           'target': '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
+           'rationale': 'إثبات اعتماد تصنيف المجموعات الحرجة', 'timeframe': '6 أشهر'}
+    reply = json.dumps(row, ensure_ascii=False)
+    if accepted:
+        candidate = merge_coverage_delta(plan, reply)
+        assert not provider_section_contract_defects('vision', candidate)
+        assert lines[2] in candidate
+        assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in candidate
+        with pytest.raises(ValueError, match='coverage_delta_wrong_row'):
+            merge_coverage_delta(plan, reply.replace('"9"', '"2"', 1))
+        with pytest.raises(ValueError, match='coverage_delta_json_invalid'):
+            merge_coverage_delta(plan, reply[:-1] + ', "row_num": "9"}')
+    else:
+        with pytest.raises(ValueError, match='coverage_delta_not_data_protection'):
+            merge_coverage_delta(plan, reply)
+
+
+def test_pr146_clears_only_proven_final_rebuild_failures(contract_application):
+    app = contract_application
+    cfg = ('ar', 'Cyber Security', 'NCA ECC, NCA DCC, NCA CCC', _contract_context())
+    sections = _contract_sections()
+    status = {'pillars': 'failed', 'vision': 'failed',
+              'synth_status': {'pillars': 'failed', 'vision': 'failed', 'gaps': 'failed'}}
+    evidence = {'pillars': {'rebuilt': True}, 'objectives': {'rebuilt': True},
+                'synth_status': {'vision': 'failed'}}
+    broken = {**sections, 'pillars': '## محاور بلا مبادرات'}
+    assert app._pr146_clear_rebuilt_synthesis_failures(status, evidence, broken, *cfg) == ()
+    assert app._pr146_clear_rebuilt_synthesis_failures(
+        status, {**evidence, 'pillars': {'rebuilt': False}}, sections, *cfg) == ()
+    assert app._pr146_clear_rebuilt_synthesis_failures(status, evidence, sections, *cfg) == ('pillars',)
+    assert status == {'vision': 'failed', 'synth_status': {'vision': 'failed', 'gaps': 'failed'}}
 
 
 def test_vision_rejection_retains_source_and_next_prompt_gets_precise_codes(

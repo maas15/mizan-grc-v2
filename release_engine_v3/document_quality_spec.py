@@ -639,10 +639,27 @@ _SO_QUALIFIER = re.compile(
     r'|\(\s*' + _SO_FRAMEWORK_CODE + r'\s*\)', re.I)
 
 
+# Match a security outcome on the data itself, not just the name of DCC.
+# Anchor the action at the start so compliance titles mentioning these
+# capabilities as evidence cannot pass as a separate objective.
+_DCC_OPERATIONAL_TITLE = re.compile(
+    r'^\s*(?:(?:رفع|تحسين|زيادة|تحقيق|ضمان|توسيع|تعزيز)\s+'
+    r'(?:(?:نسبة|تغطية|تطبيق|مستوى|فاعلية|فعالية)\s+)*)?'
+    r'(?:(?:تصنيف|تشفير|حماية|تأمين)\s+(?:(?:وجرد|وتصنيف|وتشفير)\s+)?'
+    r'(?:البيانات|مجموعات البيانات|نسخ البيانات)|'
+    r'(?:منع|خفض|تقليل|الحد من)\s+(?:حالات\s+)?تسرب\s+البيانات)'
+    r'(?=\s|[،,:؛()–—-]|$)'
+)
+_DCC_GENERIC_COMPLIANCE_TITLE = re.compile(
+    r'\bcompliance\b|(?:^|\s)(?:ال)?(?:امتثال|التزام)(?:\s|[،,:؛()]|$)', re.I)
+
 def _objective_family(name):
     """A framework qualification is not the outcome named by an objective."""
     from cyber_board_ready_prcy88 import _detect_so_family, PRCY88_SO_FAMILY_TOKENS
     original = _detect_so_family(name)
+    if (_DCC_OPERATIONAL_TITLE.search(name)
+            and not _DCC_GENERIC_COMPLIANCE_TITLE.search(_SO_QUALIFIER.sub(' ', name))):
+        return 'data_protection_dcc'
     if (original != 'compliance_ecc_dcc' or not re.search(r'[ء-ي]', name)
             or not _SO_QUALIFIER.search(name)):
         return original

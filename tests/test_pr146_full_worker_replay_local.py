@@ -16,7 +16,7 @@ from tests.test_pr146_arabic_source_preservation import (
     _structural_confidence_fixture, _structural_sections, _structured_environment_reply,
 )
 
-COMBINED = {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected'}
+COMBINED = {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
 GUIDE_CASES = COMBINED | {'kpi_guide_id_only'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
@@ -172,6 +172,15 @@ def provider_fixture(case, partial):
                           sections['pillars'], flags=re.M)
         sections['pillars'] = original.replace(
             '### الركيزة 3: الهوية وحماية البيانات', '### الركيزة 3: إدارة الوصول', 1)
+        if case == 'dcc_pillar_kpi_stale':
+            # Other pillars must pass the early, independent narrative
+            # gate so only the failed-then-rebuilt pillar is at issue.
+            for start in ('تربط الحوكمة قرارات المالك', 'تربط برامج الكشف والثغرات'):
+                i = sections['pillars'].index(start)
+                e = sections['pillars'].index('\n', i)
+                sections['pillars'] = (sections['pillars'][:e] +
+                    ' ويحتفظ مالك هذا المسار بسجل اعتماد مستقل يراجعه فريق الجهة كل دورة.' +
+                    sections['pillars'][e:])
         from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
         from release_engine_v3.pr146_pillar_repair import third_pillar_repair_bounds
         assert set(provider_section_contract_defects('vision', sections['vision'])) == {
@@ -194,7 +203,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     }
     if dcc_objective:
         schemas['strategic_objectives'] = (
-            'objective', ('رفع امتثال NCA ECC', 'حماية البيانات الحساسة وفق NCA DCC'))
+            'objective', ('رفع امتثال NCA ECC', 'رفع تغطية تصنيف البيانات الحساسة'))
     if not include_kpi:
         schemas.pop('kpi_main')
     if fmt == 'pdf':
@@ -235,6 +244,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('kpi_guide_id_only',False,True),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
+    ('dcc_pillar_kpi_stale',False,True),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
@@ -283,6 +293,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if prompt.startswith('أكمل الركيزة الثالثة فقط'):
             assert case in COMBINED
             calls.append('third-pillar')
+            if case == 'dcc_pillar_kpi_stale' and calls.count('third-pillar') == 1:
+                return ''
             source = _structural_sections()['pillars']
             body = source.split('### الهوية وحماية البيانات', 1)[1].split('### المرونة', 1)[0]
             reply = '## الركيزة 3: الهوية وحماية البيانات' + body.rstrip()
@@ -292,11 +304,14 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA') and case in COMBINED:
             assert 'بنتيجة مستقلة لحماية البيانات وفق DCC' in prompt
             calls.append('dcc-delta')
-            return ('| # | الهدف الاستراتيجي | المستهدف القابل للقياس | المبرر | الإطار الزمني |\n'
-                    '|---|---|---|---|---|\n'
-                    '| 9 | حماية البيانات الحساسة وفق NCA DCC غيم-73 | '
-                    '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة | '
-                    'إثبات اعتماد تصنيف المجموعات الحرجة | 6 أشهر |')
+            assert kwargs.get('structured_dcc_objective') is True
+            return '```json\n' + json.dumps({
+                'row_num': 9,
+                'objective': 'رفع تغطية تصنيف البيانات الحساسة (ضوابط NCA DCC) غيم-73',
+                'target': '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
+                'rationale': 'إثبات اعتماد تصنيف المجموعات الحرجة',
+                'timeframe': '6 أشهر',
+            }, ensure_ascii=False) + '\n```'
         if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA'):
             if 'استخدم رقم الصف 9.' in prompt:
                 calls.append('vision-delta')
@@ -410,6 +425,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
             [str(key) for key in range(start, start+4)] for start in (1, 5, 9)]
         assert 'اعتماد سجل القياس الختامي' in preview
+    if case == 'dcc_pillar_kpi_stale':
+        assert calls.count('third-pillar') == 2, calls
+        assert any(section == 'pillars' and 'empty/insufficient' in error
+                   for section, error in repair_rejections), repair_rejections
     if case in COMBINED:
         assert 'third-pillar' in calls and 'dcc-delta' in calls, calls
         assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview
