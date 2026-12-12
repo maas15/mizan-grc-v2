@@ -18,9 +18,11 @@ from tests.test_pr146_arabic_source_preservation import (
 
 CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
 COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
-GUIDE_CASES = COMBINED | {'kpi_guide_id_only'}
+FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused'}
+GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
+MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
 CASES = {
     'clean': None,
     'environment_json_retry': None,
@@ -30,7 +32,7 @@ CASES = {
     'objective_scope': None,
     'objective_scope_rejected': None,
     'kpi_guide_id_only': None,
-    **dict.fromkeys(COMBINED),
+    **dict.fromkeys(COMBINED | FRESH_KPI_CASES | MISSING_SECTIONS.keys()),
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -188,7 +190,9 @@ def provider_fixture(case, partial):
             'so_required_family_missing:data_protection_dcc', 'so_duplicate_family:framework_compliance'}
         assert third_pillar_repair_bounds(sections['pillars']) is not None
     seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
-                                        for i,key in enumerate(ORDER,1))
+                                        for i,key in enumerate(ORDER,1)
+                                        if key != MISSING_SECTIONS.get(case)
+                                        and (case not in FRESH_KPI_CASES or key != 'kpis'))
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
 
@@ -244,6 +248,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('objective_scope',False,True),('objective_scope_rejected',False,False),
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('kpi_guide_id_only',False,True),
+    ('fresh_kpi_conflict_corrected',False,True),('fresh_kpi_conflict_refused',False,False),
+    *((case, False, False) for case in MISSING_SECTIONS),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('dcc_pillar_kpi_stale',False,True),
     ('dcc_pillar_kpi_convergence',False,True),
@@ -262,10 +268,34 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if not calls:
             calls.append('initial')
             return seed
+        if case in MISSING_SECTIONS:
+            calls.append('provider-repair-empty')
+            return ''
         if kwargs.get('task_type') == 'review':
             calls.append('offline-review')
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
+        if case in FRESH_KPI_CASES and 'خطة الجدول الجديد' in prompt:
+            from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+            clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
+            lines = clean.splitlines()
+            by_row = {int(line.split('|')[1]): line for line in lines if re.match(r'^\| \d+ \|', line)}
+            conflicts = {11: 2, 12: 9}
+            for bad, original in conflicts.items():
+                i = lines.index(by_row[bad])
+                # Unique row IDs and titles; the underlying measures still collide.
+                cells = by_row[original].split('|')
+                cells[1] = f' {bad} '
+                cells[2] = cells[2].rstrip() + ' للمتابعة الفصلية '
+                lines[i] = '|'.join(cells)
+            duplicate = '\n'.join(lines)
+            codes = provider_section_contract_defects('kpis', duplicate, 'ar')
+            assert {'kpi_duplicate_family:compliance', 'kpi_duplicate_family:data_classification'} <= set(codes), codes
+            corrected = 'KPI_MAIN_VALIDATION_CODES:' in prompt
+            calls.append('corrected-kpi-table' if corrected else 'initial-kpi-table')
+            if corrected:
+                assert 'لم يُعتمد الجدول السابق' in prompt
+            return clean if corrected and case.endswith('_corrected') else duplicate
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
             assert case in GUIDE_CASES
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
@@ -399,6 +429,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if case == 'environment_json_rejected':
             assert 'قسم البيئة' in state['error'],(state,calls)
             assert calls == ['initial', 'environment', 'environment-json']
+        elif case in MISSING_SECTIONS:
+            assert 'provider-repair-empty' in calls, (state, calls)
+        elif case == 'fresh_kpi_conflict_refused':
+            assert 'جدول مؤشرات الأداء' in state['error'], (state, calls)
+            assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
+            assert not any(isinstance(entry, tuple) for entry in calls)
         elif case == 'objective_scope_rejected':
             assert 'synth_failed:vision' in state['error'], (state,calls)
             assert calls.count('objective-scope') == 2 and 'offline-review' not in calls, (state,calls)
@@ -427,6 +463,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     preview=view['content']
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if case == 'fresh_kpi_conflict_corrected':
+        assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
+        assert calls.index('corrected-kpi-table') < next(i for i, call in enumerate(calls)
+                                                         if isinstance(call, tuple))
+        assert 'للمتابعة الفصلية' not in preview
     if case in GUIDE_CASES:
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
             [str(key) for key in range(start, start+4)] for start in (1, 5, 9)]

@@ -62888,7 +62888,9 @@ def ai_repair_strategy_section(
                       '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
                       'ثم سطر **الصيغة:** بالصيغة الأصلية. احتفظ بكل حقيقة مصدرية سليمة في الخطوات الموجودة. '
                       'لا تُضف أي جدول تلخيصي أو جدول منفصل للصيغ أو للعائلات أو للمؤشرات الأخرى.')
-        new_table = not existing_section.strip() and not kpi_main_defects and not kpi_main_guides
+        fresh_reproposal = validation_error == 'pr146_fresh_kpi_reproposal'
+        new_table = (not existing_section.strip() and not kpi_main_guides
+                     and (not kpi_main_defects or fresh_reproposal))
         if new_table:
             mode = 'اكتب جدول مؤشرات الأداء الرئيسية فقط.'
             guide_rule = 'اختم الرد بعد آخر صف في الجدول. ستُطلب أدلة التقييم لاحقاً بأرقام المؤشرات وأسمائها وصيغها المعتمدة. '
@@ -62908,7 +62910,12 @@ def ai_repair_strategy_section(
             + '\n<existing_section>\n' + main_source + '\n</existing_section>')
         if kpi_main_defects:
             prompt += '\nKPI_MAIN_VALIDATION_CODES: ' + ','.join(kpi_main_defects)
-            if any(code.startswith('kpi_duplicate_') for code in kpi_main_defects):
+            if fresh_reproposal and new_table:
+                prompt += ('\nلم يُعتمد الجدول السابق بسبب تداخل القياسات. اقترح جدولاً جديداً من '
+                           'حقائق الجهة وأهدافها. استخدم مؤشراً واحداً للامتثال للأطر المختارة '
+                           'ومؤشراً واحداً لتصنيف البيانات، وأكمل التغطية بقياسات تشغيلية مختلفة فعلاً '
+                           'في النتيجة والصيغة والنطاق، لا بتغيير الأسماء أو اختلاق وقائع.')
+            elif any(code.startswith('kpi_duplicate_') for code in kpi_main_defects):
                 prompt += '\nراجع هوية القياس في الاسم والصيغة والنطاق. احفظ الوقائع الأصلية في كل صف.'
             if 'kpi_duplicate_family:awareness_phishing' in kpi_main_defects:
                 prompt += (' ميّز قياس إتمام التدريب بين الموظفين عن قياس تفاعل المستلمين مع رسائل التصيد '
@@ -63711,6 +63718,45 @@ def _pr146_missing_kpi_section(before, response, lang):
             start = summary.start()
         result += '\n\n' + clean[start:]
     return result
+
+
+class _Pr146FreshKpiProposalError(ValueError):
+    """Neither fresh proposal met the KPI contract; do not perform another repair pass."""
+
+
+def _pr146_validate_missing_kpi_proposal(before, response, lang, request_corrected):
+    """Reject a colliding fresh proposal before it becomes protected KPI source."""
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+
+    candidate = _pr146_missing_kpi_section(before, response, lang)
+    # This path may also be entered with partial provider source. Do not
+    # replace any rows, guides or other existing text in that case.
+    if (before or '').strip():
+        return candidate
+    duplicate_codes = tuple(code for code in provider_section_contract_defects('kpis', candidate, lang)
+                            if code.startswith('kpi_duplicate_'))
+    if not duplicate_codes:
+        return candidate
+    print(f'[KPI-SOURCE-INTAKE] stage=fresh_reproposal codes={",".join(duplicate_codes)}', flush=True)
+    corrected = request_corrected(
+        kpi_main_defects=duplicate_codes, validation_error='pr146_fresh_kpi_reproposal')
+    try:
+        candidate = _pr146_missing_kpi_section(before, corrected, lang)
+    except ValueError as exc:
+        raise _Pr146FreshKpiProposalError(str(exc)) from exc
+    if not section_meets_provider_contract('kpis', candidate, lang):
+        codes = provider_section_contract_defects('kpis', candidate, lang)
+        raise _Pr146FreshKpiProposalError(','.join(codes) or 'kpi_main_contract_incomplete')
+    from release_engine_v3.pr146_gap_guides import MAX_COMPLETION_CALLS, MAX_GUIDES_PER_BATCH
+    rows, guides = _pr146_kpi_guide_sources(candidate, lang)
+    complete = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in guides.values())
+    # The corrected proposal consumes one call from the completion budget.
+    # Leave room for every outstanding guide before accepting its table.
+    if rows - complete > (MAX_COMPLETION_CALLS - 1) * MAX_GUIDES_PER_BATCH:
+        raise _Pr146FreshKpiProposalError('kpi_fresh_guide_budget_exceeded')
+    return candidate
 
 
 # Wrong headings that are known to appear in the wrong sections (Arabic).
@@ -68285,23 +68331,37 @@ RAW STRATEGY TO ENHANCE:
                                 return _pr146_environment_repair_response(exc)
                             continue
                         _missing_kpis = _ms == 'kpis'
-                        _ms_raw = ai_repair_strategy_section(
-                            section_key=_ms, sections=sections, lang=lang,
-                            domain_context=_missing_domain_context, org_name=_org_val,
-                            sector=_sector_val, maturity=maturity,
-                            generation_mode=_generation_mode,
-                            diagnostic_context=("" if _ms == 'gaps' else
-                                                "\n".join((org_context_block_ar, gaps_table, _diagnostic_context))),
-                            gap_source_inputs=_gap_source_inputs if _ms == 'gaps' else '',
-                            kpi_main_only=_missing_kpis,
-                            first_guide_batch=(_ms == 'gaps'
-                                               and not (sections.get(_ms) or '').strip()),
-                            org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
-                            request_context=_provider_contract_context)
+                        def _request_missing_section(**feedback):
+                            return ai_repair_strategy_section(
+                                section_key=_ms, sections=sections, lang=lang,
+                                domain_context=_missing_domain_context, org_name=_org_val,
+                                sector=_sector_val, maturity=maturity,
+                                generation_mode=_generation_mode,
+                                diagnostic_context=("" if _ms == 'gaps' else
+                                                    "\n".join((org_context_block_ar, gaps_table, _diagnostic_context))),
+                                gap_source_inputs=_gap_source_inputs if _ms == 'gaps' else '',
+                                kpi_main_only=_missing_kpis,
+                                first_guide_batch=(_ms == 'gaps'
+                                                   and not (sections.get(_ms) or '').strip()),
+                                org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
+                                request_context=_provider_contract_context, **feedback)
+                        _ms_raw = _request_missing_section()
                         if _missing_kpis:
                             try:
-                                sections[_ms] = _pr146_missing_kpi_section(
-                                    sections.get(_ms, ''), _ms_raw, lang)
+                                sections[_ms] = _pr146_validate_missing_kpi_proposal(
+                                    sections.get(_ms, ''), _ms_raw, lang, _request_missing_section)
+                            except (_Pr146FreshKpiProposalError, RepairError) as exc:
+                                print(f'[KPI-SOURCE-INTAKE] stage=fresh_reproposal_refused reason={exc}',
+                                      flush=True)
+                                return jsonify({
+                                    'success': False, 'strategy_id': None,
+                                    'error_code': 'kpi_fresh_proposal_contract_failed',
+                                    'blocking_errors': ['kpi_fresh_proposal_contract_failed'],
+                                    'error': ('تعذّر اعتماد جدول مؤشرات الأداء ضمن حد الإصلاح. لم تُحفظ الاستراتيجية.'
+                                              if lang == 'ar' else
+                                              'The KPI table could not be accepted within the repair limit. '
+                                              'The strategy was not saved.'),
+                                }), 422
                             except ValueError as exc:
                                 _reply_lines = (_ms_raw or '').splitlines()
                                 _separators = sum(bool(re.match(r'^\s*\|?\s*:?-{3,}:?\s*\|', line))
