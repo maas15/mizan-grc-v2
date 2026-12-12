@@ -24,6 +24,7 @@ class CoverageDelta:
     source: str
     next_id: str
     duplicates: tuple[int, ...] = ()
+    objective_family: str = "awareness_or_resilience"
 
 
 def _read(text, schema):
@@ -47,11 +48,13 @@ def _read(text, schema):
     return table, indices, rows
 
 
-def plan_coverage_delta(text, schema):
+def plan_coverage_delta(text, schema, *, objective_family="awareness_or_resilience"):
     """Restrict objective consolidation to two positive, duplicate compliance rows."""
     try:
         _, _, rows = _read(text, schema)
     except ValueError:
+        return None
+    if objective_family not in {'awareness_or_resilience', 'data_protection_dcc'}:
         return None
     duplicates = ()
     if schema == 'strategic_objectives':
@@ -59,7 +62,8 @@ def plan_coverage_delta(text, schema):
                            if _objective_family(row['objective']) == 'compliance_ecc_dcc')
         if len(duplicates) != 2:
             return None
-    return CoverageDelta(schema, text, str(max(int(row['row_num']) for row in rows)+1), duplicates)
+    return CoverageDelta(schema, text, str(max(int(row['row_num']) for row in rows)+1),
+                         duplicates, objective_family)
 
 
 def _markdown_row(row, indices):
@@ -83,8 +87,9 @@ def merge_coverage_delta(plan, reply):
     addition = _markdown_row(new[0], indices)
 
     if plan.schema == 'strategic_objectives':
-        if tail or _objective_family(new[0]['objective']) != 'awareness_or_resilience':
-            raise ValueError('coverage_delta_not_awareness')
+        if tail or _objective_family(new[0]['objective']) != plan.objective_family:
+            raise ValueError('coverage_delta_not_awareness' if plan.objective_family == 'awareness_or_resilience'
+                             else 'coverage_delta_not_data_protection')
         first, second = plan.duplicates
         a, b = rows[first], rows[second]
         # Keep every distinct compliance obligation, target, rationale and
@@ -130,6 +135,12 @@ def coverage_delta_prompt(plan, context, defects):
         task = ('اكتب صفاً جديداً واحداً للتوعية والتدريب الأمني فقط، بنتيجة مستقلة لا تعيد صياغة الامتثال، '
                 'ومستهدف مقترح قابل للتحقق لفئة محددة وإطار زمني ومبرر مرتبط بالجهة. '
                 'لا تعِد طباعة أهداف الامتثال أو أي صف قديم؛ سيحفظ النظام تفاصيلها.')
+        if plan.objective_family == 'data_protection_dcc':
+            task = ('اكتب صفاً جديداً واحداً بنتيجة مستقلة لحماية البيانات وفق DCC، '
+                    'مثلاً نتيجة قابلة للقياس في مجال تصنيف البيانات الحساسة أو حمايتها أو منع تسربها، '
+                    'مع نطاق محدد في المستهدف ومبرر وإطار زمني. لا تكتب هدف امتثال عاماً، '
+                    'ولا تدّع أن إجراءً مقترحاً مطبّق. ابنِ المقترح على سياق الطلب. '
+                    'لا تعد طباعة أهداف الامتثال أو أي صف قديم؛ سيحفظ النظام تفاصيلها.')
         extra = ''
     else:
         task = ('اكتب صف مؤشر جديداً واحداً لقياس تطبيق ضوابط الحوسبة السحابية (CCC) في نطاق سحابي محدد، '

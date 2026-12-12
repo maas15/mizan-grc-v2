@@ -16,6 +16,9 @@ from tests.test_pr146_arabic_source_preservation import (
     _structural_confidence_fixture, _structural_sections, _structured_environment_reply,
 )
 
+COMBINED = {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected'}
+GUIDE_CASES = COMBINED | {'kpi_guide_id_only'}
+
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 CASES = {
     'clean': None,
@@ -26,6 +29,7 @@ CASES = {
     'objective_scope': None,
     'objective_scope_rejected': None,
     'kpi_guide_id_only': None,
+    **dict.fromkeys(COMBINED),
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -97,7 +101,7 @@ def provider_fixture(case, partial):
                       '| # | مؤشر المخاطر (KRI) | الحد الأعلى المقبول | مصدر القياس | الإطار الزمني |\n'
                       '|---|---|---|---|---|\n'
                       '| 1 | تأخر استجابة الحوادث | ≤ 4 ساعات | سجل SOC | شهري |\n')
-    if case == 'kpi_guide_id_only':
+    if case in GUIDE_CASES:
         sections['kpis'] = sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
     t = sections['traceability'].splitlines()
     for i,line in enumerate(t):
@@ -156,13 +160,31 @@ def provider_fixture(case, partial):
         lines[index] = lines[index].replace('95% من الضوابط المختارة لها أدلة اختبار معتمدة',
                                             '95')
         sections['vision'] = '\n'.join(lines)
+    if case in COMBINED:
+        vision = sections['vision'].splitlines()
+        index = next(i for i, line in enumerate(vision) if line.startswith('| 8 |'))
+        vision[index] = ('| 8 | رفع امتثال NCA CCC لعقود غيم-73 | '
+                         '90% من عقود الخدمات تتضمن شروط التحقق من الامتثال | '
+                         'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73 | 18 شهراً |')
+        sections['vision'] = '\n'.join(vision)
+        counter = iter(range(1, 5))
+        original = re.sub(r'^### ', lambda m: f'### الركيزة {next(counter)}: ',
+                          sections['pillars'], flags=re.M)
+        sections['pillars'] = original.replace(
+            '### الركيزة 3: الهوية وحماية البيانات', '### الركيزة 3: إدارة الوصول', 1)
+        from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+        from release_engine_v3.pr146_pillar_repair import third_pillar_repair_bounds
+        assert set(provider_section_contract_defects('vision', sections['vision'])) == {
+            'so_required_family_missing:data_protection_dcc', 'so_duplicate_family:framework_compliance'}
+        assert third_pillar_repair_bounds(sections['pillars']) is not None
     seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
                                         for i,key in enumerate(ORDER,1))
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
 
 
-def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True):
+def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True,
+                                       dcc_objective=False):
     """Require all repaired fields in their native table, row and column."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
@@ -170,6 +192,9 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
         'strategic_objectives': ('objective', ('رفع امتثال NCA ECC', 'رفع التوعية والتدريب ضد التصيد')),
         'kpi_main': ('indicator', ('نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي',)),
     }
+    if dcc_objective:
+        schemas['strategic_objectives'] = (
+            'objective', ('رفع امتثال NCA ECC', 'حماية البيانات الحساسة وفق NCA DCC'))
     if not include_kpi:
         schemas.pop('kpi_main')
     if fmt == 'pdf':
@@ -209,6 +234,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('objective_scope',False,True),('objective_scope_rejected',False,False),
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('kpi_guide_id_only',False,True),
+    ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
@@ -218,6 +244,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     app=replay_app
     sections,seed,matrix=provider_fixture(case,partial)
     calls=[]
+    repair_rejections=[]
     def provider(prompt,*args,**kwargs):
         if not calls:
             calls.append('initial')
@@ -227,7 +254,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
-            assert case == 'kpi_guide_id_only'
+            assert case in GUIDE_CASES
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
             source = _structural_sections()['kpis']
@@ -253,6 +280,23 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     'timeframe': '12 شهراً',
                 },
             }, ensure_ascii=False)
+        if prompt.startswith('أكمل الركيزة الثالثة فقط'):
+            assert case in COMBINED
+            calls.append('third-pillar')
+            source = _structural_sections()['pillars']
+            body = source.split('### الهوية وحماية البيانات', 1)[1].split('### المرونة', 1)[0]
+            reply = '## الركيزة 3: الهوية وحماية البيانات' + body.rstrip()
+            if case.endswith('_rejected'):
+                reply += '\n### الركيزة 4: المرونة واستمرارية الأعمال'
+            return '```markdown\n' + reply + '\n```'
+        if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA') and case in COMBINED:
+            assert 'بنتيجة مستقلة لحماية البيانات وفق DCC' in prompt
+            calls.append('dcc-delta')
+            return ('| # | الهدف الاستراتيجي | المستهدف القابل للقياس | المبرر | الإطار الزمني |\n'
+                    '|---|---|---|---|---|\n'
+                    '| 9 | حماية البيانات الحساسة وفق NCA DCC غيم-73 | '
+                    '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة | '
+                    'إثبات اعتماد تصنيف المجموعات الحرجة | 6 أشهر |')
         if prompt.startswith('PR146_BOUNDED_COVERAGE_DELTA'):
             if 'استخدم رقم الصف 9.' in prompt:
                 calls.append('vision-delta')
@@ -312,6 +356,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         try:
             return actual_repair(*args,**kwargs)
         except app.RepairError as exc:
+            repair_rejections.append((kwargs.get('section_key'), str(exc)))
             print('OFFLINE_REPAIR_DIAGNOSTIC',kwargs.get('section_key'), str(exc), flush=True)
             raise
     monkeypatch.setattr(app,'ai_repair_strategy_section',report_repair)
@@ -338,6 +383,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case == 'objective_scope_rejected':
             assert 'synth_failed:vision' in state['error'], (state,calls)
             assert calls.count('objective-scope') == 2 and 'offline-review' not in calls, (state,calls)
+        elif case == 'dcc_pillar_kpi_rejected':
+            assert any(section == 'pillars' and 'pillar_3_response_shape_invalid' in error
+                       for section, error in repair_rejections), (state, repair_rejections)
+            assert 'third-pillar' in calls and 'offline-review' not in calls
         elif case == 'coverage_delta_rejected':
             assert 'CCC:measurable_kpi' in state['error'], (state,calls)
             assert calls.count('kpi-delta') == 2 and 'offline-review' not in calls, (state,calls)
@@ -357,10 +406,14 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     preview=view['content']
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
-    if case == 'kpi_guide_id_only':
+    if case in GUIDE_CASES:
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
             [str(key) for key in range(start, start+4)] for start in (1, 5, 9)]
         assert 'اعتماد سجل القياس الختامي' in preview
+    if case in COMBINED:
+        assert 'third-pillar' in calls and 'dcc-delta' in calls, calls
+        assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview
+        assert 'إثبات اعتماد تصنيف المجموعات الحرجة' in preview
     if case == 'objective_scope':
         assert calls.count('objective-scope') == 1, calls
         assert '95 (من الضوابط المختارة ذات أدلة اختبار معتمدة)' in preview
@@ -420,8 +473,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
-        if case == 'kpi_guide_id_only':
+        if case in GUIDE_CASES:
             samples += ['اعتماد سجل القياس الختامي']
+        if case in COMBINED:
+            assert_coverage_delta_export_cells(
+                preview, binary, fmt, include_kpi=False, dcc_objective=True)
+            samples += ['الهوية وحماية البيانات']
         if case == 'objective_scope':
             # These two targets must survive in the named objectives in the
             # same physical table in Word and PDF. The supporting proposal

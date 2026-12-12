@@ -173,6 +173,28 @@ def _merge_existing_third_delta(source, block, title, table):
     return candidate
 
 
+def normalize_third_pillar_reply(response):
+    """Remove a single presentation wrapper, not extra content or sections."""
+    fence = re.fullmatch(r'```(?:markdown|md)?[ \t]*\r?\n([\s\S]+)\r?\n```', response, re.I)
+    body = fence[1].strip() if fence else response
+    if '```' in body or not body:
+        return response
+    first, sep, rest = body.partition('\n')
+    normalize = re.fullmatch(r'#{2,4}([ \t]+الركيزة[^\n]+)', first.rstrip('\r'))
+    if normalize:
+        heading = '###' + normalize[1]
+        if third_pillar_heading(heading):
+            return heading + sep + rest
+    # An unnumbered exact capability title (or the spelled-out Arabic third)
+    # still identifies this block. Never infer an ID from a broader synonym.
+    exact_title = re.fullmatch(
+        r'#{2,4}[ \t]+(?:الركيزة الثالثة[ \t]*[:：.–—-][ \t]*)?'
+        + re.escape(REQUIRED_PILLAR_TITLES[2]), first.rstrip('\r'))
+    if exact_title:
+        return '### الركيزة 3: ' + REQUIRED_PILLAR_TITLES[2] + sep + rest
+    return body
+
+
 def merge_third_pillar(source, bounds, response):
     """Accept one independently valid provider block and retain both adjacent slices."""
     heads = list(_HEAD.finditer(response))

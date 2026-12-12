@@ -3415,6 +3415,27 @@ def test_qualified_vision_requires_a_distinct_outcome_in_each_name(replacement, 
     assert not section_meets_provider_contract('vision', changed)
 
 
+@pytest.mark.parametrize('heading', [
+    '## الركيزة 3: الهوية وحماية البيانات',
+    '### الركيزة الثالثة: الهوية وحماية البيانات',
+    '#### الهوية وحماية البيانات',
+])
+def test_third_pillar_owned_heading_accepts_unambiguous_markdown_wrappers(heading):
+    from release_engine_v3.pr146_pillar_repair import normalize_third_pillar_reply, third_pillar_heading
+
+    reply = normalize_third_pillar_reply(f'```markdown\n{heading}\n```')
+    assert third_pillar_heading(reply)
+    wrong = '### الركيزة 4: الهوية وحماية البيانات'
+    assert not third_pillar_heading(normalize_third_pillar_reply(wrong))
+
+
+def test_dcc_objective_requires_independent_outcome_not_framework_name():
+    from release_engine_v3.document_quality_spec import _objective_family
+
+    assert _objective_family('حماية البيانات الحساسة وفق NCA DCC') == 'data_protection_dcc'
+    assert _objective_family('رفع امتثال NCA DCC لأصول الجهة') == 'compliance_ecc_dcc'
+
+
 def test_vision_rejection_retains_source_and_next_prompt_gets_precise_codes(
         contract_application, monkeypatch):
     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects

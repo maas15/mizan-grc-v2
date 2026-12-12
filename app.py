@@ -25933,10 +25933,17 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
             repair_reason = 'canonical_provider_vision:' + ','.join(source_codes)
             print(f'[VISION-SOURCE-REPAIR] stage=original rows={n_so} '
                   f'codes={",".join(source_codes)}', flush=True)
-        if set(source_codes) == {'so_required_family_missing:awareness_training',
-                                 'so_duplicate_family:framework_compliance'} and n_so >= eff_min:
-            from release_engine_v3.pr146_coverage_delta import plan_coverage_delta
-            objective_delta = plan_coverage_delta(vision, 'strategic_objectives')
+        if n_so >= eff_min and 'so_duplicate_family:framework_compliance' in source_codes:
+            missing = set(source_codes) - {'so_duplicate_family:framework_compliance'}
+            for code, family in (
+                ('so_required_family_missing:awareness_training', 'awareness_or_resilience'),
+                ('so_required_family_missing:data_protection_dcc', 'data_protection_dcc'),
+            ):
+                if missing == {code}:
+                    from release_engine_v3.pr146_coverage_delta import plan_coverage_delta
+                    objective_delta = plan_coverage_delta(
+                        vision, 'strategic_objectives', objective_family=family)
+                    break
         if not objective_delta:
             from release_engine_v3.pr146_objective_scope import plan_objective_scope
             objective_scope = plan_objective_scope(vision, source_codes, eff_min)
@@ -62924,6 +62931,9 @@ def ai_repair_strategy_section(
 
     json_reply = (structured_maturity or objective_scope is not None) and (raw or "").lstrip().startswith(('{', '[', '```'))
     cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
+    if pillar_bounds is not None:
+        from release_engine_v3.pr146_pillar_repair import normalize_third_pillar_reply
+        cleaned = normalize_third_pillar_reply(cleaned)
     short_pillar_heading = False
     if pillar_bounds is not None and cleaned and len(cleaned) < 40:
         from release_engine_v3.pr146_pillar_repair import third_pillar_heading
