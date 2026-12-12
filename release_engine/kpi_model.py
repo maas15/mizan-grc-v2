@@ -92,23 +92,46 @@ def resolve_kpi_canonical_family(name: str) -> Optional[str]:
     if 'mttd' in low or (
             ('زمن' in n or 'متوسط' in n) and ('كشف' in n or 'اكتشاف' in n)):
         return 'soc_mttd'
+    # A data copy/replica is not necessarily a backup. Provider-origin CCC
+    # indicators can classify copies or measure their approved residency.
+    # Require an actual backup/recovery concept before claiming this family;
+    # otherwise the later classification family keeps its correct meaning.
+    backup_scope = bool(re.search(
+        r'\b(?:backups?|dr)\b|disaster[ -]+recovery|'
+        r'نسخ(?:ة)?\s+(?:ال)?احتياط|تعاف|استعاد',
+        re.sub(r'[\u064b-\u065f\u0670]', '', low)))
     for fam, toks in _KPI_CANONICAL_FAMILY_TOKENS.items():
         if fam in ('soc_mttd', 'incident_response_mttr'):
             continue
+        # A framework code can qualify a specific measurement (for
+        # example, DCC encryption or ECC identity coverage). An explicit
+        # compliance label still takes precedence; a bare code is a fallback.
+        if fam == 'compliance' and not ('امتثال' in low or 'compliance' in low):
+            continue
+        if fam == 'backup_dr' and not backup_scope:
+            continue
         if any(tok in low or tok in n for tok in toks):
             return fam
+    if re.search(r'(?<![a-z0-9])(?:ecc|dcc)(?![a-z0-9])', low):
+        return 'compliance'
     try:
         from cyber_board_ready_prcy88 import _detect_kpi_family
         prcy = _detect_kpi_family(n)
         if prcy:
+            if prcy in ('backup_restore', 'backup_dr', 'backup_dr_resilience') and not backup_scope:
+                return None
             return _PRCY88_FAMILY_ALIASES.get(prcy, prcy)
     except Exception:  # noqa: BLE001
         pass
     return None
 
 
+def _is_kpi_type(value: str) -> bool:
+    return (value or '').strip().upper() in ('KPI', 'KRI', 'مؤشر أداء', 'مؤشر مخاطر', 'مؤشر خطر')
+
+
 def _kpi_row_cells_to_dict(cells: List[str]) -> Dict[str, str]:
-    if len(cells) >= 6 and (cells[2] or '').upper() in ('KPI', 'KRI'):
+    if len(cells) >= 6 and _is_kpi_type(cells[2]):
         return {
             'num': cells[0],
             'name': cells[1],
@@ -159,25 +182,73 @@ def _kpi_table_uses_type_column(lines: List[str], rows: List[List[str]]) -> bool
         if ln.strip().startswith('|') and 'KPI' in ln.upper():
             return True
     if rows and len(rows[0]) >= 6:
-        return (rows[0][2] or '').upper() in ('KPI', 'KRI')
+        return _is_kpi_type(rows[0][2])
     return False
+
+
+def _iam_population(row):
+    """Distinguish positive, disjoint cloud-tenant and on-premises cohorts.
+
+    A cloud owner/source or a scope named only in the metric label is not
+    evidence that the denominator excludes the other population.
+    """
+    name, formula = row['name'], row['formula']
+    if len(re.findall(r'[/÷]', formula)) != 1:
+        return None
+    numerator, denominator = re.split(r'[/÷]', formula, maxsplit=1)
+    cloud = re.compile(r'(?:ال|لل)مستأجر السحابي|(?:ال|لل)حسابات السحابية|cloud tenant|cloud accounts', re.I)
+    local = re.compile(r'داخل مقر الجهة|في مركز البيانات المحلي|on[ -]premises?', re.I)
+    populations = []
+    for part in (name, numerator, denominator):
+        hits = {kind for kind, pattern in (('cloud', cloud), ('on_prem', local))
+                if pattern.search(part)}
+        populations.append(hits)
+    if populations[0] == populations[1] == populations[2] and len(populations[0]) == 1:
+        return populations[0].pop()
+    return None
+
+
+def _kpi_measure_family(row):
+    family = resolve_kpi_canonical_family(row['name'])
+    if family in (None, 'compliance'):
+        from release_engine.kpi_compliance import compliance_measure
+        measure = compliance_measure(row)
+        if family == 'compliance' or measure.subject in ('cloud_data_residency', 'cloud_service_responsibility'):
+            return measure.operational_family or 'compliance', measure
+    if family == 'iam_mfa_pam':
+        return family, _iam_population(row)
+    if family == 'awareness_phishing':
+        from release_engine.kpi_compliance import awareness_outcome
+        return family, awareness_outcome(row)
+    return family, None
 
 
 def _duplicate_kpi_families_from_rows(
         rows: List[List[str]]) -> Tuple[List[str], List[str]]:
-    """Return (duplicate_families, duplicate_metric_labels)."""
-    by_family: Dict[str, List[str]] = {}
+    """Return only families and labels with a genuinely overlapping pair."""
+    from release_engine.kpi_compliance import distinct_compliance_rows
+    from itertools import combinations
+
+    by_family = {}
     for cells in rows:
-        name = cells[1] if len(cells) > 1 else ''
-        fam = resolve_kpi_canonical_family(name)
-        if not fam:
-            continue
-        by_family.setdefault(fam, []).append(name)
-    dup_fams = [f for f, names in by_family.items() if len(names) > 1]
-    dup_labels: List[str] = []
-    for fam in dup_fams:
-        dup_labels.extend(by_family[fam])
-    return dup_fams, list(dict.fromkeys(dup_labels))
+        row = _kpi_row_cells_to_dict(cells)
+        family, measure = _kpi_measure_family(row)
+        if family:
+            by_family.setdefault(family, []).append((row, measure))
+
+    duplicate_families, duplicate_labels = [], []
+    for family, members in by_family.items():
+        for (first, left), (second, right) in combinations(members, 2):
+            if family == 'compliance' and distinct_compliance_rows(first, second, left, right):
+                continue
+            if family in ('awareness_phishing', 'iam_mfa_pam') and left and right and left != right:
+                # Scope/outcome changes alone cannot excuse an identical
+                # label or formula.
+                if first['name'] != second['name'] and first['formula'] != second['formula']:
+                    continue
+            duplicate_families.append(family)
+            duplicate_labels.extend((first['name'], second['name']))
+    return list(dict.fromkeys(duplicate_families)), list(dict.fromkeys(duplicate_labels))
 
 
 def _canonical_registry_row(fam: str, num: int, *, typed: bool) -> Dict[str, str]:
@@ -245,36 +316,42 @@ def repair_kpi_canonical_families(
     dup_fams_before, dup_labels_before = _duplicate_kpi_families_from_rows(rows)
     typed = _kpi_table_uses_type_column(lines, rows)
 
-    merged: Dict[str, Dict[str, str]] = {}
+    merged = {}
     dropped: List[str] = []
     merged_fams: List[str] = []
-    order: List[str] = []
 
     for cells in rows:
         row = _kpi_row_cells_to_dict(cells)
         name = row.get('name', '')
-        fam = resolve_kpi_canonical_family(name) or f'__name__:{name}'
-        if fam in merged:
+        family, measure = _kpi_measure_family(row)
+        group = (family or f'__name__:{name}',)
+        if family == 'compliance' and measure and measure.subject:
+            # Preserve known distinct populations when another family requires
+            # a legacy repair. Unresolved overlaps remain for the final gate.
+            group = (family, measure.framework_cohorts, measure.subject)
+        elif family in ('awareness_phishing', 'iam_mfa_pam') and measure:
+            group = (family, measure)
+        if group in merged:
             dropped.append(name)
-            if fam not in merged_fams and not fam.startswith('__name__:'):
-                merged_fams.append(fam)
+            if family and family not in merged_fams:
+                merged_fams.append(family)
             if cyber_registry_allowed:
-                merged[fam] = _pick_stronger_kpi_row(merged[fam], row, fam)
+                merged[group] = _pick_stronger_kpi_row(merged[group], row, family)
             else:
-                merged[fam] = _pick_stronger_kpi_row(
-                    merged[fam], row, f'__name__:{name}')
+                merged[group] = _pick_stronger_kpi_row(
+                    merged[group], row, f'__name__:{name}')
         else:
-            merged[fam] = row
-            order.append(fam)
+            merged[group] = row
 
     canonical_rows: List[Dict[str, str]] = []
-    for i, fam in enumerate(order, 1):
-        row = dict(merged[fam])
+    for i, (group, original_row) in enumerate(merged.items(), 1):
+        family = group[0]
+        row = dict(original_row)
         if (
-                fam in KPI_CANONICAL_REGISTRY
+                family in KPI_CANONICAL_REGISTRY
                 and cyber_registry_allowed
                 and str(lang or 'ar').lower().startswith('ar')):
-            row = _canonical_registry_row(fam, i, typed=typed)
+            row = _canonical_registry_row(family, i, typed=typed)
         else:
             row['num'] = str(i)
         try:
@@ -360,8 +437,8 @@ def repair_kpi_canonical_families(
                 formula_count += 1
 
     families_after = [
-        resolve_kpi_canonical_family(c[1] if len(c) > 1 else '')
-        for c in rows_after]
+        _kpi_measure_family(_kpi_row_cells_to_dict(cells))[0]
+        for cells in rows_after]
     families_after = [f for f in families_after if f]
     blockers: List[str] = []
     if dup_fams_after:
@@ -435,7 +512,8 @@ def _parse_kpi_rows(text: str) -> Tuple[List[str], List[List[str]]]:
             if rows:
                 break
             continue
-        cells = [c.strip() for c in ln.strip('|').split('|')]
+        # Retain Markdown escaping so existing repair callers can re-emit the cells.
+        cells = [c.strip() for c in re.split(r'(?<!\\)\|', ln.strip().strip('|'))]
         if cells and cells[0].isdigit():
             rows.append(cells)
     return lines, rows
@@ -530,7 +608,9 @@ def _sync_kpi_formula_appendix(text: str, *, lang: str = 'ar') -> str:
             source = cells[4] if len(cells) > 4 else '—'
             formula_lines.append(f'| {i} | {formula} | {source} |')
     out = main_blob.rstrip() + _formula_appendix_header(lang, rel32=rel32)
-    out += '\n' + '\n'.join(formula_lines)
+    # The appendix header already ends with a newline. A second newline here
+    # ends the Markdown table before its first data row in preview and export.
+    out += '\n'.join(formula_lines)
     if tail:
         out += '\n\n' + tail
     return out.rstrip() + '\n'

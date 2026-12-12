@@ -565,6 +565,7 @@ def _legacy_to_canonical_sections(
         phase: str = 'freeze',
         preserve_saved: bool = False,
         saved_route: str = 'docx',
+        provider_evidence_sections: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, CanonicalSection], Dict[str, str], List[str]]:
     """Build canonical sections. REL3.3 document-type compiler authority:
 
@@ -650,6 +651,17 @@ def _legacy_to_canonical_sections(
                 if compiled.legacy_sections:
                     sections_src = dict(compiled.legacy_sections)
                     synthetic_sections_created = True
+                if (compiled.document is not None
+                        and compiled.document.metadata.get('provider_table_authority')):
+                    # A malformed provider row may have been rejected while
+                    # the remaining rows still satisfy minimum row counts.
+                    # Keep that source rejection authoritative at freeze; the
+                    # accepted-row view is not evidence that the source passed.
+                    authority_blockers.extend(compiled.blocking_errors or [])
+                    if provider_evidence_sections is not None:
+                        provider_evidence_sections.extend(
+                            compiled.document.metadata.get('provider_evidence_sections') or [])
+
     except Exception:  # noqa: BLE001
         pass
     emit_rel33_document_type_compiler_authority({
@@ -693,6 +705,13 @@ def _legacy_to_canonical_sections(
     if raw_trace:
         sections['traceability'] = enrich_traceability_section(
             sections['traceability'], raw_trace)
+    if provider_evidence_sections:
+        # The legacy canonical table parser retains only the first schema per
+        # section. A source section can own multiple guide, factor, or threat tables.
+        evidence_keys = {'kpi_guides': 'kpis', 'confidence': 'confidence', 'environment': 'environment'}
+        complete = {key: sections_src[key] for evidence, key in evidence_keys.items()
+                    if evidence in provider_evidence_sections and key in sections_src}
+        sections.update(saved_source_canonical_sections(complete))
     return sections, sections_src, authority_blockers
 
 
@@ -762,6 +781,12 @@ def build_final_document_artifact(
     })
     backend.setdefault('selected_frameworks', fws)
     backend.setdefault('lang', lang)
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, REFERENCE_REQUIRED_KEY, SourceTraceabilityError,
+        bind_source_traceability_reference, validate_source_reference,
+    )
+    if REFERENCE_KEY in meta and REFERENCE_KEY not in backend:
+        backend[REFERENCE_KEY] = meta[REFERENCE_KEY]
     # REL3.3 — document-type-aware content propagation. For a risk artifact the
     # authoritative build must carry the COMPILED risk-native markdown. When the
     # legacy sections arrive empty (e.g. a frozen/authoritative build that lost
@@ -793,10 +818,11 @@ def build_final_document_artifact(
     # Refusal keeps the accepted text too. The compiler must not invent a
     # replacement document for a claim that is about to be blocked.
     keep_saved_source = preserve_saved or fidelity_refused
+    provider_evidence_sections = []
     canon_map, legacy_sections, _authority_blockers = _legacy_to_canonical_sections(
         legacy_sections, lang=lang, domain=domain, backend=backend,
         document_type=document_type, phase='build_final_document_artifact',
-        preserve_saved=keep_saved_source,
+        preserve_saved=keep_saved_source, provider_evidence_sections=provider_evidence_sections,
         saved_route='pdf' if '_saved_pdf_fidelity' in legacy_artifact else 'docx')
     canon_hash = compute_canonical_hash(canon_map)
     if not keep_saved_source and document_type != 'governance_model':
@@ -814,6 +840,24 @@ def build_final_document_artifact(
         lang=lang,
         document_type=document_type,
     )
+    if provider_evidence_sections:
+        quality['provider_evidence_sections'] = list(provider_evidence_sections)
+    if REFERENCE_KEY in backend:
+        reference = backend[REFERENCE_KEY] if isinstance(backend[REFERENCE_KEY], dict) else {}
+        reference_errors = validate_source_reference(
+            reference, legacy_sections, domain=domain, lang=lang,
+            document_type=document_type,
+            doc_subtype=meta.get('doc_subtype') or legacy_artifact.get('strategy_type') or 'technical',
+            selected_frameworks=fws)
+        if not reference_errors:
+            try:
+                reference = bind_source_traceability_reference(reference, legacy_sections)
+            except SourceTraceabilityError as exc:
+                reference_errors.extend(exc.errors)
+        quality[REFERENCE_KEY] = reference
+        quality[REFERENCE_REQUIRED_KEY] = True
+        quality['blocking_errors'] = list(dict.fromkeys(
+            (quality.get('blocking_errors') or []) + reference_errors))
     blockers.extend(quality.get('blocking_errors') or [])
     rel2 = ((legacy_artifact.get('diagnostics') or {}).get('rel2') or {})
     rel28 = rel2.get('rel28') or {}

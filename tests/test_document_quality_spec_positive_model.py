@@ -254,11 +254,27 @@ class StagingDqsRepairTests(unittest.TestCase):
                     for s in specs)
                 return hdr + body
 
-        repaired, reps = repair_document_quality_sections(
+        without_baseline, no_baseline_repairs = repair_document_quality_sections(
             {'vision': vision},
             lang='ar',
             backend={'app_module': _AppStub},
         )
+        self.assertIn('awareness_training',
+                      check_so_families_present(without_baseline.get('vision', ''))[0])
+        self.assertFalse(any('so_family_insert' in r for r in no_baseline_repairs))
+
+        baseline_calls = []
+        def legacy_baseline(sections, lang, frameworks):
+            baseline_calls.append((lang, frameworks))
+            return sections, {}
+
+        repaired, reps = repair_document_quality_sections(
+            {'vision': vision},
+            lang='ar',
+            backend={'app_module': _AppStub,
+                     'baseline_strategic_objectives': legacy_baseline},
+        )
+        self.assertEqual(baseline_calls, [('ar', [])])
         missing_after, _ = check_so_families_present(repaired.get('vision', ''))
         self.assertNotIn('awareness_training', missing_after)
         self.assertTrue(any('so_family_insert' in r for r in reps))

@@ -348,6 +348,7 @@ def _channel_defects(
         canonical_sections: Optional[Dict[str, str]] = None,
         docx_bytes: bytes = b'',
         domain: str = '',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     blob = text or ''
     dtype = str(document_type or 'strategy').strip().lower()
@@ -390,11 +391,11 @@ def _channel_defects(
         )
         if dtype in ('strategy', ''):
             substance_defects = run_rel31_content_substance_checks(
-                blob, route=route, pdf_bytes=pdf_bytes,
+                blob, route=route, pdf_bytes=pdf_bytes, docx_bytes=docx_bytes,
                 peer_row_counts=peer_row_counts,
                 canonical_kpis=canonical_kpis,
                 docx_reference=docx_reference,
-                domain=domain)
+                domain=domain, source_traceability_reference=source_traceability_reference)
     except Exception:  # noqa: BLE001
         substance_defects = []
     # REL3.3 — strategy-only visible drift families (KPI-main, roadmap
@@ -519,6 +520,7 @@ def validate_actual_export_evidence(
         hash_fn=None,
         selected_frameworks: Optional[Any] = None,
         strategy_id: Any = None,
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Validate visible text from actual export surfaces (not render model only)."""
     # REL36.5 — last-mile repair of the exact extracted evidence strings
@@ -650,7 +652,7 @@ def validate_actual_export_evidence(
             canonical_kpis=_canon_kpis,
             document_type=document_type,
             canonical_sections=canonical_sections,
-            domain=domain)
+            domain=domain, source_traceability_reference=source_traceability_reference)
         if preview_text else {})
     docx_def = (
         _channel_defects(
@@ -660,7 +662,7 @@ def validate_actual_export_evidence(
             document_type=document_type,
             canonical_sections=canonical_sections,
             docx_bytes=docx_bytes,
-            domain=domain)
+            domain=domain, source_traceability_reference=source_traceability_reference)
         if (docx_text or docx_bytes) else {})
     pdf_def = _channel_defects(
         pdf_text, route='pdf', pdf_bytes=pdf_bytes,
@@ -669,7 +671,7 @@ def validate_actual_export_evidence(
         docx_reference=docx_text,
         document_type=document_type,
         canonical_sections=canonical_sections,
-        domain=domain) if (pdf_text or pdf_bytes) else {}
+        domain=domain, source_traceability_reference=source_traceability_reference) if (pdf_text or pdf_bytes) else {}
 
     blocking: List[str] = []
     route_norm = normalize_route(route_name or '')
@@ -797,10 +799,12 @@ def validate_actual_export_evidence(
                 active_blob,
                 route=route_norm_emit,
                 pdf_bytes=pdf_bytes if route_norm_emit == 'pdf' else b'',
+                docx_bytes=docx_bytes if route_norm_emit == 'docx' else b'',
                 peer_row_counts=peer_row_counts,
                 docx_reference=docx_text if route_norm_emit == 'pdf' else '',
                 canonical_kpis=_canon_kpis,
                 domain=domain,
+                source_traceability_reference=source_traceability_reference,
             )
             emit_rel31_content_substance_evidence(substance_diag)
     except Exception:  # noqa: BLE001

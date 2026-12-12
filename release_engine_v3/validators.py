@@ -101,6 +101,7 @@ def validate_export_text(
         final_hash: str = '',
         selected_frameworks: Optional[Any] = None,
         strategy_id: Any = None,
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Route-bound evidence on actual extracted text."""
     gate = validate_actual_export_evidence(
@@ -120,6 +121,7 @@ def validate_export_text(
         canonical_sections=canonical_sections,
         selected_frameworks=selected_frameworks,
         strategy_id=strategy_id,
+        source_traceability_reference=source_traceability_reference,
     )
     # Prefix blockers with rel3 namespace for export routes
     rel3_blockers: List[str] = []

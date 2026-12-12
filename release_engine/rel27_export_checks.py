@@ -23,7 +23,8 @@ from release_engine.rendered_evidence_validator import (
 
 # Four Cyber pillars — accept canonical heading variants in exported text.
 REQUIRED_PILLAR_NAME_VARIANTS: Tuple[Tuple[str, ...], ...] = (
-    ('الحوكمة ونموذج التشغيل', 'حوكمة ونموذج التشغيل'),
+    ('الحوكمة ونموذج التشغيل', 'حوكمة ونموذج التشغيل',
+     'حوكمة الأمن السيبراني ونموذج التشغيل'),
     ('الحماية والكشف والاستجابة',),
     ('الهوية وحماية البيانات',),
     ('المرونة واستمرارية الأعمال',),
@@ -116,8 +117,101 @@ def _pillar_heading_present(blob: str) -> bool:
         'الركائز' in blob and 'استراتيج' in blob)
 
 
+# New semantic aliases require an explicit third-pillar heading. Historic
+# unnumbered catalog headings retain their established spelling and suffix.
+# Patterns operate on normalize_arabic_loose() output; they match nominal
+# titles, never arbitrary evidence scattered across narratives or table cells.
+_THIRD_ORDINAL = r'(?:3|٣|۳|الثالثه)'
+_IDENTITY = (
+    r'(?:(?:اداره|امن|حمايه|حوكمه) )?(?:الهويه|الهويات)'
+    r'(?: الرقميه)?(?: و(?:اداره |التحكم (?:في |ب))?'
+    r'(?:الوصول|النفاذ|الصلاحيات|صلاحيات الوصول|حقوق الوصول)(?: الامن)?)?'
+    r'(?: \(iam\))?'
+)
+_DATA_PROTECTION = (
+    r'(?:حمايه|امن) (?:البيانات|بيانات المنظمه)(?: الحساسه| الشخصيه)?'
+)
+_CONJUNCTION = r'(?: ?[،,] ?و? ?| و ?)'
+_THIRD_TITLE = re.compile(
+    rf'(?:{_IDENTITY}{_CONJUNCTION}{_DATA_PROTECTION}|'
+    rf'{_DATA_PROTECTION}{_CONJUNCTION}{_IDENTITY}|'
+    r'(?:حمايه|امن) (?:الهوي(?:ه|ات) (?:الرقميه )?والبيانات|البيانات والهوي(?:ه|ات)))'
+)
+_PILLAR_PREFIX = re.compile(
+    r'الركيزه(?: الاستراتيجيه)? (?:رقم )?([0-9٠-٩۰-۹]+|الثالثه) *[:：.–—-] *'
+)
+_PILLAR_FRAMEWORK_SUFFIX = re.compile(
+    r' *(?:[-–—] *|\()(?:(?:nca )?(?:dcc|ecc|ccc))(?: *[/،,&+] *(?:nca )?(?:dcc|ecc|ccc))*\)?$'
+)
+
+
+# MuPDF can return the mixed Arabic/numeric runs of a *single* heading as
+# ": <logical Arabic title>3 الركيزة". Reconstruct only that complete line.
+_PDF_PILLAR_LABEL_AT_END = re.compile(
+    r'[:：] *(?P<title>[^:：|\d]+?) *(?P<number>\d+) (?P<label>الركيزه(?: الاستراتيجيه)?)'
+)
+
+
+def is_identity_data_pillar_heading(line: str, *, flat_export: bool = False) -> bool:
+    """Recognize one complete, visible title without changing provider text."""
+    from release_engine_v3.rel33_pdf_evidence_norm import normalize_arabic_loose
+    title = normalize_arabic_loose(line).strip()
+    if title.startswith('### '):
+        title = title[4:].strip()
+    if title.startswith('**') and title.endswith('**'):
+        title = title[2:-2].strip()
+    title = _PILLAR_FRAMEWORK_SUFFIX.sub('', title).strip()
+    if flat_export and title.startswith((':', '：')):
+        visual = _PDF_PILLAR_LABEL_AT_END.fullmatch(title)
+        if visual:
+            title = f"{visual['label']} {visual['number']}: {visual['title'].strip()}"
+    prefix = _PILLAR_PREFIX.match(title)
+    if prefix:
+        return (re.fullmatch(_THIRD_ORDINAL, prefix[1]) is not None
+                and _THIRD_TITLE.fullmatch(title[prefix.end():]) is not None)
+    return title in ('الهويه وحمايه البيانات', 'اداره الهويه وحمايه البيانات')
+
+
+_FLAT_MAJOR = re.compile(
+    r'^(?:[0-9٠-٩۰-۹]+[.):-] *)?(الركائز(?: الاستراتيجية)?|البيئة التنظيمية(?: والتهديدات)?|'
+    r'تحليل الفجوات|خارطة الطريق(?: التنفيذية)?|مؤشرات الأداء(?: الرئيسية)?|'
+    r'تقييم الثقة(?: والمخاطر)?|نموذج الحوكمة|مصفوفة التتبع)$'
+)
+_PDF_FRAMEWORK_PREFIX = re.compile(r'^(?:NCA\s+)?(?:DCC|CCC|ECC)\s*[—–-]\s*', re.I)
+
+
+def _identity_data_export_heading_present(blob: str) -> bool:
+    """Read heading lines from Markdown, or visible title lines from flat exports."""
+    lines = (blob or '').splitlines()
+    markdown = any(line.startswith('### ') for line in lines)
+    structured = any(line.startswith('## ') for line in lines)
+    in_pillars = not structured
+    for line in lines:
+        if line.startswith('## '):
+            in_pillars = 'ركائز' in line
+            continue
+        if not structured:
+            major = _FLAT_MAJOR.fullmatch(line.strip())
+            if major:
+                in_pillars = 'ركائز' in major[1]
+                continue
+        if not in_pillars or (markdown and not line.startswith('### ')):
+            continue
+        if not markdown:
+            # PDF bidi layout can move a Latin framework suffix before
+            # its Arabic title while retaining both in reading order.
+            line = _PDF_FRAMEWORK_PREFIX.sub('', line.strip())
+        if is_identity_data_pillar_heading(line, flat_export=not markdown):
+            return True
+        if not markdown and is_identity_data_pillar_heading(line[::-1]):
+            return True
+    return False
+
+
 def _pillar_variant_present(blob: str, variants: Tuple[str, ...]) -> bool:
     """True when any variant appears (incl. PDF reversed Arabic)."""
+    if variants == REQUIRED_PILLAR_NAME_VARIANTS[2]:
+        return _identity_data_export_heading_present(blob)
     if any(v in (blob or '') for v in variants):
         return True
     try:

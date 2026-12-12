@@ -414,7 +414,9 @@ class TestSynthesizePillarsDepthAIRepair(unittest.TestCase):
                            org_name='', sector='', maturity='',
                            generation_mode='consulting',
                            diagnostic_context='', validation_error='',
-                           min_rows=None, org_structure_is_none=False):
+                           min_rows=None, org_structure_is_none=False,
+                           request_context=None):
+            captured['request_context'] = request_context
             captured['section_key'] = section_key
             captured['validation_error'] = validation_error
             captured['org_structure_is_none'] = org_structure_is_none
@@ -442,6 +444,8 @@ class TestSynthesizePillarsDepthAIRepair(unittest.TestCase):
             _APP.get_strategy_domain_context = orig_dctx
 
         self.assertEqual(captured.get('section_key'), 'pillars')
+        self.assertEqual(captured.get('request_context'),
+                         {'generation_mode': 'consulting'})
         ve = captured.get('validation_error', '') or ''
         # ``validation_error`` must surface the per-pillar initiative
         # floor so the AI receives the correct repair signal.

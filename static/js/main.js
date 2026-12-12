@@ -332,18 +332,25 @@ const Progress = {
     },
 
     _interval: null,
+    _hideTimeout: null,
 
     /**
      * Show the AI progress overlay for a specific document type.
      * @param {string} docType  'strategy'|'audit'|'policy'|'procedure'|'risk'|null
      * @param {boolean} isRtl   true when UI is Arabic
      */
-    show(docType, isRtl) {
+    show(docType, isRtl, options) {
+        options = options || {};
+        if (this._interval) { clearInterval(this._interval); this._interval = null; }
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
         const el = document.getElementById('loading');
         if (!el) return;
 
         const cfg = this._config[docType] || this._config.default;
-        const steps = isRtl ? cfg.steps_ar : cfg.steps;
+        const steps = options.manual && docType === 'strategy'
+            ? (isRtl ? ['إعداد الطلب', 'إنشاء المحتوى', 'مراجعة الجودة', 'حفظ الوثيقة']
+                : ['Preparing request', 'Generating content', 'Reviewing quality', 'Saving document'])
+            : (isRtl ? cfg.steps_ar : cfg.steps);
         const timings = cfg.timings;
 
         // Render stage list
@@ -357,15 +364,21 @@ const Progress = {
         // Reset bar
         const fill = document.getElementById('progress-bar-fill');
         const pct  = document.getElementById('progress-percent');
-        if (fill) { fill.style.animation = 'none'; fill.offsetHeight; fill.style.animation = ''; }
+        if (fill) {
+            fill.style.animation = 'none';
+            fill.style.width = '0%';
+            fill.offsetHeight;
+            if (!options.manual) fill.style.animation = '';
+        }
         if (pct)  pct.textContent = '0%';
 
         el.classList.add('active');
+        // Server-driven operations own their progress and stage updates.
+        if (options.manual) return;
 
         // Simulate progress
         let prog = 0;
         let stageIdx = 0;
-        if (this._interval) clearInterval(this._interval);
         this._interval = setInterval(() => {
             if (prog < 92) {
                 prog += (prog < 30 ? 2 : prog < 60 ? 1.2 : 0.5);
@@ -383,10 +396,17 @@ const Progress = {
         }, 350);
     },
 
-    hide() {
+    hide(options) {
+        options = options || {};
         if (this._interval) { clearInterval(this._interval); this._interval = null; }
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
         const el = document.getElementById('loading');
         if (!el) return;
+        // Failure or a handoff to background polling is not completion.
+        if (options.complete === false) {
+            el.classList.remove('active');
+            return;
+        }
         const fill = document.getElementById('progress-bar-fill');
         const pct  = document.getElementById('progress-percent');
         if (fill) fill.style.width = '100%';
@@ -396,7 +416,10 @@ const Progress = {
         if (stageList) stageList.querySelectorAll('li').forEach(s => {
             s.classList.remove('active'); s.classList.add('done');
         });
-        setTimeout(() => { el.classList.remove('active'); }, 400);
+        this._hideTimeout = setTimeout(() => {
+            el.classList.remove('active');
+            this._hideTimeout = null;
+        }, 400);
     }
 };
 
@@ -410,17 +433,46 @@ const Progress = {
 // — no changes needed in domain.html or any other template.
 // ============================================================================
 
+function joinDetachedTableBody(md) {
+    // Older saved Formula appendices contain a blank line between the table
+    // delimiter and the first numbered row. Join only that unambiguous break;
+    // preserve cell text, separate tables, prose and fenced code verbatim.
+    var lines = md.split('\n');
+    var out = [];
+    var fence = '';
+    function cells(line) {
+        var text = (line || '').trim();
+        if (text.charAt(0) !== '|' || text.charAt(text.length - 1) !== '|') return [];
+        return text.slice(1, -1).replace(/\\\|/g, '\u0000').split('|').map(function (c) { return c.trim(); });
+    }
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+        if (marker) {
+            if (!fence) fence = marker[1].charAt(0);
+            else if (fence === marker[1].charAt(0)) fence = '';
+        }
+        if (!fence && !line.trim() && out.length >= 2) {
+            var delimiter = cells(out[out.length - 1]);
+            var header = cells(out[out.length - 2]);
+            var next = i + 1;
+            while (next < lines.length && !lines[next].trim()) next++;
+            var row = cells(lines[next]);
+            if (delimiter.length >= 2 && header.length === delimiter.length
+                    && delimiter.every(function (c) { return /^:?-{3,}:?$/.test(c); })
+                    && row.length === header.length && /^[0-9\u0660-\u0669]+$/.test(row[0])) {
+                i = next - 1;
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    return out.join('\n');
+}
+
 /**
- * removeMidTableSeparators(md)
- *
- * State-machine pass that removes duplicate |---|---| rows inside tables.
- * The AI frequently repeats the separator row every 2-3 data rows.
- * marked.js ends the table at the first mid-table separator, making all
- * subsequent rows render as raw pipe text.
- *
- * Rule: within a table block, keep ONLY the first separator row (which
- * follows the header). Drop every subsequent separator row.
- * A table block ends when a blank line or non-pipe line is encountered.
+ * Remove repeated delimiter rows within a continuous pipe-table block.
+ * Keep its first delimiter; a blank or non-pipe line ends the block.
  */
 function removeMidTableSeparators(md) {
     var lines = md.split('\n');
@@ -648,6 +700,9 @@ function preprocessGRCMarkdown(md) {
 
     // ── 1. Normalise line endings ──────────────────────────────────────────
     md = md.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    // Repair the historical header/body break without rewriting saved content.
+    md = joinDetachedTableBody(md);
 
     // ── A0. Extract phase labels embedded in table cells ─────────────────
     // MUST run before step A so removeMidTableSeparators sees the blank-line

@@ -12,6 +12,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from release_engine.rel27_export_checks import (
+    REQUIRED_PILLAR_NAME_VARIANTS,
+    is_identity_data_pillar_heading,
     ROADMAP_FAMILIES,
     check_kpi_canonical,
     check_roadmap_coverage,
@@ -168,6 +170,8 @@ GENERIC_RISK_TREATMENTS = (
 )
 
 MIN_PILLAR_DESC_WORDS = 8
+MIN_PILLAR_INITIATIVES = 3
+MAX_PILLAR_INITIATIVES = 5
 MIN_RISK_TREATMENT_WORDS = 8
 MIN_ROADMAP_ROWS = 10
 MAX_ROADMAP_ROWS = 14
@@ -332,13 +336,26 @@ def check_pillar_generic_outputs(blob: str) -> List[str]:
     return list(dict.fromkeys(shallow))[:12]
 
 
+def _kpi_inspection_cells(bound):
+    """Use the named compiler fields in the same layout as the historical inspection data."""
+    keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'frequency', 'owner')
+    return [[row[key] for key in keys] for _, row in bound]
+
+
 def _parse_canonical_kpi_rows(canonical_kpis: str) -> List[List[str]]:
     """Parse KPI markdown rows from canonical section (not flat export text)."""
     from release_engine.kpi_model import _parse_kpi_rows
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
 
     raw = (canonical_kpis or '').strip()
     if not raw:
         return []
+    # The typed provider schema binds by column name. A localized type or
+    # an escaped pipe is data, not a reason to shift the formula or source.
+    # The seven-cell inspection layout is shared with older untyped exports.
+    _, bound, errors = _canonicalize_provider_tables(raw, 'kpi_main', lang='ar', preserve_row_numbers=True)
+    if bound and not errors:
+        return _kpi_inspection_cells(bound)
     _lines, rows = _parse_kpi_rows(raw)
     if rows:
         return rows
@@ -363,6 +380,36 @@ def _metric_tag_row_count(section_text: str, tag: str) -> int:
         if tag in ((cells[1] if len(cells) > 1 else '') or '').upper())
 
 
+def _kpi_duplicate_codes(rows):
+    from release_engine.kpi_model import _duplicate_kpi_families_from_rows, _kpi_row_cells_to_dict
+
+    dup_fams, _ = _duplicate_kpi_families_from_rows(rows)
+    canon_dupes: List[str] = []
+    for fam in dup_fams:
+        if fam == 'soc_mttd':
+            canon_dupes.append('duplicate_mttd')
+        elif fam == 'incident_response_mttr':
+            canon_dupes.append('duplicate_mttr')
+        else:
+            canon_dupes.append(f'duplicate_{fam}')
+    name_targets: Dict[str, List[str]] = {}
+    for cells in rows:
+        row = _kpi_row_cells_to_dict(cells)
+        name = row['name'].strip()
+        if name:
+            name_targets.setdefault(name, []).append(row['target'].strip())
+    for name, targets in name_targets.items():
+        if len(targets) > 1:
+            if not canon_dupes:
+                canon_dupes.append('duplicate_metric_labels')
+            uniq = {t for t in targets if t}
+            if len(uniq) > 1:
+                canon_dupes.append('conflicting_kpi_targets')
+    if not canon_dupes:
+        return []
+    return list(dict.fromkeys(canon_dupes))
+
+
 def check_duplicate_metric_labels(
         blob: str,
         *,
@@ -372,36 +419,13 @@ def check_duplicate_metric_labels(
     from release_engine.kpi_model import (
         _duplicate_kpi_families_from_rows,
         _parse_kpi_rows,
-        resolve_kpi_canonical_family,
     )
     from release_engine.rel27_export_checks import parse_flat_professional_kpi_cards
 
     section = flat_kpi_kri_section_blob(blob) or blob or ''
     canon_rows = _parse_canonical_kpi_rows(canonical_kpis)
     if canon_rows:
-        dup_fams, dup_labels = _duplicate_kpi_families_from_rows(canon_rows)
-        canon_dupes: List[str] = []
-        for fam in dup_fams:
-            if fam == 'soc_mttd':
-                canon_dupes.append('duplicate_mttd')
-            elif fam == 'incident_response_mttr':
-                canon_dupes.append('duplicate_mttr')
-            else:
-                canon_dupes.append(f'duplicate_{fam}')
-        name_targets: Dict[str, List[str]] = {}
-        for cells in canon_rows:
-            name = (cells[1] if len(cells) > 1 else '').strip()
-            target = (cells[2] if len(cells) > 2 else '').strip()
-            if name:
-                name_targets.setdefault(name, []).append(target)
-        for name, targets in name_targets.items():
-            if len(targets) > 1:
-                uniq = {t for t in targets if t}
-                if len(uniq) > 1:
-                    canon_dupes.append('conflicting_kpi_targets')
-        if not canon_dupes:
-            return []
-        return list(dict.fromkeys(canon_dupes))
+        return _kpi_duplicate_codes(canon_rows)
     _lines, rows = _parse_kpi_rows(section)
     if not rows and blob:
         _lines, rows = _parse_kpi_rows(blob)
@@ -606,6 +630,61 @@ def _so_target_has_scope(target: str, timeframe: str = '') -> bool:
     return False
 
 
+_SO_FRAMEWORK_CODE = r'(?:(?:NCA[ _-]*)?(?:ECC|DCC|CCC))(?![A-Za-z0-9])'
+_SO_QUALIFIER = re.compile(
+    r'(?:وفق(?:اً|ًا|ا)?(?:\s+ل)?|بموجب|تماشياً مع|تماشيا مع|بما يتوافق مع|طبقاً ل|طبقا ل|'
+    r'in accordance with|under|aligned with)\s*'
+    r'(?:(?:ضوابط|متطلبات|إطار|معيار|controls?|requirements?)\s+)*'
+    + _SO_FRAMEWORK_CODE + r'(?:\s*(?:و|/|،|,|and)\s*' + _SO_FRAMEWORK_CODE + r')*'
+    r'|\(\s*' + _SO_FRAMEWORK_CODE + r'\s*\)', re.I)
+
+
+# Match a security outcome on the data itself, not just the name of DCC.
+# Anchor the action at the start so compliance titles mentioning these
+# capabilities as evidence cannot pass as a separate objective.
+_DCC_OPERATIONAL_TITLE = re.compile(
+    r'^\s*(?:(?:رفع|تحسين|زيادة|تحقيق|ضمان|توسيع|تعزيز)\s+'
+    r'(?:(?:نسبة|تغطية|تطبيق|مستوى|فاعلية|فعالية)\s+)*)?'
+    r'(?:(?:تصنيف|تشفير|حماية|تأمين)\s+(?:(?:وجرد|وتصنيف|وتشفير)\s+)?'
+    r'(?:البيانات|مجموعات البيانات|نسخ البيانات)|'
+    r'(?:منع|خفض|تقليل|الحد من)\s+(?:حالات\s+)?تسرب\s+البيانات)'
+    r'(?=\s|[،,:؛()–—-]|$)'
+)
+_DCC_GENERIC_COMPLIANCE_TITLE = re.compile(
+    r'\bcompliance\b|(?:^|\s)(?:ال)?(?:امتثال|التزام)(?:\s|[،,:؛()]|$)', re.I)
+
+def _objective_family(name):
+    """A framework qualification is not the outcome named by an objective."""
+    from cyber_board_ready_prcy88 import _detect_so_family, PRCY88_SO_FAMILY_TOKENS
+    original = _detect_so_family(name)
+    if (_DCC_OPERATIONAL_TITLE.search(name)
+            and not _DCC_GENERIC_COMPLIANCE_TITLE.search(_SO_QUALIFIER.sub(' ', name))):
+        return 'data_protection_dcc'
+    if (original != 'compliance_ecc_dcc' or not re.search(r'[ء-ي]', name)
+            or not _SO_QUALIFIER.search(name)):
+        return original
+    principal = _SO_QUALIFIER.sub(' ', name).strip()
+    # A compliance objective may name SOC, IAM, or another source of
+    # verification. Its regulatory outcome remains the primary objective.
+    if _detect_so_family(principal) == 'compliance_ecc_dcc':
+        return original
+    matched = set()
+    for family, tokens in PRCY88_SO_FAMILY_TOKENS.items():
+        if family == 'compliance_ecc_dcc':
+            continue
+        for token in tokens:
+            if token.isascii():
+                found = re.search(r'(?<![a-z0-9])' + re.escape(token) + r'(?![a-z0-9])', principal, re.I)
+            else:
+                found = token in principal
+            if found:
+                matched.add(family)
+                break
+    if len(matched) == 1:
+        return matched.pop()
+    return None
+
+
 def check_strategic_objectives_positive_model(
         vision: str,
         *,
@@ -637,13 +716,11 @@ def check_strategic_objectives_positive_model(
     if dcode != 'cyber':
         return list(dict.fromkeys(defects))[:12]
 
-    from cyber_board_ready_prcy88 import _detect_so_family
-
     family_hits: Dict[str, int] = {}
     for row in rows:
         obj = row.get('objective') or ''
         target = row.get('target') or ''
-        prcy = _detect_so_family(obj)
+        prcy = _objective_family(obj)
         if prcy:
             spec = _PRCY88_SO_TO_SPEC.get(prcy)
             if spec:
@@ -659,7 +736,8 @@ def check_strategic_objectives_positive_model(
 def check_so_families_present(
         vision: str,
         *,
-        domain: str = 'cyber') -> Tuple[List[str], Dict[str, bool]]:
+        domain: str = 'cyber',
+        require_named_outcomes: bool = False) -> Tuple[List[str], Dict[str, bool]]:
     """Positive SO family coverage (domain-aware)."""
     from release_engine_v3.domain_codes import normalize_domain_code
     from release_engine_v3.rel32_registries import resolve_strategic_objective_registry
@@ -677,14 +755,15 @@ def check_so_families_present(
     from cyber_board_ready_prcy88 import (
         PRCY88_SO_FAMILIES,
         PRCY88_SO_FAMILY_TOKENS,
-        _detect_so_family,
     )
 
     present: Dict[str, bool] = {f: False for f in REQUIRED_SO_FAMILIES}
     for obj in _parse_vision_objective_cells(vision):
-        prcy = _detect_so_family(obj)
+        prcy = _objective_family(obj)
         if prcy and prcy in _PRCY88_SO_TO_SPEC:
             present[_PRCY88_SO_TO_SPEC[prcy]] = True
+    if require_named_outcomes:
+        return [family for family, found in present.items() if not found], present
     blob = vision or ''
     for prcy in PRCY88_SO_FAMILIES:
         spec = _PRCY88_SO_TO_SPEC.get(prcy)
@@ -703,23 +782,63 @@ def check_so_families_present(
 
 
 def _parse_pillar_initiative_rows(chunk: str) -> List[Dict[str, str]]:
+    from release_engine_v3.rel32_table_schema_binding import bind_table_row
+
     rows: List[Dict[str, str]] = []
-    in_table = False
-    for ln in (chunk or '').splitlines():
-        if 'المبادرة' in ln:
-            in_table = True
+    lines = (chunk or '').splitlines()
+    header = None
+    separator = re.compile(r'^\|[\s:|\-]+\|$')
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line.startswith('|'):
+            header = None
             continue
-        if in_table and ln.strip().startswith('|') and '---' not in ln:
-            cells = [c.strip() for c in ln.strip('|').split('|')]
-            if len(cells) < 2 or cells[0] in ('المبادرة', ''):
-                continue
-            rows.append({
-                'initiative': cells[0],
-                'description': cells[1] if len(cells) > 1 else '',
-                'output': cells[2] if len(cells) > 2 else '',
-                'owner': cells[3] if len(cells) > 3 else '',
-            })
+        if separator.fullmatch(line):
+            continue
+        cells = [cell.strip() for cell in line.strip('|').split('|')]
+        if index + 1 < len(lines) and separator.fullmatch(lines[index + 1].strip()):
+            # A new table always replaces the active header, including a
+            # non-initiative companion table adjacent to the main table.
+            _, missing = bind_table_row(cells, [''] * len(cells), 'pillar_initiatives')
+            header = cells if not {'initiative', 'description'}.intersection(missing) else None
+            continue
+        if header is None:
+            continue
+        bound, _ = bind_table_row(header, cells, 'pillar_initiatives')
+        if bound['initiative'] in ('', '—'):
+            continue
+        rows.append({
+            'initiative': bound['initiative'],
+            'description': bound['description'],
+            'output': bound['deliverable'],
+            'owner': bound['owner'],
+        })
     return rows
+
+
+def _cyber_pillar_title(heading: str) -> Optional[str]:
+    """Resolve the same full capability names accepted in rendered documents."""
+    for canonical, variants in zip(REQUIRED_PILLAR_TITLES, REQUIRED_PILLAR_NAME_VARIANTS):
+        if variants == REQUIRED_PILLAR_NAME_VARIANTS[2]:
+            if is_identity_data_pillar_heading(heading):
+                return canonical
+            continue
+        if any(variant in heading for variant in variants):
+            return canonical
+    return None
+
+
+def missing_cyber_pillar_numbers(pillars: str) -> List[int]:
+    text = pillars or ''
+    major = list(re.finditer(r'^##[ \t]+([^\n]+)', text, re.MULTILINE))
+    if major:
+        text = '\n'.join(
+            text[head.end():major[i + 1].start() if i + 1 < len(major) else len(text)]
+            for i, head in enumerate(major) if 'ركائز' in head[1] or 'pillar' in head[1].lower())
+    headings = re.findall(r'^###[ \t]+[^\n]+', text, re.MULTILINE)
+    present = {_cyber_pillar_title(heading) for heading in headings}
+    return [index for index, title in enumerate(REQUIRED_PILLAR_TITLES, 1)
+            if title not in present]
 
 
 def check_pillar_positive_model(
@@ -735,11 +854,7 @@ def check_pillar_positive_model(
         if not chunk.strip().startswith('###'):
             continue
         title_line = chunk.splitlines()[0]
-        cap_family = None
-        for key, fam in _PILLAR_HEADING_FAMILY.items():
-            if key in title_line:
-                cap_family = fam
-                break
+        cap_family = _PILLAR_HEADING_FAMILY.get(_cyber_pillar_title(title_line))
         if dcode == 'cyber' and not cap_family:
             defects.append(f'pillar_missing_capability_family:{title_line[:40]}')
         body = '\n'.join(
@@ -757,7 +872,7 @@ def check_pillar_positive_model(
         # Non-cyber: per-chunk NCA ECC/DCC mapping is not required. Domain
         # frameworks are validated at section level below (and by isolation).
         inits = _parse_pillar_initiative_rows(chunk)
-        if len(inits) < 3 or len(inits) > 5:
+        if len(inits) < MIN_PILLAR_INITIATIVES or len(inits) > MAX_PILLAR_INITIATIVES:
             defects.append(f'pillar_initiative_count_invalid:{len(inits)}')
         for row in inits:
             if _arabic_word_count(row['description']) < MIN_PILLAR_DESC_WORDS:
@@ -806,8 +921,16 @@ def check_risk_register_schema(
     defects: List[str] = []
     lines, hdr, rows = _parse_risk_rows(confidence or '')
     treat_idx = 4
+    risk_idx, owner_idx = 1, None
     if hdr >= 0:
-        treat_idx = _treatment_col_idx(lines[hdr])
+        from release_engine_v3.rel32_compiler import _provider_column_indices, _provider_table_cells
+        from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+        named = _provider_column_indices(
+            _provider_table_cells(lines[hdr]), REL32_TABLE_SCHEMAS['risk_register']['columns'])
+        if named:
+            risk_idx, treat_idx, owner_idx = named[1], named[4], named[5]
+        else:
+            treat_idx = _treatment_col_idx(lines[hdr])
     treatments: List[Dict[str, str]] = []
     if not rows:
         treatments = _parse_flat_risk_register(confidence or '')
@@ -819,10 +942,12 @@ def check_risk_register_schema(
     seen_treatments: Dict[str, int] = {}
     if rows:
         for cells in rows:
-            risk = cells[1] if len(cells) > 1 else (cells[0] if cells else '')
+            risk = cells[risk_idx] if len(cells) > risk_idx else (cells[0] if cells else '')
             treatment = cells[treat_idx] if len(cells) > treat_idx else ''
             owner = ''
-            if 'المالك' in treatment:
+            if owner_idx is not None and len(cells) > owner_idx and cells[owner_idx]:
+                owner = cells[owner_idx]
+            elif 'المالك' in treatment:
                 owner = treatment.split('المالك', 1)[-1].strip(' :：-')
             elif len(cells) > treat_idx + 1:
                 owner = cells[treat_idx + 1]
@@ -1132,20 +1257,22 @@ def _evaluate_visible_route(
         *,
         route: str,
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         peer_row_counts: Optional[Dict[str, int]] = None,
         docx_reference: str = '',
         canonical_kpis: str = '',
         domain: str = '',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     from release_engine.arabic_language_gate import repair_rel3_arabic_canonical_text
     blob = repair_rel3_arabic_canonical_text(blob or '')
     docx_reference = repair_rel3_arabic_canonical_text(docx_reference or '')
     substance = evaluate_content_substance(
-        blob, route=route, pdf_bytes=pdf_bytes,
+        blob, route=route, pdf_bytes=pdf_bytes, docx_bytes=docx_bytes,
         peer_row_counts=peer_row_counts,
         docx_reference=docx_reference,
         canonical_kpis=canonical_kpis,
-        domain=domain)
+        domain=domain, source_traceability_reference=source_traceability_reference)
     pillar_dupes = check_pillar_duplicate_narratives(blob)
     pillar_generic = check_pillar_generic_outputs(blob)
     dup_metrics = check_duplicate_metric_labels(
@@ -1248,7 +1375,7 @@ def _evaluate_visible_route(
 def _evaluate_canonical_sections(
         sections: Dict[str, str],
         *,
-        domain: str = 'cyber') -> Dict[str, Any]:
+        domain: str = 'cyber', source_traceability_reference=None) -> Dict[str, Any]:
     """Positive model on canonical section markdown (pre-export)."""
     blob = '\n\n'.join(
         str(v) for v in (sections or {}).values() if isinstance(v, str))
@@ -1282,8 +1409,7 @@ def _evaluate_canonical_sections(
     from release_engine_v3.domain_codes import normalize_domain_code as _ndc
     _dcode = _ndc(str(domain or ''), default='cyber')
     if _dcode == 'cyber':
-        pillar_titles_found = sum(
-            1 for t in REQUIRED_PILLAR_TITLES if t in pillars)
+        pillar_titles_found = len(REQUIRED_PILLAR_TITLES) - len(missing_cyber_pillar_numbers(pillars))
         pillar_defects = check_pillar_positive_model(pillars, domain=_dcode)
         pillars_ok = pillar_titles_found >= 4 and not pillar_defects
         if pillar_titles_found < 4:
@@ -1352,7 +1478,20 @@ def _evaluate_canonical_sections(
         'risk_count': len(risk_treatments),
     }
 
-    if _dcode == 'cyber':
+    if source_traceability_reference is not None:
+        from release_engine_v3.pr146_source_traceability import (
+            validate_source_reference, validate_source_traceability,
+        )
+        trace_bad = validate_source_reference(source_traceability_reference, sections, domain=_dcode)
+        if not trace_bad:
+            trace_bad = validate_source_traceability(
+                source_traceability_reference, (sections or {}).get('traceability', ''))
+        trace_ok = not trace_bad
+        trace_report = ([dict(row, passed=trace_ok) for row in
+                         source_traceability_reference.get('expected_rows', [])]
+                        if isinstance(source_traceability_reference, dict) else [])
+        blockers.extend(trace_bad)
+    elif _dcode == 'cyber':
         trace_bad = check_traceability_bad_mappings(blob)
         trace_report = build_traceability_mapping_report(blob, domain=_dcode)
         trace_ok = not trace_bad
@@ -1407,7 +1546,9 @@ def evaluate_document_quality(
         extracted_docx_text: str = '',
         extracted_pdf_text: str = '',
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         domain: str = 'cyber',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Single authority compiler for strategy document quality."""
     from release_engine_v3.domain_codes import normalize_domain_code
@@ -1419,20 +1560,56 @@ def evaluate_document_quality(
         elif isinstance(canonical_artifact, dict):
             sections.update(dict(canonical_artifact.get('sections') or {}))
 
-    canonical_eval = _evaluate_canonical_sections(sections, domain=dcode)
+    if source_traceability_reference is None and canonical_artifact is not None:
+        from release_engine_v3.pr146_source_traceability import source_traceability_from_artifact
+        source_traceability_reference = source_traceability_from_artifact(canonical_artifact)
+    source_scope_errors = []
+    if source_traceability_reference is not None and canonical_artifact is not None:
+        from release_engine_v3.pr146_source_traceability import validate_source_reference
+        scope = {}
+        for field, argument in (
+                ('domain', 'domain'), ('language', 'lang'),
+                ('document_type', 'document_type'), ('strategy_type', 'doc_subtype'),
+                ('selected_frameworks', 'selected_frameworks')):
+            if isinstance(canonical_artifact, dict):
+                if field not in canonical_artifact:
+                    continue
+                value = canonical_artifact[field]
+            elif hasattr(canonical_artifact, field):
+                value = getattr(canonical_artifact, field)
+            else:
+                continue
+            # A present but empty artifact field cannot borrow its identity
+            # from the reference. Compiler calls without an artifact retain
+            # their explicit, server-validated context.
+            scope[argument] = value if value is not None else (
+                [] if argument == 'selected_frameworks' else '')
+        if 'domain' in scope:
+            scope['domain'] = normalize_domain_code(scope['domain'], default='')
+        source_scope_errors = validate_source_reference(
+            source_traceability_reference, sections, **scope)
+        if source_scope_errors:
+            # Keep the source-aware path fail-closed for canonical and visible
+            # checks. None would incorrectly enable the legacy fallback.
+            source_traceability_reference = {}
+    canonical_eval = _evaluate_canonical_sections(
+        sections, domain=dcode, source_traceability_reference=source_traceability_reference)
     canonical_kpis = (sections or {}).get('kpis', '') or ''
 
     peer_counts: Dict[str, int] = {}
     route_evidence: Dict[str, Any] = {}
     if extracted_preview_text.strip():
         route_evidence['preview'] = _evaluate_visible_route(
-            extracted_preview_text, route='preview', domain=dcode)
+            extracted_preview_text, route='preview', domain=dcode,
+            source_traceability_reference=source_traceability_reference)
         peer_counts['preview'] = route_evidence['preview'].get(
             'roadmap_visible_row_count') or 0
     if extracted_docx_text.strip():
         route_evidence['docx'] = _evaluate_visible_route(
             extracted_docx_text, route='docx',
-            peer_row_counts=peer_counts, domain=dcode)
+            docx_bytes=docx_bytes,
+            peer_row_counts=peer_counts, domain=dcode,
+            source_traceability_reference=source_traceability_reference)
         peer_counts['docx'] = route_evidence['docx'].get(
             'roadmap_visible_row_count') or 0
     if extracted_pdf_text.strip() or pdf_bytes:
@@ -1441,7 +1618,7 @@ def evaluate_document_quality(
             pdf_bytes=pdf_bytes,
             peer_row_counts=peer_counts,
             docx_reference=extracted_docx_text,
-            domain=dcode)
+            domain=dcode, source_traceability_reference=source_traceability_reference)
         peer_counts['pdf'] = route_evidence['pdf'].get(
             'roadmap_visible_row_count') or 0
 
@@ -1455,12 +1632,13 @@ def evaluate_document_quality(
                 text,
                 route=route_name,
                 pdf_bytes=pdf_bytes if route_name == 'pdf' else b'',
+                docx_bytes=docx_bytes if route_name == 'docx' else b'',
                 peer_row_counts=peer_counts,
                 docx_reference=extracted_docx_text,
                 canonical_kpis=canonical_kpis,
-                domain=dcode)
+                domain=dcode, source_traceability_reference=source_traceability_reference)
 
-    blocking: List[str] = list(canonical_eval.get('blocking_errors') or [])
+    blocking: List[str] = source_scope_errors + list(canonical_eval.get('blocking_errors') or [])
     for route, ev in route_evidence.items():
         if not ev.get('content_substance_passed'):
             for err in ev.get('blocking_errors') or []:

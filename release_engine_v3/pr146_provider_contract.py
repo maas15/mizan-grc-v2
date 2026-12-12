@@ -1,0 +1,473 @@
+"""Prompt instructions from the existing CCC provider validation contract.
+
+This module supplies structure, counts and early sufficiency decisions only.
+It never creates strategy rows, changes accepted text or dispatches a provider.
+The final compiler, DQS, guide and source-preservation gates remain authoritative.
+"""
+
+from __future__ import annotations
+
+from release_engine_v3.domain_codes import normalize_domain_code
+from release_engine_v3.document_quality_spec import (
+    MAX_RISKS,
+    MIN_RISKS,
+    MIN_RISK_TREATMENT_WORDS,
+    MAX_SO_OBJECTIVES,
+    MAX_PILLAR_INITIATIVES,
+    MAX_ROADMAP_ROWS,
+    MIN_PILLAR_DESC_WORDS,
+    MIN_PILLAR_INITIATIVES,
+    MIN_ROADMAP_ROWS,
+    REQUIRED_PILLAR_TITLES,
+    REQUIRED_KPI_FAMILIES,
+    REQUIRED_SO_FAMILIES,
+    check_so_families_present,
+    check_pillar_positive_model,
+    missing_cyber_pillar_numbers,
+    _kpi_duplicate_codes,
+    _kpi_inspection_cells,
+    check_kpi_row_schema,
+    check_kpi_semantic_defects,
+    check_roadmap_coverage,
+    check_strategic_objectives_positive_model,
+)
+from release_engine_v3.rel32_compiler import (
+    PROVIDER_SECTION_MIN_ROWS,
+    PROVIDER_SECTION_SCHEMAS,
+    _canonicalize_provider_tables,
+    _provider_table_authority_enabled,
+    validate_provider_strategy_sections,
+)
+from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
+from release_engine_v3.rel32_registries import resolve_roadmap_families
+
+
+_ROW_UNITS_AR = {
+    'vision': 'صفوف أهداف استراتيجية مستقلة',
+    'pillars': 'صفوف مبادرات إجمالاً عبر جداول الركائز، وليس عدد الركائز',
+    'gaps': 'صفوف تحليل جوهرية، تشمل الفجوات المثبتة ومسائل التحقق المطلوبة',
+    'roadmap': 'صفوف مبادرات تنفيذية إجمالاً عبر مراحل خارطة الطريق',
+    'kpis': 'صفوف مؤشرات أداء مستقلة',
+    'governance': 'صفوف أدوار ومسؤوليات حوكمة',
+    'traceability': 'صفوف ربط الأطر بالمبادرات',
+}
+
+_SO_FAMILY_LABELS_AR = {
+    'governance_ciso': 'الحوكمة وصلاحيات مدير الأمن السيبراني CISO',
+    'framework_compliance': 'الامتثال للأطر المطلوبة',
+    'soc_siem': 'الرصد والكشف الأمني SOC وSIEM',
+    'iam_pam_mfa': 'إدارة الهوية والوصول IAM وPAM وMFA',
+    'vulnerability_management': 'إدارة الثغرات الأمنية',
+    'awareness_training': 'التوعية والتدريب الأمني',
+    'csirt_incident_response': 'الاستجابة للحوادث CSIRT',
+    'data_protection_dcc': 'حماية البيانات وفق DCC',
+}
+
+_ROADMAP_FAMILY_LABELS_AR = {
+    **_SO_FAMILY_LABELS_AR,
+    'governance_committee': 'لجنة حوكمة الأمن السيبراني',
+    'backup_dr_resilience': 'النسخ الاحتياطي والتعافي واستمرارية الأعمال',
+    'data_classification': 'تصنيف البيانات',
+    'encryption_key_management': 'التشفير وإدارة المفاتيح',
+    'dlp': 'منع تسرب البيانات DLP',
+    'sensitive_data_handling': 'معالجة البيانات الحساسة',
+}
+
+
+_KPI_FAMILY_LABELS_AR = {
+    'governance': 'الحوكمة',
+    'compliance': 'الامتثال التنظيمي',
+    'soc_mttd': 'زمن اكتشاف الحوادث MTTD',
+    'incident_response_mttr': 'زمن الاستجابة للحوادث MTTR',
+    'iam_mfa_pam': 'إدارة الهوية والصلاحيات',
+    'vulnerability_sla': 'معالجة الثغرات ضمن المهلة',
+    'awareness_phishing': 'التوعية والتصيد',
+    'backup_dr': 'النسخ الاحتياطي والتعافي',
+    'data_classification': 'تصنيف البيانات',
+    'encryption': 'التشفير وإدارة المفاتيح',
+    'dlp': 'منع تسرب البيانات',
+    'third_party_risk': 'مخاطر الموردين',
+}
+
+
+def _requested_framework_snapshot(context, seen=None):
+    """Mirror request snapshot precedence without aliasing or changing labels."""
+    if not isinstance(context, dict):
+        return None
+    seen = set() if seen is None else seen
+    if id(context) in seen:
+        return None
+    seen.add(id(context))
+    if context.get('requested_frameworks') is not None:
+        return context['requested_frameworks']
+    for key in ('_contract_meta', 'contract_meta', 'saved_strategy_metadata',
+                'payload', 'strategy_context'):
+        found = _requested_framework_snapshot(context.get(key), seen)
+        if found is not None:
+            return found
+    return None
+
+
+def provider_contract_enabled(domain, lang, selected_frameworks=None,
+                              request_context=None):
+    """Opt in only with the caller's already-resolved consulting mode.
+
+    The initial API historically defaults to consulting; direct synthesis
+    historically defaults to drafting. Each caller must pass its resolved mode,
+    so this shared predicate deliberately supplies no new mode default.
+    """
+    context = request_context if isinstance(request_context, dict) else {}
+    document_type = str(context.get('document_type') or context.get('doc_type')
+                        or 'strategy').strip().lower()
+    subtype = str(context.get('doc_subtype') or 'technical').strip().lower()
+    if (lang != 'ar' or normalize_domain_code(domain) != 'cyber'
+            or document_type not in ('strategy', 'strategy document')
+            or subtype != 'technical'
+            or context.get('generation_mode') != 'consulting'):
+        return False
+    requested = _requested_framework_snapshot(context)
+    selected = (selected_frameworks if selected_frameworks is not None
+                else context.get('frameworks'))
+    return _provider_table_authority_enabled('cyber', {
+        'requested_frameworks': requested,
+        'selected_frameworks': selected,
+    })
+
+
+def provider_section_header(section_key, lang='ar'):
+    """Return the compiler's exact main-table header, without extra columns."""
+    schema = PROVIDER_SECTION_SCHEMAS[section_key]
+    return '| ' + ' | '.join(schema_header_labels(schema, lang=lang)) + ' |'
+
+
+def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
+    """Shared instructions for initial generation, section recovery and repair."""
+    return '\n'.join([
+        '## 7. تقييم الثقة والمخاطر',
+        '**درجة الثقة:** NN%',
+        'احتفظ بدرجة الثقة الحالية الصحيحة إذا كانت قيمة مئوية صحيحة واحدة '
+        'بين 0 و 100؛ لا تغيرها عند استكمال الأجزاء الناقصة. '
+        'عند غياب درجة صحيحة واضحة فقط، يكون NN عددًا صحيحًا بين 40 و 95.',
+        '### مبررات التقييم',
+        'اكتب جملتين تربطان الدرجة بالأدلة والفجوات الفعلية وسياق المنظمة. '
+        'اذكر صراحة مستوى النضج الحالي ثم مستوى النضج المستهدف خلال 12–24 شهرًا '
+        'والشروط والإطار الزمني. احتفظ بقيمة النضج الحالي الصريح إذا كانت معروفة وواضحة.',
+        'اكتب فقرة مسار النضج بعبارة «مستوى النضج الحالي» مع درجته و«مستوى النضج المستهدف» '
+        'مع درجته، ومدة واضحة بين 12–24 شهراً، وشرط للانتقال مرتبط بإجراء فعلي ودليل تحقق خاص بالجهة.',
+        '### عوامل النجاح الحرجة',
+        '| # | العامل | الوصف | الأهمية |',
+        '|---|---|---|---|',
+        f'بحد أدنى {max(5, min_csf_rows)} صفوف ترتبط بعوامل نجاح خاصة بالمنظمة.',
+        '### المخاطر الرئيسية',
+        '| # | المخاطر | الاحتمالية | التأثير | خطة المعالجة | المالك |',
+        '|---|---|---|---|---|---|',
+        f'بحد أدنى {max(MIN_RISKS, min_risk_rows)} صفوف. لا يتجاوز سجل المخاطر {MAX_RISKS} صفوف.',
+        'لكل خطر سمِّ في خلية خطة المعالجة عائلة الضوابط ذات الصلة وبيّن كيف يعالج '
+        f'إجراء محدد هذا الخطر في {MIN_RISK_TREATMENT_WORDS} كلمات على الأقل، '
+        'وفق الفجوة أو المتطلب الفعلي. لا يكفي ذكر اختصار '
+        'إطار أو اسم فريق. اذكر المسؤول عن الإجراء في خلية المالك.',
+        'احتفظ بكل قيم عوامل النجاح والمخاطر وخطط المعالجة والمالكين الموجودة؛ '
+        'أكمل الحقائق الناقصة فقط ولا تستبدل الحقائق المعتمدة.',
+    ])
+
+
+def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False, kpi_main_only=False,
+                              new_kpi_table=False):
+    """One authoritative Arabic structural contract, with no strategy content."""
+    schema = PROVIDER_SECTION_SCHEMAS[section_key]
+    minimum = PROVIDER_SECTION_MIN_ROWS[section_key]
+    labels = schema_header_labels(schema, lang=lang)
+    lines = [
+        ('للجداول الجديدة أو الناقصة: استخدم هذه الأعمدة حصراً وبالترتيب نفسه:'
+         if section_key == 'traceability' else
+         'العقد البنيوي للقسم — استخدم هذه الأعمدة حصراً وبالترتيب نفسه:'),
+        provider_section_header(section_key, lang=lang),
+        '|' + '|'.join('---' for _ in labels) + '|',
+    ]
+    if section_key == 'vision':
+        # The existing compiler minimum is 8 and DQS maximum is 8. Their
+        # intersection is exactly 8; neither validation requirement is relaxed.
+        if minimum > MAX_SO_OBJECTIVES:
+            raise ValueError('Inconsistent provider and DQS objective limits')
+        count = (f'{minimum} بالضبط' if minimum == MAX_SO_OBJECTIVES
+                 else f'من {minimum} إلى {MAX_SO_OBJECTIVES}')
+        lines.append(f'عدد {_ROW_UNITS_AR[section_key]}: {count}.')
+        lines.append('خصص هدفاً مستقلاً لكل عائلة مطلوبة، دون دمجها أو تكرارها:')
+        lines.extend(f'- {_SO_FAMILY_LABELS_AR[family]} ({family}).'
+                     for family in REQUIRED_SO_FAMILIES)
+        lines.append('سمّ النتيجة التشغيلية الأساسية في عنوان كل هدف. خصص هدفاً واحداً '
+                     'لقياس الامتثال للأطر المختارة. عند ربط هدف تشغيلي بضوابط إطار، '
+                     'اذكر مرجع الإطار في المبرر أو بعد النتيجة التشغيلية التي يقيسها المستهدف.')
+        lines.append('المعرفات بين الأقواس لتحديد المتطلبات فقط؛ لا تنسخها '
+                     'إلى نص الأهداف ولا تستخدمها بديلاً عن أهداف خاصة بالمنظمة.')
+        lines.append('لكل هدف مستهدف قابل للقياس يحدد نطاق القياس ومبرر خاص '
+                     'بالمنظمة وإطار زمني واضح؛ لا تضع الزمن في عمود الهدف.')
+    else:
+        lines.append(f'الحد الأدنى: {minimum} {_ROW_UNITS_AR[section_key]}.')
+    if section_key == 'kpis':
+        lines.append('اربط المؤشرات بالأهداف، مع السماح بأكثر من مؤشر للهدف؛ '
+                     'لا تقصر عدد المؤشرات على عدد الأهداف. يجب اكتمال النوع '
+                     'والمصدر والتكرار والمالك مع المستهدف والصيغة لكل مؤشر.')
+        lines.append('استخدم عائلات قياس متميزة؛ لا تكرر MTTD أو MTTR أو '
+                     'المؤشر نفسه بصياغة أخرى. لكل نسبة مئوية بسط ومقام '
+                     'واضحان من نطاق القياس نفسه، مع معادلة فعلية خاصة بالمؤشر. '
+                     'لا تستخدم صيغة عامة ولا تبدل صيغة منع التسرب بصيغة التشفير.')
+        families = [_KPI_FAMILY_LABELS_AR[family] for family in REQUIRED_KPI_FAMILIES]
+        if new_kpi_table:
+            # A new table has no inherited framework-specific measures to reconcile.
+            # Separate this task from repairing an existing pair of distinct denominators.
+            lines.append('خطة الجدول الجديد: خصص صفاً واحداً لكل نتيجة تشغيلية أدناه، وبالترتيب. '
+                         'لا تنسخ عناوين الخطة إلى الجدول؛ صغ اسم كل مؤشر ومعادلته من حقائق الجهة.')
+            lines.extend(f'{number}. {family}' for number, family in enumerate(families, 1))
+            lines.append('اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد. '
+                         'غطِ التزامات الأطر الأخرى بقياس العمل المنفذ نفسه في صف العائلة المعنية. '
+                         'عند طلب مؤشرات سحابية، حدّد ما تعدّه فعلياً: الخدمات ذات توزيع مسؤوليات موثق، '
+                         'أو مجموعات البيانات ذات موقع استضافة متحقق منه، أو الحسابات المميزة التي اكتملت مراجعتها. '
+                         'سمِّ الشيء المعدود نفسه في بسط النسبة ومقامها ومصدر إثباته. '
+                         'لا تنشئ صفاً آخر يختلف فقط باسم الإطار أو المالك أو الدورية. '
+                         'قبل كتابة الأدلة، راجع كل نسبة: هل تقيس نتيجة أخرى وعلى مجموعة مستقلة '
+                         'يمكن التحقق منها في المصدر، أم تعيد نسبة الضوابط المستوفاة من المنطبقة؟ '
+                         'أضف نتيجة مستقلة إذا تطلبتها الجهة ولم يغطها صف قائم؛ لا تكرر نسبة الامتثال باسم كل إطار.')
+        else:
+            lines.append('راجع صفوف جدول المؤشرات قبل تسليم القسم. لكل عائلة مطلوبة '
+                     'قياس مستقل، مع احتساب الصفوف الأصلية ضمن القائمة: '
+                     + '، '.join(families)
+                     + '. اختر قياس كل عائلة من سياق المنظمة. ميّز اسم القياس عن '
+                       'الإطار المرجعي؛ اذكر رمز الإطار في وصف المصدر عند الحاجة '
+                       'دون تكرار المؤشر نفسه لكل إطار. استخدم مؤشراً عاماً واحداً للامتثال. '
+                       'إذا كانت مجموعتان منفصلتان فعلاً، سمّ نطاق الضوابط المعتمدة في اسم كل مؤشر '
+                       'وفي بسط حسابه ومقامه، مثل ضوابط ECC المنطبقة وضوابط DCC المنطبقة. '
+                       'يجب أن تؤيد بيانات المصدر هذا الفصل؛ اختلاف الاسم أو الهدف أو المالك وحده لا يكفي. '
+                       'في مؤشر التشفير أو التصنيف قِس الأصول أو السجلات المتأثرة في المقام، وفق البيانات الفعلية. '
+                       'عند وجود مقياسين موثقين للتوعية، ميّز إتمام التدريب بين الموظفين عن تفاعل المستلمين '
+                       'مع رسائل محاكاة التصيد. احتفظ بكليهما فقط إذا حدد الاسم والصيغة النتيجة المقاسة '
+                       'والمقام المستقل لكل منهما. لا تكرر قياس التدريب نفسه باسم آخر.')
+        if kpi_main_only:
+            return '\n'.join(lines)
+        lines.extend([
+            'أدرج العنوان التالي مرة واحدة فقط:',
+            '### أدلة تقييم مؤشرات الأداء',
+            ('لهذا الرد الأول، اكتب جدول المؤشرات كاملاً ثم أدلة أول 4 صفوف فقط. '
+             'ستُطلب أدلة الصفوف الباقية على دفعات بأرقامها وأسمائها من الجدول.'
+             if first_guide_batch else 'لكل صف مؤشر، أدرج دليلاً واحداً بالرقم والاسم الأصليين:'),
+            'انسخ رقم الصف واسم المؤشر من الجدول حرفياً إلى كل عنوان. استخدم صيغة العنوان التالية:',
+            '#### دليل تقييم المؤشر رقم N: <اسم المؤشر كما ورد في الجدول>',
+            '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |',
+            '|---|---|---|---|---|',
+            'بحد أدنى 4 خطوات لكل دليل، ثم سطر **الصيغة:** بالمعادلة الدقيقة.',
+            ('أكمل جميع خلايا الأدلة الأربعة قبل إنهاء الرد.'
+             if first_guide_batch else 'يجب أن يساوي عدد الأدلة عدد صفوف المؤشرات، مع اكتمال كل الخلايا.'),
+        ])
+    elif section_key == 'gaps':
+        labels = schema_header_labels('gap_action', lang=lang)
+        lines.extend([
+            ('لهذا الرد الأول، اكتب جدول الفجوات كاملاً ثم أدلة أول 4 صفوف فقط. '
+             'ستُطلب أدلة الصفوف الباقية على دفعات بأرقامها وأسمائها من الجدول.'
+             if first_guide_batch else 'لكل صف تحليل، أدرج دليلاً واحداً برقمه واسمه الأصليين:'),
+            'انسخ رقم الصف واسم الفجوة من الجدول حرفياً إلى كل عنوان. استخدم صيغة العنوان التالية:',
+            '#### دليل تنفيذ الفجوة رقم N: <اسم الفجوة كما ورد في الجدول>',
+            '| ' + ' | '.join(labels) + ' |',
+            '|' + '|'.join('---' for _ in labels) + '|',
+            'للأدلة الجديدة أو التي تحتاج استكمالاً: بحد أدنى 4 خطوات لكل '
+            'دليل مع إجراء ومسؤول وإطار زمني وناتج محدد في كل خطوة. '
+            'احتفظ بالأدلة المقبولة مسبقاً وعناوينها ومعرفاتها ونصوصها كما هي.',
+        ])
+    elif section_key == 'pillars':
+        lines.extend([
+            'استخدم عنواناً مستقلاً لكل ركيزة: ### الركيزة N: عنوان الركيزة. '
+            'أدرج قبل جدولها فقرة تشرح منطقها الاستراتيجي الخاص بالمنظمة.',
+            'الركائز المطلوبة وفق عقد الجودة: ' + '؛ '.join(REQUIRED_PILLAR_TITLES) + '.',
+            f'وزع المبادرات على الركائز، مع {MIN_PILLAR_INITIATIVES} إلى '
+            f'{MAX_PILLAR_INITIATIVES} مبادرات جوهرية لكل ركيزة ومخرج قابل '
+            'للقياس ومسؤول محدد لكل مبادرة.',
+            f'يتضمن وصف كل مبادرة {MIN_PILLAR_DESC_WORDS} كلمات عربية على الأقل '
+            'توضح العمل الفعلي والأدلة المطلوبة، دون حشو أو خلايا نائبة.',
+            'اربط كل ركيزة بمتطلبات ECC أو DCC الفعلية ضمن الأطر المطلوبة '
+            'وبدليل تنفيذ قابل للمراجعة؛ لا تكرر السرد نفسه بين الركائز.',
+        ])
+    elif section_key == 'roadmap':
+        lines.append(f'لا يتجاوز العدد {MAX_ROADMAP_ROWS} صفاً؛ النطاق المقبول '
+                     f'هو {minimum}–{MAX_ROADMAP_ROWS} صفاً تنفيذياً.')
+        lines.append('أدرج المرحلة والفترة والإطار المرتبط في كل صف؛ عناوين '
+                     'المراحل أو ذكر الأطر في السرد لا يحل محل هذه الأعمدة.')
+        lines.append('غطِ جميع عائلات التنفيذ المطلوبة بأعمال وأدلة خاصة بالمنظمة:')
+        lines.extend(f'- {_ROADMAP_FAMILY_LABELS_AR[family]} ({family}).'
+                     for family in resolve_roadmap_families('cyber'))
+        lines.append('المعرفات بين الأقواس لتحديد المتطلبات فقط، ولا تدرجها '
+                     'في نص الوثيقة أو تحل بها محل مبادرة فعلية.')
+    elif section_key == 'traceability':
+        labels = schema_header_labels('trace_fw_gap', lang=lang)
+        lines.extend([
+            'احتفظ بمصفوفة الربط المدمجة المقبولة ذات الأعمدة الستة '
+            'وبخلاياها الأصلية كما هي؛ لا تفصلها أو تعيد صياغتها لمجرد '
+            'مطابقة شكل الجداول الجديدة.',
+            'عند الحاجة إلى جدول جديد لربط الفجوات بالأطر والمبادرات، '
+            'استخدم الرأس التالي:',
+            '| ' + ' | '.join(labels) + ' |',
+            '|' + '|'.join('---' for _ in labels) + '|',
+            'استخدم اسم الفجوة الأصلي المقبول حرفياً دون إنشاء اسم بديل أو '
+            'استبداله باسم من كتالوج. احتفظ بخلايا الربط المقبولة كما هي؛ '
+            'الاسم الفريد يحدد معرفه الأصلي دون إضافة تعليق إليه.',
+            'عند إنشاء رابط جديد يمكن إيضاح الهوية بصيغة <اسم الفجوة الأصلي> '
+            '(فجوة #N)، حيث N المعرف الأصلي المطابق. إذا تكرر الاسم فحدد '
+            'معرفاً واحداً مطابقاً؛ لا تجمع فجوتين أو معرفين في الخلية نفسها.',
+            'غطِ الفجوات المقبولة كلها. اربط كل قدرة بوصف الفجوة المقبول '
+            'فعلياً وبالإطار المطلوب المناسب، دون استعارة المعنى من مؤشر '
+            'أو مبادرة أخرى أو اختراع فجوة جديدة.',
+        ])
+    lines.append('استند إلى سياق المنظمة والأطر المطلوبة؛ لا تضف صفوفاً '
+                 'شكلية أو ادعاءات عن أعمال منجزة لم يثبتها المصدر.')
+    return '\n'.join(lines)
+
+
+def provider_pillar_contract_defects(text, lang='ar'):
+    """Explain existing pillar blockers without returning source-cell text.
+
+    This is diagnostic only. The unchanged sufficiency predicate and final
+    compiler/DQS gates still make every acceptance decision.
+    """
+    defects = list(validate_provider_strategy_sections(
+        {'pillars': text}, lang=lang).get('pillars', []))
+    defects.extend(f'pillar_required_title_missing:{index}'
+                   for index in missing_cyber_pillar_numbers(text))
+    safe_codes = {
+        'pillar_missing_capability_family', 'pillar_duplicate_narrative',
+        'pillar_framework_mapping_missing', 'pillar_initiative_count_invalid',
+        'weak_pillar_description', 'missing_evidence_artifact',
+        'pillar_owner_missing',
+    }
+    for diagnostic in check_pillar_positive_model(text, domain='cyber'):
+        code, _, detail = diagnostic.partition(':')
+        if code not in safe_codes:
+            code = 'pillar_positive_model_invalid'
+        elif code == 'pillar_initiative_count_invalid' and detail.isdecimal():
+            code += ':' + detail
+        # Other DQS suffixes may contain initiative names or source headings.
+        defects.append(code)
+    return list(dict.fromkeys(defects))[:32]
+
+
+def immutable_compliance_duplicate_ids(text, lang):
+    """Prove an unchanged compliance measure from its original row and register."""
+    from release_engine.kpi_compliance import compliance_measure
+    from release_engine.kpi_model import resolve_kpi_canonical_family
+    from release_engine_v3.pr146_kpi_guides import identifiable_main_rows
+    from release_engine_v3.rel32_table_schema_binding import schema_keys
+
+    _, bound, errors = _canonicalize_provider_tables(text, 'kpi_main', lang=lang, preserve_row_numbers=True)
+    rows = [row for _, row in bound]
+    if errors or not rows or len(identifiable_main_rows(text)) != len(rows):
+        return []
+    ids = [row['row_num'] for row in rows]
+    if (not all(key.isdecimal() and int(key) > 0 for key in ids)
+            or len(set(int(key) for key in ids)) != len(ids)):
+        return []
+    by_measure = {}
+    for row in rows:
+        if (not all(row.get(field) for field in schema_keys('kpi_main'))
+                or resolve_kpi_canonical_family(row['indicator']) != 'compliance'):
+            continue
+        # A differently worded title still measures the same thing when both
+        # labels, both sides of the identical equation and the evidence register
+        # bind the same control population. A title alone cannot prove this.
+        measure = compliance_measure({'name': row['indicator'], 'formula': row['formula'],
+                                      'source': row['source']})
+        population = ((measure.subject, measure.framework_cohorts)
+                      if measure.framework_cohorts else row['indicator'].strip())
+        identity = (population, row['formula'].strip(), row['source'].strip())
+        by_measure.setdefault(identity, []).append(row['row_num'])
+    return [key for members in by_measure.values() if len(members) > 1 for key in members]
+
+
+def _provider_kpi_defects(text, lang):
+    """Inspect bound indicator rows, excluding guide steps and formula tables."""
+    _, rows, _ = _canonicalize_provider_tables(text, 'kpi_main', lang=lang)
+    keys = ('row_num', 'indicator', 'target', 'formula', 'source', 'owner', 'frequency')
+    labels = dict(zip(schema_keys('kpi_main'), schema_header_labels('kpi_main', lang=lang)))
+    inspection = '\n'.join([
+        '| ' + ' | '.join(labels[key] for key in keys) + ' |',
+        '|---|---|---|---|---|---|---|',
+        *('| ' + ' | '.join(row[key].replace('|', r'\|') for key in keys) + ' |'
+          for _, row in rows),
+    ])
+    names = [row['indicator'] for _, row in rows]
+    duplicates = _kpi_duplicate_codes(_kpi_inspection_cells(rows))
+    defects = []
+    if duplicates or len(names) != len(set(names)):
+        defects.append('kpi_duplicate_metric_labels')
+        # Fixed family names can be logged safely; provider labels cannot.
+        family_codes = {'soc_mttd': 'duplicate_mttd', 'incident_response_mttr': 'duplicate_mttr'}
+        defects.extend('kpi_duplicate_family:' + family for family in REQUIRED_KPI_FAMILIES
+                       if family_codes.get(family, 'duplicate_' + family) in duplicates)
+    if check_kpi_row_schema(inspection):
+        defects.append('kpi_row_schema_invalid')
+    if check_kpi_semantic_defects(text):
+        defects.append('kpi_semantic_invalid')
+    return defects
+
+
+def _provider_vision_defects(text, lang):
+    _, rows, _ = _canonicalize_provider_tables(text, PROVIDER_SECTION_SCHEMAS['vision'], lang=lang)
+    defects = ['so_row_count_above_maximum'] if len(rows) > MAX_SO_OBJECTIVES else []
+    missing, _ = check_so_families_present(
+        text, domain='cyber', require_named_outcomes=True)
+    defects.extend('so_required_family_missing:' + family for family in missing)
+    defects.extend(check_strategic_objectives_positive_model(text, domain='cyber'))
+    return defects
+
+
+def provider_section_contract_defects(section_key, text, lang='ar'):
+    """Bounded diagnostic codes only; the existing predicate still decides.
+
+    Do not expose DQS suffixes: those can contain provider cell values.
+    KPI checks use the same temporary inspection view as the predicate.
+    """
+    import re
+    if section_key == 'pillars':
+        diagnostics = provider_pillar_contract_defects(text, lang)
+    else:
+        diagnostics = list(validate_provider_strategy_sections(
+            {section_key: text}, lang=lang).get(section_key, []))
+    # Compiler codes contain schema identifiers and optional numeric counts,
+    # not headings or cells. Reject any future unrecognized diagnostic shape.
+    safe = [code for code in diagnostics if re.fullmatch(
+        r'(?:rel32_provider_schema:[a-z_]+(?::[a-z_]+)?(?::[0-9]+)?'
+        r'|pillar_[a-z_]+(?::[0-9]+)?|weak_pillar_description|missing_evidence_artifact)',
+        str(code))]
+    if section_key == 'vision':
+        safe.extend(_provider_vision_defects(text, lang))
+    if section_key == 'kpis':
+        safe.extend(_provider_kpi_defects(text, lang))
+    return list(dict.fromkeys(safe))[:32]
+
+
+def section_meets_provider_contract(section_key, text, lang='ar'):
+    """Check the same source schema/minima; keep independent gates separate.
+
+    Callers must still enforce their guide coverage and governance contracts.
+    This helper neither rewrites source nor authorizes a final save/export.
+    """
+    if section_key not in PROVIDER_SECTION_SCHEMAS:
+        return False
+    if section_key in validate_provider_strategy_sections(
+            {section_key: text}, lang=lang):
+        return False
+    if section_key == 'vision':
+        return not _provider_vision_defects(text, lang)
+    elif section_key == 'pillars':
+        if (missing_cyber_pillar_numbers(text)
+                or check_pillar_positive_model(text, domain='cyber')):
+            return False
+    elif section_key == 'roadmap':
+        _, rows, _ = _canonicalize_provider_tables(
+            text, PROVIDER_SECTION_SCHEMAS[section_key], lang=lang)
+        if len(rows) > MAX_ROADMAP_ROWS:
+            return False
+        coverage = check_roadmap_coverage(text, domain='cyber')
+        if (coverage.get('missing_families')
+                or not MIN_ROADMAP_ROWS <= int(coverage.get('visible_row_count') or 0)
+                <= MAX_ROADMAP_ROWS):
+            return False
+    elif section_key == 'kpis' and _provider_kpi_defects(text, lang):
+        return False
+    return True
