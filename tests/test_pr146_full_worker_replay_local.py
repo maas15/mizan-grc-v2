@@ -16,7 +16,8 @@ from tests.test_pr146_arabic_source_preservation import (
     _structural_confidence_fixture, _structural_sections, _structured_environment_reply,
 )
 
-COMBINED = {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
+CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
+COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
 GUIDE_CASES = COMBINED | {'kpi_guide_id_only'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
@@ -172,7 +173,7 @@ def provider_fixture(case, partial):
                           sections['pillars'], flags=re.M)
         sections['pillars'] = original.replace(
             '### الركيزة 3: الهوية وحماية البيانات', '### الركيزة 3: إدارة الوصول', 1)
-        if case == 'dcc_pillar_kpi_stale':
+        if case == 'dcc_pillar_kpi_stale' or case in CONVERGENCE_CASES:
             # Other pillars must pass the early, independent narrative
             # gate so only the failed-then-rebuilt pillar is at issue.
             for start in ('تربط الحوكمة قرارات المالك', 'تربط برامج الكشف والثغرات'):
@@ -245,6 +246,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('kpi_guide_id_only',False,True),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('dcc_pillar_kpi_stale',False,True),
+    ('dcc_pillar_kpi_convergence',False,True),
+    ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
@@ -293,7 +296,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if prompt.startswith('أكمل الركيزة الثالثة فقط'):
             assert case in COMBINED
             calls.append('third-pillar')
-            if case == 'dcc_pillar_kpi_stale' and calls.count('third-pillar') == 1:
+            first_valid = 3 if case in CONVERGENCE_CASES else 2 if case == 'dcc_pillar_kpi_stale' else 1
+            if calls.count('third-pillar') < first_valid:
                 return ''
             source = _structural_sections()['pillars']
             body = source.split('### الهوية وحماية البيانات', 1)[1].split('### المرونة', 1)[0]
@@ -398,7 +402,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case == 'objective_scope_rejected':
             assert 'synth_failed:vision' in state['error'], (state,calls)
             assert calls.count('objective-scope') == 2 and 'offline-review' not in calls, (state,calls)
-        elif case == 'dcc_pillar_kpi_rejected':
+        elif case in {'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_convergence_rejected'}:
+            if case in CONVERGENCE_CASES:
+                assert calls.count('third-pillar') == 3 and 'synth_failed:pillars' in state['error']
             assert any(section == 'pillars' and 'pillar_3_response_shape_invalid' in error
                        for section, error in repair_rejections), (state, repair_rejections)
             assert 'third-pillar' in calls and 'offline-review' not in calls
@@ -425,10 +431,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
             [str(key) for key in range(start, start+4)] for start in (1, 5, 9)]
         assert 'اعتماد سجل القياس الختامي' in preview
-    if case == 'dcc_pillar_kpi_stale':
-        assert calls.count('third-pillar') == 2, calls
-        assert any(section == 'pillars' and 'empty/insufficient' in error
-                   for section, error in repair_rejections), repair_rejections
+    if case == 'dcc_pillar_kpi_stale' or case in CONVERGENCE_CASES:
+        expected_failed_attempts = 2 if case in CONVERGENCE_CASES else 1
+        assert calls.count('third-pillar') == expected_failed_attempts + 1, calls
+        assert sum(section == 'pillars' and 'empty/insufficient' in error
+                   for section, error in repair_rejections) == expected_failed_attempts, repair_rejections
     if case in COMBINED:
         assert 'third-pillar' in calls and 'dcc-delta' in calls, calls
         assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview

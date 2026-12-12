@@ -35315,11 +35315,13 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
     of letting the user discover defects one at a time.
 
     For Cyber/CCC, ``synth_status`` carries earlier request failures into this
-    audit. Only a gaps failure may be reconciled, and only after the scoped
-    current-source guide/schema/domain/preservation proof succeeds. Other
-    domains retain their existing convergence path and final failure gate.
+    audit. Reconcile gaps only with current-source guide proof, and pillars
+    only after an accepted cycle rebuilt and preserved valid source evidence.
+    Other domains retain their existing convergence and final failure gate.
     """
     ctx = ctx or {}
+    from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+    _preserve_pillar_source = provider_contract_enabled(domain, lang, fw_short, ctx)
     log = {
         'iterations': 0,
         'initial_defects': [],
@@ -35450,6 +35452,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
         # holistic rebuilds can overwrite previously-repaired NDMO/PDPL
         # coverage and produce after=16 from before=11).
         _cycle_snapshot = dict(sections)
+        _verified_pillar_rebuild = None
 
         # PR-5B.9Z Part A/C/D — Convergence-stage Data Management
         # framework-coverage and roadmap-balance repair. Runs BEFORE
@@ -36035,13 +36038,13 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                         m.end():_p_matches_b[i + 1].start()
                         if i + 1 < len(_p_matches_b)
                         else len(_pillars_text_before)]))
-            if _it >= 1:
-                # Force-clear pillars on retry — bypass synth's
+            if _it >= 1 and not _preserve_pillar_source:
+                # Force-clear legacy pillars on retry — bypass synth's
                 # `n_before_strict >= _RICHNESS_MIN_PILLARS_LOCAL`
                 # early-return so the bank rebuild fires.
                 sections['pillars'] = ''
             try:
-                synthesize_pillars_depth(
+                _pillar_result = synthesize_pillars_depth(
                     sections, lang, domain=domain, fw_short=fw_short,
                     sector=ctx.get('sector', 'General'),
                     org_name=ctx.get('org_name', 'The Organization'),
@@ -36057,6 +36060,22 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                     request_context=ctx,
                 )
                 _pillars_text_after = sections.get('pillars', '') or ''
+                if _preserve_pillar_source and (_pillar_result or {}).get('rebuilt') is True:
+                    from release_engine_v3.pr146_pillar_repair import multi_pillar_extensions_preserved
+                    if not (_pr146_provider_rows_preserved(
+                            _pillars_text_before, _pillars_text_after, 'pillars', lang)
+                            or multi_pillar_extensions_preserved(_pillars_text_before, _pillars_text_after)):
+                        sections['pillars'] = _pillars_text_before
+                        raise RepairError('convergence_pillar_source_rows_changed')
+                    # Source narratives are not table rows. Permit new prose,
+                    # but never drop or rewrite complete original prose lines.
+                    _source_prose = [line.strip() for line in _pillars_text_before.splitlines()
+                                     if line.strip() and not line.lstrip().startswith(('#', '|'))]
+                    _repaired_lines = {line.strip() for line in _pillars_text_after.splitlines()}
+                    if not all(line in _repaired_lines for line in _source_prose):
+                        sections['pillars'] = _pillars_text_before
+                        raise RepairError('convergence_pillar_source_narrative_changed')
+                    _verified_pillar_rebuild = _pillars_text_after
                 _p_matches_a = list(_PILLAR_HEADING_RE_GLOBAL.finditer(
                     _pillars_text_after))
                 _p_all_h3_a = list(_ts_re.finditer(
@@ -36197,6 +36216,11 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                 cycle['repairs'].append(f'confidence_failed:{_e}')
 
         # Re-audit after this cycle's repairs.
+        _cleared_pillar = ()
+        if _verified_pillar_rebuild and sections.get('pillars') == _verified_pillar_rebuild:
+            _cleared_pillar = _pr146_clear_rebuilt_synthesis_failures(
+                log['synth_status'], {'pillars': {'rebuilt': True}}, sections,
+                lang, domain, fw_short, ctx)
         post = _audit()
         cycle['after'] = len(post)
 
@@ -36305,12 +36329,19 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             # to it gives us a deterministic rollback.
             for _rk, _rv in _cycle_snapshot.items():
                 sections[_rk] = _rv
+            if _cleared_pillar:
+                log['synth_status']['pillars'] = 'failed'
             try:
                 post = _audit()
             except Exception:  # noqa: BLE001 — defensive
                 pass
             cycle['after'] = len(post)
             cycle['rolled_back'] = True
+        if (_cycle_accepted and _cleared_pillar and isinstance(synth_status, dict)
+                and sections.get('pillars') == _verified_pillar_rebuild):
+            _pr146_clear_rebuilt_synthesis_failures(
+                synth_status, {'pillars': {'rebuilt': True}}, sections, lang, domain, fw_short, ctx)
+            cycle['repairs'].append('verified_pillar_failure_reconciled')
         print(
             '[CONVERGENCE-REPAIR-RESULT] '
             f'cycle={_it + 1} before={prev_defect_count} '
