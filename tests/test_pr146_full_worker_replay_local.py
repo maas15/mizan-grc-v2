@@ -19,6 +19,7 @@ from tests.test_pr146_arabic_source_preservation import (
 CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
 COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
 FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused'}
+FRESH_GAP_CASES = {'fresh_gap_intake_repaired', 'fresh_gap_intake_refused'}
 GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
@@ -33,6 +34,8 @@ CASES = {
     'objective_scope_rejected': None,
     'kpi_guide_id_only': None,
     **dict.fromkeys(COMBINED | FRESH_KPI_CASES | MISSING_SECTIONS.keys()),
+    'fresh_gap_intake_repaired': 'الحالة الحالية غير محددة',
+    'fresh_gap_intake_refused': 'نطاق تغطية التشفير غير محدد',
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -117,7 +120,7 @@ def provider_fixture(case, partial):
     gap=sections['gaps']
     unit,at,_=next((u,o,b) for u,o,b in _source_units(gap) if b.get('gap_id')=='3' and b['field']=='description')
     repl=CASES[case]
-    if case in {'generic','wrapped','substantive_unknown'}:
+    if case in {'generic','wrapped','substantive_unknown'} | FRESH_GAP_CASES:
         repl=unit.strip()+'؛ '+repl+'.'
     a=at+len(unit)-len(unit.lstrip())
     if repl is not None:
@@ -189,9 +192,16 @@ def provider_fixture(case, partial):
         assert set(provider_section_contract_defects('vision', sections['vision'])) == {
             'so_required_family_missing:data_protection_dcc', 'so_duplicate_family:framework_compliance'}
         assert third_pillar_repair_bounds(sections['pillars']) is not None
+    omitted = set()
+    if case in FRESH_GAP_CASES:
+        omitted.add('gaps')
+        if case == 'fresh_gap_intake_refused':
+            # None of these three still-missing sections may call the provider
+            # after the fresh gap table is refused on intake.
+            omitted |= {'roadmap', 'kpis', 'confidence'}
     seed='\n\n[SECTION]\n\n'.join(re.sub(r'^##\s*(?:\d+\.\s*)?',f'## {i}. ',sections[key],count=1)
                                         for i,key in enumerate(ORDER,1)
-                                        if key != MISSING_SECTIONS.get(case)
+                                        if key not in omitted and key != MISSING_SECTIONS.get(case)
                                         and (case not in FRESH_KPI_CASES or key != 'kpis'))
     matrix='\n\n'.join(line.strip('|').strip() for line in parts[-1].splitlines())
     return sections, seed, matrix
@@ -249,6 +259,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('kpi_guide_id_only',False,True),
     ('fresh_kpi_conflict_corrected',False,True),('fresh_kpi_conflict_refused',False,False),
+    ('fresh_gap_intake_repaired',False,True),('fresh_gap_intake_refused',False,False),
     *((case, False, False) for case in MISSING_SECTIONS),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('dcc_pillar_kpi_stale',False,True),
@@ -275,6 +286,20 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             calls.append('offline-review')
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
+        if case in FRESH_GAP_CASES and 'في وصف كل فجوة، افصل' in prompt:
+            from release_engine_v3.pr146_gap_placeholders import gap_markers
+            from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+            candidate = sections['gaps']
+            assert section_meets_provider_contract('gaps', candidate, 'ar')
+            slot, = gap_markers(candidate)
+            assert slot['gap_id'] == '3' and slot['field'] == 'description'
+            if case.endswith('_refused'):
+                assert slot['kind'] == 'unbound_marker' and not slot['editable']
+                assert slot['refusal_reason'] == 'unbound_evidence_clause'
+            else:
+                assert slot['kind'] == 'description_status_note' and slot['editable']
+            calls.append('fresh-gap-table')
+            return candidate
         if case in FRESH_KPI_CASES and 'خطة الجدول الجديد' in prompt:
             from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
             clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
@@ -431,6 +456,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert calls == ['initial', 'environment', 'environment-json']
         elif case in MISSING_SECTIONS:
             assert 'provider-repair-empty' in calls, (state, calls)
+        elif case == 'fresh_gap_intake_refused':
+            assert 'تحليل الفجوات' in state['error'], (state, calls)
+            assert calls == ['initial', 'fresh-gap-table'], calls
         elif case == 'fresh_kpi_conflict_refused':
             assert 'جدول مؤشرات الأداء' in state['error'], (state, calls)
             assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
@@ -493,7 +521,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert calls[:3] == ['initial', 'environment', 'environment-json'],calls
     if partial:
         assert 'environment' in calls and 'maturity' in calls,(state,calls)
-    if case in {'bare','generic','wrapped','trailing_fact'}:
+    if case in {'bare','generic','wrapped','trailing_fact','fresh_gap_intake_repaired'}:
+        if case == 'fresh_gap_intake_repaired':
+            assert calls[:3] == ['initial', 'fresh-gap-table', 'description-note'], calls
         assert calls.count('description-note') == 1
         assert 'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق' in preview
     else:
@@ -555,7 +585,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert_coverage_delta_export_cells(preview, binary, fmt)
         if partial:
             samples += ['سجل الخدمة 3', 'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
-        if case in {'bare','generic','wrapped','trailing_fact'}:
+        if case in {'bare','generic','wrapped','trailing_fact','fresh_gap_intake_repaired'}:
             samples += ['مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق']
         if case == 'trailing_fact':
             samples += ['يتولى فريق الحماية مراجعة نتائج سجل التسرب']

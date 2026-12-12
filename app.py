@@ -43668,14 +43668,14 @@ def _pr146_repair_environment_placeholders(source, context):
     return candidate
 
 
-def _pr146_repair_gap_placeholders(source):
+def _pr146_repair_gap_placeholders(source, *, intake=False):
     from release_engine_v3.pr146_gap_placeholders import (
         apply_gap_actions, gap_markers, gaps_verification_prompt, log_gap_markers,
     )
     slots = gap_markers(source)
     if not slots:
         return source
-    log_gap_markers(slots)
+    log_gap_markers(slots, stage='intake' if intake else 'pre_save')
     try:
         if not all(s['editable'] for s in slots):
             raise ValueError('gap_placeholder_required_value_missing')
@@ -61554,6 +61554,11 @@ def ai_repair_strategy_section(
             # authenticated generation request and its owned advisory results.
             captured = getattr(g, 'pr146_gap_source_inputs', '') if has_request_context() else ''
             prompt += '\n\n' + (gap_source_inputs or captured or gap_source_prompt(contract_context))
+            if first_guide_batch:
+                prompt += ('\nفي وصف كل فجوة، افصل ما تثبته بيانات التقييم عما يحتاج إلى تحقق. '
+                           'اكتب إجراء التحقق على أنه مقترح واربطه بموضوع الصف ومصدر الدليل المطلوب. '
+                           'لا تضع قيمة نائبة في خانة إلزامية ولا تستنتج مالكاً أو رقماً أو موعداً '
+                           'غير مؤيد بالمصدر. لا تصف الفجوة بأنها مثبتة بلا دليل.')
         if diagnostic_context:
             prompt += f"\n\nسياق التشخيص:\n{diagnostic_context.strip()[:2000]}"
         if validation_error:
@@ -68374,7 +68379,19 @@ RAW STRATEGY TO ENHANCE:
                             continue
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
-                            sections[_ms] = _returned[_ms]
+                            candidate = _returned[_ms]
+                            if _ms == 'gaps':
+                                # A well-shaped reply is not yet accepted source. Resolve
+                                # only bound evidence notes and refuse unbound required
+                                # values before asking for unrelated later sections.
+                                try:
+                                    candidate = _pr146_repair_gap_placeholders(candidate, intake=True)
+                                except TokenQuotaExceededError as exc:
+                                    return _strategy_quota_response(exc)
+                                except RepairError as exc:
+                                    print(f'[GAP-SOURCE-REPAIR] stage=intake refused={exc}', flush=True)
+                                    return _unresolved_placeholder_response([('gaps', 'missing_value')], lang)
+                            sections[_ms] = candidate
                         else:
                             print(f"[STRATEGY] Missing-section response did not supply '{_ms}'", flush=True)
                     except RepairError as _ms_err:

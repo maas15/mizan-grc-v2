@@ -171,8 +171,24 @@ def gap_markers(source):
             kind = ('bare_cell' if is_bare else 'description_status_note' if status_span
                     else 'labelled_slot' if slot else 'unbound_marker')
             start, end = status_span if status_span is not None else token.span()
+            reason = None
+            if not editable:
+                if field not in ('description', 'action') or (
+                        _REQUIRED_ROW.fullmatch(_word_key(loc.get('row_label', '')).strip()) or
+                        _REQUIRED_SUBJECT.fullmatch(_word_key(loc.get('row_label', '')).strip())):
+                    reason = 'required_value_field'
+                elif not loc.get('gap_id') or (field == 'action' and not loc.get('step')):
+                    reason = 'missing_row_identity'
+                elif not _usable_fact(loc.get('row_label')):
+                    reason = 'missing_row_subject'
+                elif field == 'description' and _STATUS_DEPENDENT_CLAUSE.match(
+                    _word_key(unit[token.end():].lstrip(' \t.!؟؛;'))
+                ):
+                    reason = 'dependent_status_clause'
+                else:
+                    reason = 'unbound_evidence_clause'
             result.append(dict(loc, id=len(result) + 1, start=offset + start, end=offset + end,
-                               kind=kind, editable=editable))
+                               kind=kind, editable=editable, refusal_reason=reason))
     ids = Counter()
     for (gap_id, _), count in names.items():
         ids[gap_id] += count
@@ -181,6 +197,8 @@ def gap_markers(source):
             key = slot['gap_id'], slot['row_label']
             slot['editable'] = (names[key] == ids[key[0]] == 1 and
                                 (slot['field'] != 'action' or step_ids[(key[0], slot['step'])] == 1))
+            if not slot['editable']:
+                slot['refusal_reason'] = 'ambiguous_row_identity'
     return result
 
 
@@ -191,10 +209,11 @@ def gaps_verification_prompt(slots):
         'قدّم خطوة تحقق مقترحة فقط.\nGAP_PLACEHOLDERS_JSON:\n', 1)
 
 
-def log_gap_markers(slots):
+def log_gap_markers(slots, *, stage='final_gate'):
     for slot in slots:
         print(f"[GAP-SOURCE-MARKER] gap={slot.get('gap_id') or '-'} step={slot.get('step') or '-'} "
-              f"field={slot['field']} kind={slot['kind']}", flush=True)
+              f"field={slot['field']} kind={slot['kind']} stage={stage} "
+              f"reason={slot.get('refusal_reason') or '-'}", flush=True)
 
 
 def apply_gap_actions(source, slots, raw):
