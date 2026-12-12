@@ -25,6 +25,7 @@ CASES = {
     'coverage_delta_rejected': None,
     'objective_scope': None,
     'objective_scope_rejected': None,
+    'kpi_guide_id_only': None,
     'bare': 'غير محدد',
     'generic': 'الحالة الحالية غير محددة',
     'documented': 'موقع إقامة البيانات غير محدد في عقد المزود الذي خضع للمراجعة ضمن التقييم.',
@@ -96,6 +97,8 @@ def provider_fixture(case, partial):
                       '| # | مؤشر المخاطر (KRI) | الحد الأعلى المقبول | مصدر القياس | الإطار الزمني |\n'
                       '|---|---|---|---|---|\n'
                       '| 1 | تأخر استجابة الحوادث | ≤ 4 ساعات | سجل SOC | شهري |\n')
+    if case == 'kpi_guide_id_only':
+        sections['kpis'] = sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
     t = sections['traceability'].splitlines()
     for i,line in enumerate(t):
         if line.startswith('|') and 'حماية البيانات أثناء النقل والتخزين' in line:
@@ -205,6 +208,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
 @pytest.mark.parametrize('case,partial,should_save',[
     ('objective_scope',False,True),('objective_scope_rejected',False,False),
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
+    ('kpi_guide_id_only',False,True),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
@@ -222,6 +226,20 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             calls.append('offline-review')
             return json.dumps({'overall_score':87,'issues':[],
                                'recommendation':'board_ready','summary':'Simulated review result'})
+        if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
+            assert case == 'kpi_guide_id_only'
+            from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
+            rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
+            source = _structural_sections()['kpis']
+            headings = list(GUIDE_HEADING.finditer(source))
+            bodies = {head.group('num_ar'): source[head.end():headings[i + 1].start()
+                      if i + 1 < len(headings) else len(source)].rstrip()
+                      for i, head in enumerate(headings)}
+            bodies['12'] = bodies['12'].replace('تحقق القياس 12-4',
+                                                 'اعتماد سجل القياس الختامي')
+            calls.append(('kpi-guide-batch', [row['row_num'] for row in rows]))
+            return '\n\n'.join('#### دليل تقييم المؤشر رقم ' + row['row_num']
+                               + bodies[row['row_num']] for row in rows)
         if prompt.startswith('PR146_BOUNDED_OBJECTIVE_SCOPE'):
             calls.append('objective-scope')
             return json.dumps({
@@ -339,6 +357,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     preview=view['content']
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
+    if case == 'kpi_guide_id_only':
+        assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
+            [str(key) for key in range(start, start+4)] for start in (1, 5, 9)]
+        assert 'اعتماد سجل القياس الختامي' in preview
     if case == 'objective_scope':
         assert calls.count('objective-scope') == 1, calls
         assert '95 (من الضوابط المختارة ذات أدلة اختبار معتمدة)' in preview
@@ -398,6 +420,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
+        if case == 'kpi_guide_id_only':
+            samples += ['اعتماد سجل القياس الختامي']
         if case == 'objective_scope':
             # These two targets must survive in the named objectives in the
             # same physical table in Word and PDF. The supporting proposal

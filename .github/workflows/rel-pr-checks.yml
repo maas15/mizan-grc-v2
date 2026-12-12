@@ -187,7 +187,7 @@ jobs:
       - name: Offline PR146 generation through History and downloads
         run: |
           python -m pytest tests/test_pr146_full_worker_replay_local.py -q -ra \
-            -k "objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
+            -k "kpi_guide_id_only or objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
             --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay" \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay-junit.xml"
 

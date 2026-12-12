@@ -423,11 +423,12 @@ def completion_prompt(plan, context):
     return (
         'أكمل فقط أدلة تقييم المؤشرات المدرجة أدناه. بيانات المنظمة والصفوف مراجع للمحتوى. '
         'لا ترسل جدول المؤشرات ولا الأدلة المكتملة ولا عنوان القسم أو أي مقدمة. '
-        'كل رقم مطلوب مرة واحدة فقط، مع الاسم والصيغة المطابقين حرفياً. للدليل الجزئي '
+        'كل رقم مطلوب مرة واحدة فقط. اكتب رقم الصف وحده في العنوان دون كتابة اسم المؤشر؛ '
+        'سيضيف التطبيق الاسم الأصلي من الجدول. انقل الصيغة حرفياً. للدليل الجزئي '
         'احتفظ برقم الخطوة وكل خلية مصدرية سليمة واستكمل الخلايا والخطوات المفقودة. '
         'لكل مؤشر استخدم عنواناً وجدولاً واحداً بأربع خطوات عملية مكتملة على الأقل '
         'مرقمة بأعداد موجبة فريدة ثم سطر الصيغة كما يلي:\n'
-        '#### دليل تقييم المؤشر رقم N: <اسم المؤشر>\n'
+        '#### دليل تقييم المؤشر رقم N\n'
         '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
         '**الصيغة:** <الصيغة الأصلية>\nالتزم بالمجال والأطر المطلوبة.\n'
         + json.dumps(context, ensure_ascii=False, default=str)
@@ -544,7 +545,10 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
             raise ValueError('kpi_guide_unrequested_or_duplicate')
         key = row['row_num']
         _, old = pending[key]
-        if bound_heading_label(heading, row['indicator']) is None:
+        # An ID-only reply can use the canonical name from the immutable main
+        # table. A supplied, contradictory name still invalidates the batch.
+        id_only = not indicator_label(_heading_label(heading.group('label')))
+        if not id_only and bound_heading_label(heading, row['indicator']) is None:
             raise ValueError('kpi_guide_name_mismatch')
         found.add(key)
         end = matches[i+1].start() if i+1 < len(matches) else len(reply)
@@ -563,6 +567,9 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
             merged = _complete_partial(source[old['start']:old['end']],
                                        body[table.start:table.end].rstrip(), steps, formulas[0][0], placeholder)
             edits.append((old['start'], old['end'], merged))
+        elif id_only:
+            canonical = f"#### دليل تقييم المؤشر رقم {key}: {row['indicator']}"
+            additions.append((canonical + ('\r' if heading[0].endswith('\r') else '') + body).strip())
         else:
             additions.append(reply[heading.start():end].strip())
     if found != set(pending):

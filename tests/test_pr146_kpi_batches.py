@@ -1278,3 +1278,45 @@ def test_iam_metrics_need_disjoint_measured_populations(cloud_formula, duplicate
          'سجل الحسابات السحابية', 'شهري', 'مالك الهوية'],
     ]
     assert ('iam_mfa_pam' in _duplicate_kpi_families_from_rows(rows)[0]) is duplicate
+
+
+@pytest.mark.parametrize('conflict', [None, 'third_batch_title', 'third_batch_formula'])
+def test_blank_guide_source_uses_id_only_batches_without_repeating_names(
+        structural_application, monkeypatch, conflict):
+    app = structural_application
+    full = _structural_sections()['kpis']
+    source = full.split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
+    blocks = _guide_blocks(full)
+    requests = []
+
+    def provider(prompt, **kwargs):
+        assert '#### دليل تقييم المؤشر رقم N\n' in prompt
+        rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
+        requests.append([row['row_num'] for row in rows])
+        reply = []
+        for row in rows:
+            key = row['row_num']
+            _, body = blocks[key].split('\n', 1)
+            label = '：' if int(key) % 2 == 0 else ''
+            if conflict == 'third_batch_title' and key == '9':
+                label = ': تسمية تخص مؤشراً آخر'
+            if conflict == 'third_batch_formula' and key == '9':
+                body = body.replace(row['formula'], 'عدد غير مطابق', 1)
+            localized = key.translate(str.maketrans('0123456789', '٠١٢٣٤٥٦٧٨٩'))
+            reply.append(f'#### دليل تقييم المؤشر رقم {localized}{label}\n' + body)
+        return '\n\n'.join(reply)
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    sections = {'kpis': source}
+    if conflict:
+        reason = ('kpi_guide_name_mismatch' if conflict == 'third_batch_title'
+                  else 'kpi_guide_content_or_formula_invalid')
+        with pytest.raises(app.RepairError, match=reason):
+            _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections == {'kpis': source}
+    else:
+        assert _run_structural_repair(app, sections, 'kpis', _contract_context())
+        assert sections['kpis'].startswith(source)
+        assert _guide_blocks(sections['kpis']) == blocks
+        assert len(accepted_guide_tables(sections['kpis'], 'ar')) == 12
+    assert requests == [list(map(str, range(n, n+4))) for n in (1, 5, 9)]
