@@ -409,15 +409,27 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert kwargs.get('structured_objective_scope') is True
             if case in COMBINED_LATE_CASES:
                 shape = json.loads(prompt.split('شكل الرد: ', 1)[1].splitlines()[0])
-                assert shape['scopes'] == [{'id': '2', 'scope': '…'},
+                assert shape['scopes'] == [{'id': '2', 'scope': '…', 'proposed_measure': None},
                                             {'id': '3', 'scope': '…', 'proposed_measure': '…'}]
                 assert shape['awareness'] is None
-                return json.dumps({'scopes': [{'id': '2', 'scope': (
-                    'جميع الضوابط المختارة' if case == 'combined_late_bad_objective'
-                    else 'من الضوابط المختارة ذات أدلة اختبار معتمدة')},
+                data = {'scopes': [
+                    {'id': '2', 'scope': 'من الضوابط المختارة ذات أدلة اختبار معتمدة',
+                     'proposed_measure': '100% من الصلاحيات المعتمدة'},
                     {'id': '3', 'scope': 'سجل تنبيهات الحوادث الحرجة المعتمدة',
                      'proposed_measure': 'متوسط زمن كشف الحوادث الحرجة ≤ 12 دقيقة'}],
-                    'awareness': None}, ensure_ascii=False)
+                    'awareness': None}
+                if case == 'combined_late_pass':
+                    if calls.count('objective-scope') == 1:
+                        # Local replay of the live-equivalent shape error;
+                        # the actual remote reply was not logged.
+                        data['scopes'][1].pop('proposed_measure')
+                    else:
+                        assert 'objective_scope_row_invalid:measure_missing' in prompt
+                elif case == 'combined_late_bad_objective':
+                    data['scopes'][1]['proposed_measure'] = '0'
+                    if calls.count('objective-scope') > 1:
+                        assert 'objective_scope_row_invalid:measure_unverifiable' in prompt
+                return json.dumps(data, ensure_ascii=False)
             return json.dumps({
                 'scopes': [{'id': '2', 'scope': (
                     'من الضوابط المختارة ذات أدلة اختبار معتمدة'
@@ -668,11 +680,13 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'بحاجة إلى تحقق' in preview
     if case == 'combined_late_pass':
         from tests.test_pr146_objective_risk_late_contract import EVIDENCE
-        assert all(calls.count(key) == 1 for key in ('objective-scope', 'risk-row-7', 'kpi-delta')), calls
+        assert calls.count('objective-scope') == 2, calls
+        assert all(calls.count(key) == 1 for key in ('risk-row-7', 'kpi-delta')), calls
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
             [str(key) for key in range(start, start + 4)] for start in (1, 5, 9)]
         assert f'دليل تقييم المؤشر رقم 13: نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73' in preview
         assert '95 (من الضوابط المختارة ذات أدلة اختبار معتمدة)' in preview and EVIDENCE in preview
+        assert '100% من الصلاحيات المعتمدة' not in preview
     if case == 'trailing_fact':
         assert 'يتولى فريق الحماية مراجعة نتائج سجل التسرب.' in preview
     if case == 'wrapped':

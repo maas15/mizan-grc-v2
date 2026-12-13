@@ -61,7 +61,7 @@ def plan_objective_scope(source, codes, min_rows):
 def objective_scope_prompt(plan, context, defects):
     _, _, rows = _read(plan.source, 'strategic_objectives')
     response = {'scopes': [{'id': i, 'scope': '…',
-                            **({'proposed_measure': '…'} if i in plan.proposal_ids else {})}
+                            'proposed_measure': '…' if i in plan.proposal_ids else None}
                            for i in plan.scope_ids],
                 'awareness': ({'id': plan.awareness_id, 'objective': '…', 'target': '…',
                               'rationale': '…', 'timeframe': '…'} if plan.awareness_id else None)}
@@ -75,10 +75,12 @@ def objective_scope_prompt(plan, context, defects):
             'لا تدّع نتائج أو تبنياً غير مذكور. إذا طُلب هدف توعية، فاكتب هدفاً مستقلاً للتوعية والتدريب الأمني '
             'يتضمن مستهدفاً رقمياً مقترحاً يحدد صراحة من يُقاس ومبرراً ومدة. '
             'لا تعِد كتابة أي صف موجود أو تستبدله.\n'
-            + ('للصف الذي يتضمن الحقل proposed_measure وحده: لا يحتوي مستهدفه الأصلي على رقم، '
-               'فاقترح مقياس قبول رقمي لهذا المستهدف فقط، لا نتيجة محققة أو شرطاً تنظيمياً، '
-               'دون تغيير الإطار الزمني أو اختلاق أدلة. أبقِ حقل scope دون أرقام.\n'
-               if plan.proposal_ids else '') +
+            'استخدم المفاتيح id وscope وproposed_measure في كل عنصر. '
+            'اكتب null في proposed_measure إذا كان للصف مستهدف قابل للقياس؛ لا تستبدله. '
+            'للمعرّفات المطلوبة أدناه وحدها، اكتب وصفاً عربياً قابلاً للتحقق يتضمن الرقم وما يُقاس '
+            'ووحدته واتجاه حده عند الحاجة، وليس رقماً منفرداً أو ادعاء تنفيذ أو التزام تنظيمي. '
+            'أبقِ حقل scope دون أرقام. لا تغيّر الإطار الزمني.\n'
+            'معرّفات مقياس القبول المطلوبة: ' + json.dumps(plan.proposal_ids) + '\n' +
             'شكل الرد: ' + json.dumps(response, ensure_ascii=False)
             + '\nالصفوف الحالية للقراءة فقط: ' + json.dumps(rows, ensure_ascii=False)
             + '\nالسياق: ' + context + '\nسبب الاستكمال: ' + defects)
@@ -125,12 +127,22 @@ def merge_objective_scope(plan, response):
         if len(re.findall(r'[\u0621-\u064a]+', scope)) < _MIN_SCOPE_ARABIC_WORDS:
             raise ValueError('objective_scope_row_invalid:scope_arabic_word_floor')
         expects_proposal = key in plan.proposal_ids
-        if set(item) != ({'id', 'scope', 'proposed_measure'} if expects_proposal else {'id', 'scope'}):
-            raise ValueError('objective_scope_row_invalid:measure_shape')
+        if set(item) - {'id', 'scope', 'proposed_measure'}:
+            raise ValueError('objective_scope_row_invalid:unknown_field')
         measure = item.get('proposed_measure')
-        if expects_proposal and (not _plain(measure) or not re.search(r'\d', measure)
-                                 or not _so_target_has_scope(measure + ' ' + scope)):
-            raise ValueError('objective_scope_row_invalid:measure_unverifiable')
+        if expects_proposal:
+            if 'proposed_measure' not in item:
+                raise ValueError('objective_scope_row_invalid:measure_missing')
+            if measure is None:
+                raise ValueError('objective_scope_row_invalid:measure_null')
+            if (not _plain(measure) or not re.search(r'\d', measure)
+                    or len(re.findall(r'[\u0621-\u064a]+', measure)) < 3
+                    or not _so_target_has_scope(measure + ' ' + scope)):
+                raise ValueError('objective_scope_row_invalid:measure_unverifiable')
+        elif measure is not None and not _plain(measure):
+            raise ValueError('objective_scope_row_invalid:measure_outside_scope')
+        # Never store a proposed measure for an originally numeric target,
+        # even if a provider populated the optional slot; keep its scope only.
         scope_by_id[key] = (scope.strip(), measure.strip() if expects_proposal else None)
     if set(scope_by_id) != set(plan.scope_ids):
         raise ValueError('objective_scope_unresolved')

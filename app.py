@@ -16155,8 +16155,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     elif structured_objective_scope:
         system_prompt += (
             "\n\nReturn only the requested JSON object containing scopes and awareness. "
-            "Preserve the original targets, evidence, timeframes, and row identities. Where explicitly "
-            "requested, add a proposed acceptance measure, not a claim about results or regulations."
+            "Use id, scope, and proposed_measure uniformly; proposed_measure is null for scope-only rows. "
+            "For requested proposals, name a measure with a number and say what is measured. "
+            "Preserve all original targets, evidence, timeframes, and row identities."
         )
     elif _json_quality_review:
         system_prompt += (
@@ -25987,7 +25988,7 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         # External JSON cannot supply it. Never put source prose in diagnostics.
         previous = contract_context.get(previous_candidate_key)
         if isinstance(previous, tuple) and all(isinstance(code, str) and re.fullmatch(
-                r'(?:so_[a-z_]+|rel32_provider_schema:strategic_objectives)'
+                r'(?:so_[a-z_]+|objective_scope_[a-z_]+|rel32_provider_schema:strategic_objectives)'
                 r'(?::[a-z_0-9]+){0,2}', code) for code in previous):
             repair_reason += ' previous_candidate=' + ','.join(previous[:32])
         repair_reason += (' Preserve existing row numbers, objectives, scoped targets, '
@@ -26029,6 +26030,9 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         try:
             repaired = merge_objective_scope(objective_scope, repaired)
         except ValueError as exc:
+            if isinstance(request_context, dict) and re.fullmatch(
+                    r'objective_scope_[a-z_]+(?::[a-z_]+)?', str(exc)):
+                request_context[previous_candidate_key] = (str(exc),)
             error = RepairError(f'synthesize_objectives_depth: {exc}')
             error.section = 'vision'
             raise error from exc
@@ -35479,6 +35483,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
         # coverage and produce after=16 from before=11).
         _cycle_snapshot = dict(sections)
         _verified_pillar_rebuild = None
+        _verified_vision_rebuild = None
 
         # PR-5B.9Z Part A/C/D — Convergence-stage Data Management
         # framework-coverage and roadmap-balance repair. Runs BEFORE
@@ -35914,7 +35919,7 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                                 _v_text[:_tbl_hdr_fc.start()].rstrip()
                                 + '\n')
                 try:
-                    synthesize_objectives_depth(
+                    _vision_result = synthesize_objectives_depth(
                         sections, lang, domain=domain, fw_short=fw_short,
                         sector=ctx.get('sector', 'General'),
                         org_name=ctx.get('org_name', 'The Organization'),
@@ -36011,6 +36016,8 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                                     f'{_cy20_pre_rows_compl}->'
                                     f'{_cy20_pre_rows_compl}')
                         if not _cy20_rejected:
+                            if (_vision_result or {}).get('rebuilt') is True:
+                                _verified_vision_rebuild = sections.get('vision')
                             cycle['repairs'].append(
                                 f'objectives:{_v_before}->{_v_after}')
                             if _cy18_is_cyber:
@@ -36242,11 +36249,16 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                 cycle['repairs'].append(f'confidence_failed:{_e}')
 
         # Re-audit after this cycle's repairs.
-        _cleared_pillar = ()
-        if _verified_pillar_rebuild and sections.get('pillars') == _verified_pillar_rebuild:
-            _cleared_pillar = _pr146_clear_rebuilt_synthesis_failures(
-                log['synth_status'], {'pillars': {'rebuilt': True}}, sections,
-                lang, domain, fw_short, ctx)
+        _verified_rebuilds = {}
+        for _section, _key, _verified_text in (
+                ('vision', 'objectives', _verified_vision_rebuild),
+                ('pillars', 'pillars', _verified_pillar_rebuild)):
+            if _verified_text and sections.get(_section) == _verified_text:
+                _verified_rebuilds[_section] = (_key, _verified_text)
+        _cycle_rebuilds = {key: {'rebuilt': True}
+                           for key, _ in _verified_rebuilds.values()}
+        _cleared_synth = _pr146_clear_rebuilt_synthesis_failures(
+            log['synth_status'], _cycle_rebuilds, sections, lang, domain, fw_short, ctx)
         post = _audit()
         cycle['after'] = len(post)
 
@@ -36355,19 +36367,27 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
             # to it gives us a deterministic rollback.
             for _rk, _rv in _cycle_snapshot.items():
                 sections[_rk] = _rv
-            if _cleared_pillar:
-                log['synth_status']['pillars'] = 'failed'
+            for _section in _cleared_synth:
+                log['synth_status'][_section] = 'failed'
             try:
                 post = _audit()
             except Exception:  # noqa: BLE001 — defensive
                 pass
             cycle['after'] = len(post)
             cycle['rolled_back'] = True
-        if (_cycle_accepted and _cleared_pillar and isinstance(synth_status, dict)
-                and sections.get('pillars') == _verified_pillar_rebuild):
+        elif not _cycle_accepted and _cleared_synth:
+            for _section in _cleared_synth:
+                log['synth_status'][_section] = 'failed'
+            post = _audit()
+            cycle['after'] = len(post)
+        if _cycle_accepted and _cleared_synth and isinstance(synth_status, dict):
+            _accepted_rebuilds = {key: {'rebuilt': True}
+                                  for section, (key, text) in _verified_rebuilds.items()
+                                  if section in _cleared_synth and sections.get(section) == text}
             _pr146_clear_rebuilt_synthesis_failures(
-                synth_status, {'pillars': {'rebuilt': True}}, sections, lang, domain, fw_short, ctx)
-            cycle['repairs'].append('verified_pillar_failure_reconciled')
+                synth_status, _accepted_rebuilds, sections, lang, domain, fw_short, ctx)
+            cycle['repairs'].extend(f'verified_{section.rstrip("s")}_failure_reconciled'
+                                    for section in _cleared_synth)
         print(
             '[CONVERGENCE-REPAIR-RESULT] '
             f'cycle={_it + 1} before={prev_defect_count} '

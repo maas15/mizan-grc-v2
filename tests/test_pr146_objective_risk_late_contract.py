@@ -112,8 +112,30 @@ def test_multirow_objectives_preserve_original_and_only_add_proposal_to_nonnumer
     assert source.splitlines()[3] in result
     assert not _so_target_has_scope('جاهزية مستدامة (مراجعات صلاحيات مستخدمي البوابة الداخلية)', '6 أشهر')
     for rows, code in (
-            ([numerical, {k: v for k, v in qualitative.items() if k != 'proposed_measure'}], 'measure_shape'),
+            ([numerical, {k: v for k, v in qualitative.items() if k != 'proposed_measure'}], 'measure_missing'),
+            ([numerical, {**qualitative, 'proposed_measure': None}], 'measure_null'),
+            ([numerical, {**qualitative, 'proposed_measure': '0'}], 'measure_unverifiable'),
             ([numerical, {**qualitative, 'proposed_measure': 'معالجة حالات النفاذ'}], 'measure_unverifiable'),
-            ([{**numerical, 'proposed_measure': '99%'}, qualitative], 'measure_shape')):
+            ([{**numerical, 'extra': '99%'}, qualitative], 'unknown_field')):
         with unittest.TestCase().assertRaisesRegex(ValueError, code):
             merge_objective_scope(plan, json.dumps({'scopes': rows, 'awareness': None}, ensure_ascii=False))
+
+
+def test_uniform_nullable_and_unrequested_text_preserve_numeric_target():
+    plan = plan_objective_scope(OBJECTIVES, ['so_target_percent_only'], 1)
+    for choice in (None, '100% من الصلاحيات المعتمدة'):
+        row = {'id': '1', 'scope': SCOPE, 'proposed_measure': choice}
+        result = merge_objective_scope(plan, json.dumps({'scopes': [row], 'awareness': None}, ensure_ascii=False))
+        assert result == OBJECTIVES.replace('95% |', f'95% ({SCOPE}) |', 1)
+        assert '100%' not in result
+
+
+def test_named_zero_measure_allowed_without_changing_original_target():
+    source = OBJECTIVES + '| 3 | توحيد صلاحيات البوابة | جاهزية مستدامة | رفع جودة الإثبات | 6 أشهر |\n'
+    plan = plan_objective_scope(source, ['so_target_percent_only', 'so_target_without_scope'], 1)
+    result = merge_objective_scope(plan, json.dumps({'scopes': [
+        {'id': '1', 'scope': SCOPE, 'proposed_measure': None},
+        {'id': '3', 'scope': 'مراجعات صلاحيات مستخدمي البوابة الداخلية',
+         'proposed_measure': '0 حالات منح صلاحية غير معتمدة'}], 'awareness': None}, ensure_ascii=False))
+    assert 'مقياس قبول مقترح: 0 حالات منح صلاحية غير معتمدة' in result
+    assert 'جاهزية مستدامة' in result and '6 أشهر' in result
