@@ -28816,6 +28816,18 @@ def _pr146_ccc_executable_evidence(text):
     return found
 
 
+def _pr146_roadmap_intake_defects(candidate, lang, selected_frameworks):
+    """Apply existing roadmap predicates before accepting a new roadmap."""
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    codes = []
+    if not section_meets_provider_contract('roadmap', candidate, lang):
+        codes.append('roadmap_canonical_invalid')
+    if ('CCC' in _resolve_selected_frameworks(selected_frameworks, 'Cyber Security')
+            and not _pr146_ccc_executable_evidence({'roadmap': candidate})['executable_roadmap']):
+        codes.append('selected_framework_coverage_missing:CCC:executable_roadmap')
+    return codes
+
+
 def _compute_missing_selected_framework_coverage(
         text, selected_frameworks, domain=None, lang='en'):
     """Return a list of ``(fw_key, family_id, section_key)`` triples for
@@ -68467,6 +68479,26 @@ RAW STRATEGY TO ENHANCE:
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
                             candidate = _returned[_ms]
+                            if _ms == 'roadmap':
+                                defects = _pr146_roadmap_intake_defects(
+                                    candidate, lang, environment_frameworks)
+                                if defects:
+                                    # Re-propose only this unaccepted draft. No KPI call
+                                    # may depend on a roadmap that still fails admission.
+                                    print('[ROADMAP-SOURCE-INTAKE] retry_codes='
+                                          + ','.join(defects), flush=True)
+                                    corrected = _pr146_split_arabic_provider_sections(
+                                        _request_missing_section(validation_error=(
+                                            'ROADMAP_INTAKE_CODES: ' + ','.join(defects)
+                                            + '\nقدّم خارطة تنفيذ مصححة فقط. اكتب أنشطة واضحة، '
+                                            'ولكل نشاط مالك وفترة ومخرج ودليل من سياق الجهة. '
+                                            'يشترط لصف CCC التنفيذي أن يذكر القدرة السحابية داخل الصف '
+                                            'مع المسؤول والفترة والمخرج. لا تختلق وقائع أو امتثالاً.')))
+                                    candidate = corrected.get(_ms, '') if set(corrected) == {_ms} else ''
+                                    if (len(candidate) < _MIN_SECTION_CHARS
+                                            or _pr146_roadmap_intake_defects(
+                                                candidate, lang, environment_frameworks)):
+                                        return _missing_provider_stage_response(_ms)
                             if _ms == 'gaps':
                                 # A well-shaped reply is not yet accepted source. Resolve
                                 # only bound evidence notes and refuse unbound required

@@ -48,3 +48,72 @@ def test_valid_typed_kpi_can_still_fail_operational_cloud_gate(structural_applic
     from tests.test_pr146_ccc_delta_guide_identity import HEADER
     new_row = next(line for line in candidate.splitlines() if line.startswith('| 13 |'))
     assert bool(app._pr146_ccc_executable_evidence({'kpis': HEADER + '\n' + new_row})['measurable_kpi']) is cloud_scope
+
+
+@pytest.mark.parametrize('supply_corrected_roadmap', [False, True])
+def test_nonempty_roadmap_cannot_start_dependent_kpis_before_coverage_admission(
+        structural_application, monkeypatch, supply_corrected_roadmap):
+    from flask import session
+    from tests.test_pr146_arabic_source_preservation import (
+        _contract_context, _environment_additions, _structural_sections,
+    )
+
+    class StopAtKpis(BaseException):
+        pass
+
+    app = structural_application
+    context = _contract_context()
+    sections = _structural_sections()
+    sections['environment'] += '\n\n' + _environment_additions()
+    headings = app._CANONICAL_SECTION_HEADINGS['ar']
+    good = headings['roadmap'] + '\n' + sections['roadmap'].split('\n', 1)[1]
+    # Keep a correct outer heading and long prose, but omit the actionable
+    # table entirely: no cloud capability row with owner, timing or output.
+    bad = headings['roadmap'] + '\n\n' + (
+        'تغطي خارطة التنفيذ حوكمة السحابة والمسؤولية المشتركة والهوية السحابية دون تحديد نشاط تنفيذي. ' * 7)
+    assert len(bad) > 200
+    assert 'selected_framework_coverage_missing:CCC:executable_roadmap' in (
+        app._pr146_roadmap_intake_defects(bad, 'ar', context['frameworks']))
+    assert not app._pr146_roadmap_intake_defects(good, 'ar', context['frameworks'])
+    calls = []
+
+    def first_reply(*args, **kwargs):
+        calls.append('foundation')
+        return '\n[SECTION]\n'.join(sections[k] for k in ('vision', 'pillars', 'environment', 'gaps'))
+
+    def stage(*args, **kwargs):
+        key = kwargs['section_key']
+        calls.append(key)
+        if key == 'roadmap':
+            if calls.count('roadmap') == 1:
+                assert not kwargs['sections'].get('roadmap')
+                return bad
+            assert 'ROADMAP_INTAKE_CODES:' in kwargs.get('validation_error', '')
+            assert not kwargs['sections'].get('roadmap')
+            return good if supply_corrected_roadmap else bad
+        if key == 'kpis':
+            assert supply_corrected_roadmap
+            assert kwargs['sections']['roadmap'].strip() == good.strip()
+            raise StopAtKpis()
+        raise AssertionError(key)
+
+    monkeypatch.setattr(app, 'generate_ai_content', first_reply)
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', stage)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context('/api/generate-strategy', method='POST', json=context):
+        session['user_id'] = 146
+        if supply_corrected_roadmap:
+            with pytest.raises(StopAtKpis):
+                app.api_generate_strategy()
+            assert calls == ['foundation', 'roadmap', 'roadmap', 'kpis']
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            assert response.get_json()['strategy_id'] is None
+            assert response.get_json()['blocking_errors'] == ['strategy_generation_stage_incomplete:roadmap']
+            assert calls == ['foundation', 'roadmap', 'roadmap']
