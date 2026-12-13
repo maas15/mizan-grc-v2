@@ -10,6 +10,8 @@ from release_engine_v3.document_quality_spec import (
 from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
 from release_engine_v3.pr146_coverage_delta import _markdown_row, _read
 
+_MIN_SCOPE_ARABIC_WORDS = 4
+
 
 @dataclass(frozen=True)
 class ObjectiveScopePlan:
@@ -59,8 +61,11 @@ def objective_scope_prompt(plan, context, defects):
                               'rationale': '…', 'timeframe': '…'} if plan.awareness_id else None)}
     return ('PR146_BOUNDED_OBJECTIVE_SCOPE\n'
             'أعد كائن JSON وحده بالمفاتيح المحددة. لكل مستهدف ناقص، اقترح نطاقاً قابلاً للقياس ومحدداً '
-            'يصف مجموعة القياس أو الدليل المطلوب لهذا الهدف نفسه. اذكر اسم المجموعة أو السجل المرتبط '
-            'بالهدف دون أي أرقام أو نسب أو آجال جديدة. لا تعد كتابة المستهدف الأصلي؛ سيظل نصه وقيمته دون تغيير. '
+            'يصف مجموعة القياس أو الدليل المطلوب لهذا الهدف نفسه، استناداً إلى السياق والصف الأصلي. '
+            f'اكتب في الحقل scope ما لا يقل عن {_MIN_SCOPE_ARABIC_WORDS} كلمات عربية '
+            'تسمّي المجموعة أو السجل المرتبط بالهدف، دون أي أرقام أو نسب أو آجال جديدة. '
+            'أعد عنصراً واحداً لكل معرّف مطلوب فقط، وانسخ الحقل id كسلسلة JSON نصية دون تغيير أو تكرار. '
+            'لا تعد كتابة المستهدف الأصلي؛ سيظل نصه وقيمته دون تغيير. '
             'لا تدّع نتائج أو تبنياً غير مذكور. إذا طُلب هدف توعية، فاكتب هدفاً مستقلاً للتوعية والتدريب الأمني '
             'يتضمن مستهدفاً رقمياً مقترحاً يحدد صراحة من يُقاس ومبرراً ومدة. '
             'لا تعِد كتابة أي صف موجود أو تستبدله.\n'
@@ -97,10 +102,18 @@ def merge_objective_scope(plan, response):
         if not isinstance(item, dict) or set(item) != {'id', 'scope'}:
             raise ValueError('objective_scope_row_shape')
         key, scope = item['id'], item['scope']
-        if (not isinstance(key, str) or key in scope_by_id or key not in plan.scope_ids
-                or not _plain(scope) or re.search(r'\d|[%٪≤≥]', scope)
-                or len(re.findall(r'[\u0621-\u064a]+', scope)) < 4):
-            raise ValueError('objective_scope_row_invalid')
+        if not isinstance(key, str):
+            raise ValueError('objective_scope_row_invalid:id_not_string')
+        if key not in plan.scope_ids:
+            raise ValueError('objective_scope_row_invalid:id_not_requested')
+        if key in scope_by_id:
+            raise ValueError('objective_scope_row_invalid:id_duplicate')
+        if not _plain(scope):
+            raise ValueError('objective_scope_row_invalid:scope_text')
+        if re.search(r'\d|[%٪≤≥]', scope):
+            raise ValueError('objective_scope_row_invalid:scope_new_figure')
+        if len(re.findall(r'[\u0621-\u064a]+', scope)) < _MIN_SCOPE_ARABIC_WORDS:
+            raise ValueError('objective_scope_row_invalid:scope_arabic_word_floor')
         scope_by_id[key] = scope.strip()
     if set(scope_by_id) != set(plan.scope_ids):
         raise ValueError('objective_scope_unresolved')

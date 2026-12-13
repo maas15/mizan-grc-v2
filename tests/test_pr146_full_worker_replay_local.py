@@ -19,7 +19,10 @@ from tests.test_pr146_arabic_source_preservation import (
 CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
 COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
 FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused'}
-LIVE_SHAPE_GAP_CASES = {'live_shape_gap_verification', 'live_shape_gap_recovered', 'live_shape_gap_unbound'}
+COMBINED_LATE_CASES = {'combined_late_pass', 'combined_late_bad_objective',
+                       'combined_late_bad_risk', 'combined_late_bad_ccc'}
+LIVE_SHAPE_GAP_CASES = {'live_shape_gap_verification', 'live_shape_gap_recovered',
+                       'live_shape_gap_unbound'} | COMBINED_LATE_CASES
 PENDING_ENCRYPTION_GAP = 'التحقق من نطاق تغطية التشفير وإدارة المفاتيح'
 PENDING_ENCRYPTION_RECOVERY = 'مطابقة نطاق التشفير مع سجل الأنظمة'
 LIVE_SHAPE_POSITIVE_CASES = LIVE_SHAPE_GAP_CASES - {'live_shape_gap_unbound'}
@@ -148,7 +151,9 @@ def provider_fixture(case, partial):
         else:
             name = fields['gap'][0].strip()
             replacements = {'gap': PENDING_ENCRYPTION_GAP, 'description': (
-                'نطاق تغطية التشفير غير محدد' if case == 'live_shape_gap_recovered' else PENDING_ENCRYPTION_CHECK),
+                'نطاق تغطية التشفير غير محدد'
+                if case == 'live_shape_gap_recovered' or case in COMBINED_LATE_CASES
+                else PENDING_ENCRYPTION_CHECK),
                             'status': 'بحاجة إلى تحقق'}
             for key in sorted(replacements, key=lambda k: fields[k][1], reverse=True):
                 u, o = fields[key]
@@ -162,13 +167,14 @@ def provider_fixture(case, partial):
         g=sections['gaps']
         u, o, _ = next((u,o,b) for u,o,b in _source_units(g) if b.get('gap_id')=='5' and b['field']=='description')
         sections['gaps']=g[:o]+' المالك: غير محدد '+g[o+len(u):]
-    if case.startswith('coverage_delta'):
+    if case.startswith('coverage_delta') or case in COMBINED_LATE_CASES:
         vision = sections['vision'].splitlines()
         duplicate = next(i for i, line in enumerate(vision) if line.startswith('| 6 |'))
         vision[duplicate] = ('| 6 | رفع امتثال NCA CCC لعقود غيم-73 | '
                              '90% من عقود الخدمات تتضمن شروط التحقق من الامتثال | '
                              'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73 | 18 شهراً |')
-        sections['vision'] = '\n'.join(vision)
+        if case not in COMBINED_LATE_CASES:
+            sections['vision'] = '\n'.join(vision)
         replacements = {
             'نسبة اعتماد حوكمة المسؤولية المشتركة للخدمات السحابية NCA CCC غيم-73':
                 'نسبة اعتماد مراجعات الحوكمة التشغيلية غيم-73',
@@ -190,15 +196,24 @@ def provider_fixture(case, partial):
             sections['kpis'] = sections['kpis'].replace(old, new)
         for old, new in replacements.items():
             sections['traceability'] = sections['traceability'].replace('| '+old+' |', '| '+new+' |')
-    if case.startswith('objective_scope'):
+    if case.startswith('objective_scope') or case in COMBINED_LATE_CASES:
         lines = sections['vision'].splitlines()
         index = next(i for i, line in enumerate(lines) if line.startswith('| 6 |'))
-        lines[index] = ('| 6 | توحيد سجل الأصول الرقمية غيم-73 | '
-                        'جرد 45 أصلاً في سجل الجهة | منع تضارب بيانات الجرد | 12 شهراً |')
+        if case not in COMBINED_LATE_CASES:
+            lines[index] = ('| 6 | توحيد سجل الأصول الرقمية غيم-73 | '
+                            'جرد 45 أصلاً في سجل الجهة | منع تضارب بيانات الجرد | 12 شهراً |')
         index = next(i for i, line in enumerate(lines) if line.startswith('| 2 |'))
         lines[index] = lines[index].replace('95% من الضوابط المختارة لها أدلة اختبار معتمدة',
                                             '95')
         sections['vision'] = '\n'.join(lines)
+    if case in COMBINED_LATE_CASES:
+        from tests.test_pr146_objective_risk_late_contract import RISK, RISK_ID, TREATMENT, OWNER
+        original_target = next(line for line in sections['vision'].splitlines() if line.startswith('| 2 |'))
+        assert ' | 95 |' in original_target
+        row = f'| {RISK_ID} | {RISK} | متوسط | عالٍ | {TREATMENT} | {OWNER} |'
+        marker = '\n\n**مسار تطور النضج:'
+        assert marker in sections['confidence']
+        sections['confidence'] = sections['confidence'].replace(marker, '\n' + row + marker, 1)
     if case in COMBINED:
         vision = sections['vision'].splitlines()
         index = next(i for i, line in enumerate(vision) if line.startswith('| 8 |'))
@@ -297,6 +312,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('fresh_gap_intake_repaired',False,True),('fresh_gap_intake_refused',False,False),
     ('live_shape_gap_verification',True,True),('live_shape_gap_recovered',True,True),
     ('live_shape_gap_unbound',True,False),
+    *((key, True, key == 'combined_late_pass') for key in sorted(COMBINED_LATE_CASES)),
     *((case, False, False) for case in MISSING_SECTIONS),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('dcc_pillar_kpi_stale',False,True),
@@ -337,7 +353,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 slot, = markers
                 assert slot['gap_id'] == ('2' if case in LIVE_SHAPE_GAP_CASES else '3')
                 assert slot['field'] == 'description'
-                if case in {'fresh_gap_intake_refused', 'live_shape_gap_unbound', 'live_shape_gap_recovered'}:
+                if case in {'fresh_gap_intake_refused', 'live_shape_gap_unbound', 'live_shape_gap_recovered'} | COMBINED_LATE_CASES:
                     assert slot['kind'] == 'unbound_marker' and not slot['editable']
                     assert slot['refusal_reason'] == 'unbound_evidence_clause'
                 else:
@@ -369,7 +385,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
-            source = _structural_sections()['kpis']
+            source = (sections['kpis'].split('### مؤشرات المخاطر الرئيسية', 1)[0]
+                      if case in COMBINED_LATE_CASES else _structural_sections()['kpis'])
             headings = list(GUIDE_HEADING.finditer(source))
             bodies = {head.group('num_ar'): source[head.end():headings[i + 1].start()
                       if i + 1 < len(headings) else len(source)].rstrip()
@@ -381,6 +398,13 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                                + bodies[row['row_num']] for row in rows)
         if prompt.startswith('PR146_BOUNDED_OBJECTIVE_SCOPE'):
             calls.append('objective-scope')
+            if case in COMBINED_LATE_CASES:
+                shape = json.loads(prompt.split('شكل الرد: ', 1)[1].splitlines()[0])
+                assert shape['scopes'] == [{'id': '2', 'scope': '…'}]
+                assert shape['awareness'] is None
+                return json.dumps({'scopes': [{'id': '2', 'scope': (
+                    'جميع الضوابط المختارة' if case == 'combined_late_bad_objective'
+                    else 'من الضوابط المختارة ذات أدلة اختبار معتمدة')}], 'awareness': None}, ensure_ascii=False)
             return json.dumps({
                 'scopes': [{'id': '2', 'scope': (
                     'من الضوابط المختارة ذات أدلة اختبار معتمدة'
@@ -428,10 +452,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             indicator = 'نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73'
             formula = '(عدد حسابات المستأجر السحابي المميزة ذات MFA مُختبر / إجمالي الحسابات المميزة في جرد المستأجر السحابي) × 100'
             row_id = 4 if case == 'coverage_delta_rejected' else 13
+            assert 'دليل تقييم المؤشر رقم 13\n' in prompt
+            label = ': مؤشر مختلف عن الصف' if case == 'combined_late_bad_ccc' else ''
             return ('| # | وصف المؤشر | النوع | القيمة المستهدفة | صيغة الاحتساب | مصدر | التكرار | المالك |\n'
                     '|---|---|---|---|---|---|---|---|\n'
                     + f'| {row_id} | {indicator} | KPI | ≥ 95% | {formula} | جرد حسابات المستأجر وسجل اختبار MFA | شهري | مدير الهوية السحابية |\n\n'
-                    + f'#### دليل تقييم المؤشر رقم {row_id}: {indicator}\n\n'
+                    + f'#### دليل تقييم المؤشر رقم {row_id}{label}\n\n'
                     '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n'
                     '|---|---|---|---|---|\n'
                     '| 1 | مطابقة جرد الحسابات مع سجل الصلاحيات السحابي | جرد المستأجر | محلل الهوية | قائمة الحسابات المميزة |\n'
@@ -440,7 +466,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     '| 4 | اعتماد النتيجة ومراجعة أسباب النقص | سجل القياس | مدير الهوية | نتيجة معتمدة |\n\n'
                     + '**الصيغة:** ' + formula)
         if 'GAP_PLACEHOLDERS_JSON:\n' in prompt:
-            if case == 'live_shape_gap_recovered':
+            if case in {'live_shape_gap_recovered'} | COMBINED_LATE_CASES:
                 calls.append('coverage-question')
                 fields = json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n', 1)[1])['fields']
                 assert [f['row_number'] for f in fields] == ['2']
@@ -451,6 +477,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert [f['row_number'] for f in fields]==['3']
             return json.dumps({'repairs':[{'id':fields[0]['id'],'verification_action':
                 'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق'}]},ensure_ascii=False)
+        if case in COMBINED_LATE_CASES and 'استكمل عائلة الضوابط لخطر واحد' in prompt:
+            from tests.test_pr146_objective_risk_late_contract import risk_reply, RISK_ID
+            assert RISK_ID in prompt
+            calls.append('risk-row-7')
+            return (risk_reply(evidence='نتائج فحص بوابة أخرى لا ترتبط بهذا الخطر')
+                    if case == 'combined_late_bad_risk' else risk_reply())
         if kwargs.get('structured_environment'):
             calls.append('environment-json')
             assert 'ENVIRONMENT_CONTEXT_JSON:' in prompt
@@ -530,6 +562,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert 'جدول مؤشرات الأداء' in state['error'], (state, calls)
             assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
             assert not any(isinstance(entry, tuple) for entry in calls)
+        elif case in COMBINED_LATE_CASES:
+            defect = {'combined_late_bad_objective': 'synth_failed:vision',
+                      'combined_late_bad_risk': 'synth_failed:confidence',
+                      'combined_late_bad_ccc': 'CCC:measurable_kpi'}[case]
+            assert defect in state['error'], (state, calls)
+            assert 'offline-review' not in calls
         elif case == 'objective_scope_rejected':
             assert 'synth_failed:vision' in state['error'], (state,calls)
             assert calls.count('objective-scope') == 2 and 'offline-review' not in calls, (state,calls)
@@ -599,11 +637,18 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert calls[:3] == ['initial', 'environment', 'fresh-gap-table'], calls
         assert all(key in calls for key in ('roadmap', 'kpis', 'confidence'))
         expected_check = PENDING_ENCRYPTION_CHECK
-        if case == 'live_shape_gap_recovered':
+        if case in {'live_shape_gap_recovered'} | COMBINED_LATE_CASES:
             assert calls[3] == 'coverage-question' and calls.count('coverage-question') == 1
             expected_check = PENDING_ENCRYPTION_RECOVERY
         assert PENDING_ENCRYPTION_GAP in preview and expected_check in preview
         assert 'بحاجة إلى تحقق' in preview
+    if case == 'combined_late_pass':
+        from tests.test_pr146_objective_risk_late_contract import EVIDENCE
+        assert all(calls.count(key) == 1 for key in ('objective-scope', 'risk-row-7', 'kpi-delta')), calls
+        assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [
+            [str(key) for key in range(start, start + 4)] for start in (1, 5, 9)]
+        assert f'دليل تقييم المؤشر رقم 13: نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73' in preview
+        assert '95 (من الضوابط المختارة ذات أدلة اختبار معتمدة)' in preview and EVIDENCE in preview
     if case == 'trailing_fact':
         assert 'يتولى فريق الحماية مراجعة نتائج سجل التسرب.' in preview
     if case == 'wrapped':
@@ -657,7 +702,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             # same physical table in Word and PDF. The supporting proposal
             # remains separate and may wrap visually.
             assert_coverage_delta_export_cells(preview, binary, fmt, include_kpi=False)
-        if case == 'coverage_delta':
+        if case in {'coverage_delta', 'combined_late_pass'}:
             assert_coverage_delta_export_cells(preview, binary, fmt)
         if partial:
             samples += ['سجل الخدمة 3']

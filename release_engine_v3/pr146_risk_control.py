@@ -83,8 +83,10 @@ def control_prompt(target, context):
         'أرجع صف Markdown واحداً بالأعمدة التالية. انسخ رقم الخطر واسمه حرفياً. '
         'سمّ عائلة الضوابط ذات الصلة صراحة. صف إجراءً محدداً لهذه المعالجة في ثماني '
         'كلمات على الأقل واستخدم فيه عبارة من كلمتين متتاليتين على الأقل من اسم الخطر '
-        'أو خطته. سمّ في عمود الدليل مستنداً أو مخرجاً يمكن فحصه وبيّن ما يثبته، '
-        'مع ذكر عبارة من كلمتين من الخطر أو الخطة أو الإجراء لربطه بالخطر. '
+        'أو خطته. سمّ في عمود الدليل مستنداً أو مخرجاً يمكن فحصه وبيّن ما يثبته '
+        'بأربع كلمات مختلفة على الأقل. اربط الدليل بعبارة من كلمتين متتاليتين من الخطر '
+        'أو الخطة أو الإجراء، واستخدم في كل عبارة ربط كلمة واحدة على الأقل من أربعة أحرف أو أكثر. '
+        'لا تنسخ الدليل من الإجراء، ولا تكرر الإجراء أو الدليل من نص الخطة. '
         'لا تدّع وجود دليل فعلي ولا تُعد كتابة بقية القسم.\n| '
         + ' | '.join(_HEADER) + ' |\n'
         + json.dumps(context, ensure_ascii=False, default=str) + '\n'
@@ -123,13 +125,18 @@ def append_control_evidence(source, target, reply):
     framework_names = {'ecc', 'dcc', 'sdaia', 'ndmo', 'pdpl'}
     families = {name for name, words in _CONTROL_FAMILY_KEYWORDS.items()
                 if any(word in family.casefold() for word in words if word not in framework_names)}
-    if (not families
-            or not _risk_treatment_substantive(action)
-            or not _shares_source_phrase(action, target.facts[1], target.facts[4])
-            or not _shares_source_phrase(evidence, target.facts[1], target.facts[4], action)
-            or len(set(re.findall(r'\w+', evidence))) < 4 or evidence in action
-            or action in target.facts[4] or evidence in target.facts[4]):
-        raise RiskControlError('risk_control_evidence_incomplete')
+    if not families:
+        raise RiskControlError('risk_control_evidence_incomplete:family_unrecognized')
+    if not _risk_treatment_substantive(action):
+        raise RiskControlError('risk_control_evidence_incomplete:action_not_substantive')
+    if not _shares_source_phrase(action, target.facts[1], target.facts[4]):
+        raise RiskControlError('risk_control_evidence_incomplete:action_not_source_bound')
+    if not _shares_source_phrase(evidence, target.facts[1], target.facts[4], action):
+        raise RiskControlError('risk_control_evidence_incomplete:evidence_not_source_bound')
+    if len(set(re.findall(r'\w+', evidence))) < 4:
+        raise RiskControlError('risk_control_evidence_incomplete:evidence_not_substantive')
+    if evidence in action or action in target.facts[4] or evidence in target.facts[4]:
+        raise RiskControlError('risk_control_evidence_incomplete:duplicated_material')
     suffix = f' — {family}: {action}. دليل التحقق: {evidence}'
     result = source[:target.insertion] + suffix + source[target.insertion:]
     _, treatments = check_risk_register_schema(result)
