@@ -28756,6 +28756,7 @@ def _pr146_ccc_executable_evidence(text):
             output_cols = _cols(r'deliverable|output|مخرج|مخرجات|تسليم')
             target_cols = _cols(r'target|مستهدف')
             formula_cols = _cols(r'formula|calculation|احتساب|حساب')
+            indicator_cols = _cols(r'indicator|metric|description|المؤشر|وصف')
             if not execution_cols:
                 continue
             for row_index, row in enumerate(table[1:], 1):
@@ -28792,7 +28793,13 @@ def _pr146_ccc_executable_evidence(text):
                         and all(_populated(cols) for cols in
                                 (owner_cols, time_cols, output_cols))):
                     found['executable_roadmap'].append(row_ref)
+                # A source-system label alone does not describe what the KPI
+                # measures. Cloud scope must also be in the measured name or
+                # in the operation/cohort in the formula.
+                measure_scope = ' '.join(row[i] for i in indicator_cols + formula_cols
+                                         if i < len(row))
                 if (has_family and section_key in ('kpis', '*')
+                        and cloud_re.search(measure_scope)
                         and _populated(owner_cols)
                         and any(i < len(row) and re.search(r'\d', row[i])
                                 for i in target_cols)
@@ -31842,6 +31849,8 @@ def _convergence_cyber_framework_coverage_repair(
                 try:
                     new_text = merge_coverage_delta(kpi_delta, new_text)
                     codes = provider_section_contract_defects('kpis', new_text, lang)
+                    if not _pr146_ccc_executable_evidence({'kpis': new_text})['measurable_kpi']:
+                        codes.append('ccc_measurable_kpi_missing:cloud_capability_scope_target_formula_owner')
                     if not _pr146_kpi_guides_complete(new_text, lang):
                         codes.append('kpi_guide_coverage_incomplete')
                     if not _pr146_structural_guides_preserved(before_text, new_text, 'kpis', lang):
@@ -61469,6 +61478,11 @@ def ai_repair_strategy_section(
             domain_context['code'], lang,
             selected_frameworks=domain_context.get('selected_frameworks'),
             request_context=contract_context))
+    _contract_fw = _pr146_requested_framework_snapshot(contract_context)
+    if _contract_fw is None:
+        _contract_fw = domain_context.get('selected_frameworks') or ()
+    section_requires_ccc = canonical_contract and 'CCC' in _resolve_selected_frameworks(
+        _contract_fw, 'Cyber Security')
     if canonical_contract and section_key == 'gaps':
         from release_engine_v3.pr146_gap_sources import explicitly_no_structure
         org_structure_is_none = explicitly_no_structure(contract_context.get('org_structure'))
@@ -61493,7 +61507,8 @@ def ai_repair_strategy_section(
     if canonical_contract:
         schema_block = ('## ' + _AI_REPAIR_SECTION_HEADINGS[section_key]['ar']
                         + '\n\n' + provider_section_contract(
-                            section_key, lang, first_guide_batch=first_guide_batch))
+                            section_key, lang, first_guide_batch=first_guide_batch,
+                            selected_ccc=section_requires_ccc))
     elif section_key == "confidence" and schema_block:
         _csf_floor = max(rules.get("min_csf_rows", 0) or 0,
                          _RICHNESS_MIN_CSF_ROWS)
@@ -62956,7 +62971,8 @@ def ai_repair_strategy_section(
             + guide_rule + ' لكل عائلة صف متميز بصيغة احتساب كمية مرتبطة بمصدرها.\n'
             'ابدأ الرد بهذا العنوان المستقل ثم رأس الجدول المبين أدناه حرفياً:\n'
             + _CANONICAL_SECTION_HEADINGS[lang]['kpis'] + '\n'
-            + provider_section_contract('kpis', lang, kpi_main_only=True, new_kpi_table=new_table) + '\n'
+            + provider_section_contract('kpis', lang, kpi_main_only=True, new_kpi_table=new_table,
+                                        selected_ccc=section_requires_ccc) + '\n'
             + json.dumps({'organization': org_name, 'sector': sector, 'maturity': maturity,
                           'domain': domain_display, 'frameworks': fws, 'forbidden_terms': forbidden,
                           'objectives': sections.get('vision', ''), 'diagnostic_context': diagnostic_context},
@@ -65112,7 +65128,7 @@ def api_generate_strategy():
         _is_drafting     = _generation_mode == 'drafting'
         from release_engine_v3.pr146_provider_contract import (
             provider_confidence_contract, provider_contract_enabled, provider_section_contract,
-            provider_section_header, section_meets_provider_contract,
+            provider_foundation_prompt, provider_section_header, section_meets_provider_contract,
         )
         _provider_contract_context = dict(data)
         _provider_contract_context['generation_mode'] = _generation_mode
@@ -66619,6 +66635,8 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             # of the pipeline (often 30-90s) and the most likely place for
             # a stall.
             _bump_stage('ai_generation_started')
+            if _canonical_provider_contract and not is_board_summary:
+                prompt = provider_foundation_prompt(prompt, _environment_and_gap_prompt)
             content = generate_ai_content(prompt, lang, content_type='strategy')
         except Exception as _gen_exc:
             _elapsed = round(_time_mod.perf_counter() - _t0, 2)
@@ -66818,7 +66836,7 @@ RAW STRATEGY TO ENHANCE:
                 content = content[:naked_json.start()].rstrip()
         
         # ── SILENT INSERT from json_sync data ──
-        if json_sync_data:
+        if json_sync_data and not _canonical_provider_contract:
             sync_uid = session.get('user_id')
             sync_domain = data.get('domain', 'General')
             sync_counts = {'initiatives': 0, 'gaps': 0, 'kpis': 0, 'risks': 0}
@@ -68378,6 +68396,18 @@ RAW STRATEGY TO ENHANCE:
                 _missing_domain_context = get_strategy_domain_context(
                     domain, lang, selected_frameworks=(
                         _requested if _requested is not None else data.get('frameworks')))
+            def _missing_provider_stage_response(key):
+                # Whitelisted section IDs only; do not return malformed provider text.
+                code = 'strategy_generation_stage_incomplete:' + key
+                print(f'[STRATEGY-INTAKE] stopped_after={key} code={code}', flush=True)
+                return jsonify({
+                    'success': False, 'strategy_id': None,
+                    'error_code': 'strategy_generation_stage_incomplete',
+                    'blocking_errors': [code],
+                    'error': 'تعذّر استكمال قسم ' + _num_map[key][2]
+                             + ' ضمن محاولة التوليد. لم تُحفظ الاستراتيجية.',
+                }), 422
+
             for _ms in _missing_sections:
                 if _canonical_provider_contract:
                     try:
@@ -68431,6 +68461,8 @@ RAW STRATEGY TO ENHANCE:
                                       f'table_separators={_separators} '
                                       f'pipe_lines={sum(line.count("|") >= 2 for line in _reply_lines)}',
                                       flush=True)
+                                if _trivial(_ms):
+                                    return _missing_provider_stage_response(_ms)
                             continue
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
@@ -68453,6 +68485,8 @@ RAW STRATEGY TO ENHANCE:
                             print(f"[STRATEGY] Missing-section response did not supply '{_ms}'", flush=True)
                     except RepairError as _ms_err:
                         print(f"[STRATEGY] Per-section repair failed for '{_ms}': {_ms_err}", flush=True)
+                    if _trivial(_ms):
+                        return _missing_provider_stage_response(_ms)
                     continue
                 _ms_prompt = _schema_prompts_ms.get(_ms) or _generic_prompts_ms.get(_ms)
                 if not _ms_prompt:

@@ -35,6 +35,7 @@ ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
 CASES = {
     'clean': None,
+    'bounded_foundation': None,
     'environment_json_retry': None,
     'environment_json_rejected': None,
     'coverage_delta': None,
@@ -327,7 +328,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence',False,True),
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
-    ('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
+    ('bounded_foundation',False,True),('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
 ])
@@ -339,6 +340,13 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     def provider(prompt,*args,**kwargs):
         if not calls:
             calls.append('initial')
+            assert 'اكتب الآن القسمين الأول والثاني فقط' in prompt
+            assert 'اختم عند آخر صف في الركيزة الرابعة' in prompt
+            assert 'العقد البنيوي للقسم' in prompt
+            assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
+            if case == 'bounded_foundation':
+                return ('\n\n[SECTION]\n\n'.join(sections[key] for key in ('vision', 'pillars'))
+                        + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
             return seed
         if case in MISSING_SECTIONS:
             calls.append('provider-repair-empty')
@@ -390,7 +398,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert 'لم يُعتمد الجدول السابق' in prompt
             return clean if corrected and case.endswith('_corrected') else duplicate
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
-            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES
+            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES | {'bounded_foundation'}
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
             source = (sections['kpis'].split('### مؤشرات المخاطر الرئيسية', 1)[0]
@@ -530,6 +538,29 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
             return _bounded_maturity_reply(intent='progress')
+        if case == 'bounded_foundation':
+            from release_engine_v3.pr146_provider_contract import (
+                CCC_KPI_REQUIREMENT_AR, CCC_ROADMAP_REQUIREMENT_AR,
+            )
+            if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
+                calls.append('staged-kpis')
+                assert CCC_KPI_REQUIREMENT_AR in prompt
+                # The main table and assessment guides are distinct stages.
+                return sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
+            heading = re.search(r'^## .+$', prompt, re.MULTILINE)
+            for key in ('environment', 'gaps', 'roadmap', 'confidence'):
+                canonical = app._CANONICAL_SECTION_HEADINGS['ar'][key]
+                alternate = '## ' + app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
+                if ((heading and heading[0] in (canonical, alternate))
+                        or f'أرجع فقط القسم: "{canonical}"' in prompt
+                        or f'أرجع فقط القسم: "{alternate}"' in prompt):
+                    if key == 'roadmap':
+                        assert CCC_ROADMAP_REQUIREMENT_AR in prompt
+                    if key == 'confidence':
+                        from release_engine_v3.pr146_maturity import MATURITY_CONDITION_CONTRACT_AR
+                        assert MATURITY_CONDITION_CONTRACT_AR in prompt
+                    calls.append('staged-' + key)
+                    return canonical + '\n' + sections[key].split('\n', 1)[1]
         if case in LIVE_SHAPE_POSITIVE_CASES:
             if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
                 calls.append('kpis')
@@ -576,13 +607,17 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     assert hist.status_code==200
     with sqlite3.connect(app.config.DB_PATH) as conn:
         records=conn.execute('select id, content_json from strategies where user_id=67').fetchall()
+        if case == 'bounded_foundation':
+            assert not conn.execute('select 1 from risk_register where source_type=?',
+                                    ('ai_json_sync',)).fetchone()
     if not should_save:
         assert state['status']=='error', (state,calls)
         if case == 'environment_json_rejected':
             assert 'قسم البيئة' in state['error'],(state,calls)
             assert calls == ['initial', 'environment', 'environment-json']
         elif case in MISSING_SECTIONS:
-            assert 'provider-repair-empty' in calls, (state, calls)
+            assert calls == ['initial', 'provider-repair-empty'], (state, calls)
+            assert 'لم تُحفظ الاستراتيجية' in state['error'], (state, calls)
         elif case == 'live_shape_gap_unbound':
             assert 'تحليل الفجوات' in state['error'], (state, calls)
             assert calls == ['initial', 'environment', 'fresh-gap-table'], calls
@@ -618,6 +653,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'description-note' not in calls
         return
     assert state['status']=='done',(state,calls)
+    if case == 'bounded_foundation':
+        assert [call for call in calls if isinstance(call, str) and call.startswith('staged-')
+                and call != 'staged-environment'] == [
+            'staged-gaps', 'staged-roadmap', 'staged-kpis', 'staged-confidence']
+        assert 'staged-environment' in calls or 'environment' in calls
     assert len(records)==1,(records,calls)
     sid=records[0][0]
     assert sid>0 and str(sid)!=task

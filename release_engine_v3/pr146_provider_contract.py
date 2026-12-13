@@ -140,8 +140,45 @@ def provider_section_header(section_key, lang='ar'):
     return '| ' + ' | '.join(schema_header_labels(schema, lang=lang)) + ' |'
 
 
+# Shape, source and execution are separate gates. These instructions are
+# consumed by generation and repair; existing validators remain authoritative.
+CCC_KPI_REQUIREMENT_AR = (
+    'عند اختيار CCC، أدرج مؤشراً تشغيلياً مستقلاً في جدول الأداء يقيس ضابطاً '
+    'سحابياً محدداً: حوكمة السحابة أو المسؤولية المشتركة، أو موقع استضافة البيانات، '
+    'أو الهوية والوصول السحابي. ضع الاسم التشغيلي ونطاق السحابة في اسم المؤشر '
+    'وفي حدود القياس في الصيغة والمصدر، وليس في اسم المالك أو اسم الإطار وحدهما. '
+    'عند استخدام نسبة، اجعل البسط والمقام من المجموعة السحابية نفسها القابلة للجرد؛ '
+    'حدّد المستهدف الرقمي بوصفه مقترحاً، والمالك والدورية والسجل المرجعي. '
+    'لا تُعلن النجاح عند غياب الأدلة أو عندما يكون المقام صفراً. '
+    'ميّز نسبة تنفيذ هذا الضابط عن نسبة امتثال الأطر العامة.'
+)
+CCC_ROADMAP_REQUIREMENT_AR = (
+    'عند اختيار CCC، غطِ حوكمة السحابة والمسؤولية المشتركة، والتحقق من موقع استضافة '
+    'البيانات وفق ما ينطبق على الجهة، والهوية والوصول السحابي عبر أعمال يمكن تنفيذها '
+    'والتحقق منها. اجمع القدرة السحابية مع العمل المحدد والمسؤول والفترة والمخرج في '
+    'صف تنفيذي. لا تحوّل المتطلب إلى ادعاء امتثال أو منع عام غير موثق.'
+)
+
+def provider_foundation_prompt(full_prompt, later_sections):
+    """Split a bounded first response from the existing per-section generation path."""
+    if not later_sections or full_prompt.count(later_sections) != 1:
+        raise ValueError('provider_foundation_boundary_invalid')
+    head = full_prompt.split(later_sections, 1)[0].rstrip()
+    directive = 'اكتب الأقسام السبعة التالية بالترتيب وافصل بينها بعلامة [SECTION].'
+    if head.count(directive) != 1:
+        raise ValueError('provider_foundation_instruction_missing')
+    head = head.replace(directive,
+        'اكتب الآن القسمين الأول والثاني فقط: الرؤية والأهداف ثم الركائز، '
+        'مع بطاقة التعريف. افصل بينهما بعلامة [SECTION]. ستُطلب بقية الأقسام '
+        'وأدلة المؤشرات والفجوات على مراحل مستقلة. لا تكتبها الآن.')
+    # Remove the trailing delimiter that precedes the next phase.
+    if head.endswith('[SECTION]'):
+        head = head[:-len('[SECTION]')].rstrip()
+    return head + '\n\nاختم عند آخر صف في الركيزة الرابعة. لا ترفق كتلة مزامنة أو أقساماً أخرى.'
+
 def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
     """Shared instructions for initial generation, section recovery and repair."""
+    from release_engine_v3.pr146_maturity import MATURITY_CONDITION_CONTRACT_AR
     return '\n'.join([
         '## 7. تقييم الثقة والمخاطر',
         '**درجة الثقة:** NN%',
@@ -154,6 +191,7 @@ def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
         'والشروط والإطار الزمني. احتفظ بقيمة النضج الحالي الصريح إذا كانت معروفة وواضحة.',
         'اكتب فقرة مسار النضج بعبارة «مستوى النضج الحالي» مع درجته و«مستوى النضج المستهدف» '
         'مع درجته، ومدة واضحة بين 12–24 شهراً، وشرط للانتقال مرتبط بإجراء فعلي ودليل تحقق خاص بالجهة.',
+        MATURITY_CONDITION_CONTRACT_AR,
         '### عوامل النجاح الحرجة',
         '| # | العامل | الوصف | الأهمية |',
         '|---|---|---|---|',
@@ -172,7 +210,7 @@ def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
 
 
 def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False, kpi_main_only=False,
-                              new_kpi_table=False):
+                              new_kpi_table=False, selected_ccc=False):
     """One authoritative Arabic structural contract, with no strategy content."""
     schema = PROVIDER_SECTION_SCHEMAS[section_key]
     minimum = PROVIDER_SECTION_MIN_ROWS[section_key]
@@ -242,6 +280,8 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                        'عند وجود مقياسين موثقين للتوعية، ميّز إتمام التدريب بين الموظفين عن تفاعل المستلمين '
                        'مع رسائل محاكاة التصيد. احتفظ بكليهما فقط إذا حدد الاسم والصيغة النتيجة المقاسة '
                        'والمقام المستقل لكل منهما. لا تكرر قياس التدريب نفسه باسم آخر.')
+        if selected_ccc:
+            lines.append(CCC_KPI_REQUIREMENT_AR)
         if kpi_main_only:
             return '\n'.join(lines)
         lines.extend([
@@ -286,6 +326,8 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
             'وبدليل تنفيذ قابل للمراجعة؛ لا تكرر السرد نفسه بين الركائز.',
         ])
     elif section_key == 'roadmap':
+        if selected_ccc:
+            lines.append(CCC_ROADMAP_REQUIREMENT_AR)
         lines.append(f'لا يتجاوز العدد {MAX_ROADMAP_ROWS} صفاً؛ النطاق المقبول '
                      f'هو {minimum}–{MAX_ROADMAP_ROWS} صفاً تنفيذياً.')
         lines.append('أدرج المرحلة والفترة والإطار المرتبط في كل صف؛ عناوين '

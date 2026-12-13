@@ -532,6 +532,16 @@ def append_projection(source, reply, frameworks=()):
     return source + gap + addition
 
 
+MATURITY_CONDITION_CONTRACT_AR = (
+    'افصل درجة الثقة عن شرط انتقال النضج. اكتب شرطاً مستقبلياً واحداً قابلاً '
+    'للتحقق بدليل من خطر أو معالجة أو عامل نجاح في المصدر، دون ادعاء الإنجاز. '
+    'لا تضع مستوى أو موعداً آخر أو أي تعبير عن الثقة أو درجة الثقة في الشرط. '
+    'الاستثناء الوحيد هو الاسم الحرفي لضابط «الثقة الصفرية» إن ورد في '
+    'الدليل المحلي المشار إليه وكان الشرط مرتبطاً بالفعل بذلك الدليل؛ '
+    'لا تستخدمه بوصفه درجة أو مؤشراً أو نسبة أو تقييماً.'
+)
+
+
 def projection_prompt(source, context):
     # Provide specific evidence for this organisation without requesting other
     # rows or sections again. Existing target and time facts outrank examples.
@@ -556,7 +566,7 @@ def projection_prompt(source, context):
         'استخدم عبارة واحدة بلا أسطر أو فاصلة منقوطة أو نقاط فاصلة بين الجمل. '
         'يجوز نقل اسم الضابط «الثقة الصفرية» من الدليل المشار إليه، لا تغيير درجة الثقة. '
         'التزم بالمستوى والمدة إذا وُجد هدف في الأفق المطلوب. اجعل الهدف المرحلي متسقاً مع جميع معالم المصدر. '
-        'لا تضف مفاتيح أخرى أو نصاً خارج JSON.\n'
+        + MATURITY_CONDITION_CONTRACT_AR + ' لا تضف مفاتيح أخرى أو نصاً خارج JSON.\n'
         + json.dumps({'request': context, 'maturity_source': prior, 'source_milestones': bound_milestones,
                       'source_current_levels': sorted(str(v) for v in facts.current),
                       'evidence_sources': refs}, ensure_ascii=False, default=str)

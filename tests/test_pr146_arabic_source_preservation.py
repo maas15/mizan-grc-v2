@@ -264,7 +264,8 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
     if omit_mode:
         context.pop('generation_mode')
     prompt = _capture_initial_prompt(contract_application, monkeypatch, context)
-    missing = [key for key, header in _CONTRACT_HEADERS.items() if header not in prompt]
+    missing = [key for key, header in _CONTRACT_HEADERS.items()
+               if key in ('vision', 'pillars') and header not in prompt]
     missing.extend(family for family in REQUIRED_SO_FAMILIES if family not in prompt)
     assert not missing, f'Missing canonical initial-prompt contract: {missing}'
     contradictions = [text for text in (
@@ -278,17 +279,17 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
     sections = prompt.splitlines()
     headings = [contract_application._CANONICAL_SECTION_HEADINGS['ar'][key]
                 for key in contract_application.STRATEGY_SECTION_ORDER]
-    assert [line for line in sections if line in headings] == headings
+    assert [line for line in sections if line in headings] == headings[:2]
     assert 'اكتب 6 أقسام' not in prompt
     assert '## 3. تحليل الفجوات' not in sections
     assert '## 4. خارطة الطريق التنفيذية' not in sections
     assert '## 5. مؤشرات الأداء الرئيسية' not in sections
     assert '## 6. تقييم الجاهزية والمخاطر' not in sections
-    assert 'فقرات سرديّة' in prompt
-    assert 'إطار زمني وناتج محدد في كل خطوة' in prompt
+    assert 'اكتب الآن القسمين الأول والثاني فقط' in prompt
+    assert 'لا ترفق كتلة مزامنة أو أقساماً أخرى' in prompt
     assert '(أنشئ 3 صفوف: خطوات فورية' not in prompt
     assert '12 صفوف مبادرات إجمالاً' in prompt
-    assert '10 صفوف مؤشرات أداء مستقلة' in prompt
+    assert '10 صفوف مؤشرات أداء مستقلة' not in prompt
     assert '8 بالضبط' in prompt
 
 
@@ -552,7 +553,7 @@ def test_missing_sections_use_requested_families_and_existing_source(
         if key == 'environment':
             return heads[key] + '\n' + source
         if key == 'roadmap':
-            return heads['confidence'] + '\n' + source
+            return heads['roadmap'] + '\n' + _structural_sections()['roadmap'].split('\n', 1)[1]
         if key == 'kpis':
             main = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء')[0]
             table = main[main.index('|'):].strip()
@@ -578,11 +579,17 @@ def test_missing_sections_use_requested_families_and_existing_source(
                                       json=_contract_context()):
         from flask import session
         session['user_id'] = 146
-        with pytest.raises(_PromptBoundaryReached):
-            app.api_generate_strategy()
+        kpi_invalid = kpi_envelope in ('ancillary', 'mixed')
+        if kpi_invalid:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            assert response.get_json()['blocking_errors'] == ['strategy_generation_stage_incomplete:kpis']
+        else:
+            with pytest.raises(_PromptBoundaryReached):
+                app.api_generate_strategy()
     assert [obs[0] for obs in observations] == (
-        ['roadmap', 'kpis', 'confidence'] if partial_environment
-        else ['environment', 'roadmap', 'kpis', 'confidence'])
+        ([] if partial_environment else ['environment']) + ['roadmap', 'kpis']
+        + ([] if kpi_invalid else ['confidence']))
     if partial_environment:
         assert 'تلتزم الجهة' in observations[0][1]['environment']
         assert 'استمرارية الأعمال' in observations[0][1]['environment']
@@ -590,7 +597,7 @@ def test_missing_sections_use_requested_families_and_existing_source(
     assert set(observations[0][2]['selected_frameworks']) == set(_CONTRACT_FRAMEWORKS)
     assert 'Cloud service ownership' in observations[0][3]
     assert observations[-1][1]['environment'].splitlines()[0] == heads['environment']
-    assert not observations[-1][1].get('roadmap')
+    assert observations[-1][1]['roadmap'].startswith(heads['roadmap'])
     assert not any(entry[4] for entry in observations)
     assert [entry[0] for entry in observations if entry[5]] == ['kpis']
     if kpi_envelope in ('ancillary', 'mixed'):
@@ -1944,17 +1951,13 @@ def test_governance_pillar_observed_heading_keeps_source_through_quality_and_exp
     assert not section_meets_provider_contract('pillars', missing)
 
 
-@pytest.mark.parametrize('stage', ['initial', 'structural'])
-def test_confidence_prompts_use_one_complete_risk_contract(
-        structural_application, monkeypatch, stage):
-    context = _contract_context()
-    application = structural_application
-    if stage == 'initial':
-        prompt = _capture_initial_prompt(application, monkeypatch, context)
-        assert '4 مخاطر خاصة بوضع هذه المنظمة' not in prompt
-    else:
-        prompt, _ = _structural_api_prompt(
-            application, monkeypatch, context, key='confidence')
+def test_confidence_generation_stage_uses_complete_risk_contract(
+        structural_application, monkeypatch):
+    prompt, _ = _structural_api_prompt(
+        structural_application, monkeypatch, _contract_context(), key='confidence')
+    assert '4 مخاطر خاصة بوضع هذه المنظمة' not in prompt
+    from release_engine_v3.pr146_maturity import MATURITY_CONDITION_CONTRACT_AR
+    assert MATURITY_CONDITION_CONTRACT_AR in prompt
     assert '## 7. تقييم الثقة والمخاطر' in prompt
     assert '| خطة المعالجة | المالك |' in prompt
     assert 'بحد أدنى 6 صفوف' in prompt
@@ -3765,15 +3768,20 @@ def test_gap_sources_keep_separate_late_complete_facts_without_clipping_a_negati
     assert result['reported_diagnostic_gaps'] == [{'name': 'تأخر توثيق نتائج الاختبار'}]
 
 
-def test_consulting_initial_browser_prompt_plans_new_measures_before_guides(
-        contract_application, monkeypatch):
-    primary = _capture_initial_prompt(contract_application, monkeypatch, _contract_context())
-    kpis = primary.split('### مؤشرات الأداء:', 1)[1].split('[SECTION]', 1)[0]
+def test_consulting_stages_plan_new_measures_before_guides():
+    from release_engine_v3.pr146_provider_contract import (
+        CCC_KPI_REQUIREMENT_AR, provider_section_contract,
+    )
+    kpis = provider_section_contract('kpis', new_kpi_table=True, kpi_main_only=True,
+                                     selected_ccc=True)
     assert 'خطة الجدول الجديد' in kpis
     assert 'اجمع متابعة امتثال الضوابط المختارة في مؤشر واحد' in kpis
     assert 'لا تنشئ صفاً آخر يختلف فقط باسم الإطار أو المالك أو الدورية' in kpis
-    assert '#### دليل تقييم المؤشر رقم N:' in kpis
-    assert kpis.index('خطة الجدول الجديد') < kpis.index('#### دليل تقييم المؤشر رقم N:')
+    assert CCC_KPI_REQUIREMENT_AR in kpis
+    assert '#### دليل تقييم المؤشر رقم N:' not in kpis
+    guides = provider_section_contract('kpis', first_guide_batch=True, selected_ccc=True)
+    assert '#### دليل تقييم المؤشر رقم N:' in guides
+    assert 'ستُطلب أدلة الصفوف الباقية على دفعات' in guides
 
 
 def test_noncanonical_primary_keeps_existing_drafting_gap_context(contract_application, monkeypatch):
