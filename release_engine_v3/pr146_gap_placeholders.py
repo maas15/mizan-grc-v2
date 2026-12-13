@@ -202,6 +202,62 @@ def gap_markers(source):
     return result
 
 
+def bind_reported_coverage_questions(source, slots, reported_controls):
+    """Permit one narrow intake recovery; never convert a finding into a question.
+
+    Only a whole description saying that coverage is unspecified is replaceable,
+    and only on a uniquely identified row already marked for that exact check.
+    The chosen control must be directly reported; guide text and model prose are
+    not evidence. Other markers still fail the independent placeholder gate.
+    """
+    if not isinstance(reported_controls, (list, tuple)):
+        return slots
+
+    def normalized(value):
+        return ' '.join(_word_key(value).replace('ـ', '').split())
+
+    controls = {normalized(v): v for v in reported_controls
+                if isinstance(v, str) and 2 <= len(v.strip()) <= 80
+                and re.fullmatch(r'[\u0621-\u065f\u0671 ]+', v.strip())}
+    if not controls:
+        return slots
+    fields, name_count, row_count = {}, Counter(), Counter()
+    for unit, offset, loc in _source_units(source):
+        if loc.get('schema') != 'gap_main':
+            continue
+        row_id, name = loc['gap_id'], loc['row_label']
+        if loc['field'] == 'gap':
+            name_count[normalized(name)] += 1
+            row_count[row_id] += 1
+        fields.setdefault((row_id, name), {})[loc['field']] = (unit, offset)
+
+    result = []
+    for slot in slots:
+        replacement = slot
+        row_id, name = slot.get('gap_id'), slot.get('row_label')
+        if (slot.get('schema') == 'gap_main' and slot['field'] == 'description'
+                and slot['kind'] == 'unbound_marker' and not slot['editable'] and row_id and name
+                and slot.get('refusal_reason') == 'unbound_evidence_clause'
+                and row_count[row_id] == name_count[normalized(name)] == 1):
+            row = fields[(row_id, name)]
+            description, start = row['description']
+            status = normalized(row.get('status', ('', 0))[0].strip())
+            phrase = description.strip().removesuffix('.').rstrip()
+            match = re.fullmatch(r'(?:نطاق )?تغطية (.{2,80}) غير محدد(?:ة)?', normalized(phrase))
+            if match:
+                topic = match[1]
+                name_match = re.fullmatch(
+                    r'التحقق من (?:نطاق )?تغطية ' + re.escape(topic) + r'(?: (?:و|في |ل).+)?',
+                    normalized(name))
+                if topic in controls and name_match and status == 'بحاجة الي تحقق':
+                    begin = start + len(description) - len(description.lstrip())
+                    replacement = dict(slot, start=begin, end=begin + len(phrase), editable=True,
+                                       kind='reported_coverage_question', refusal_reason=None,
+                                       reported_control=controls[topic])
+        result.append(replacement)
+    return result
+
+
 def gaps_verification_prompt(slots):
     return verification_prompt(slots).replace(
         '\nENVIRONMENT_PLACEHOLDERS_JSON:\n',
@@ -233,7 +289,13 @@ def apply_gap_actions(source, slots, raw):
         action = value.removeprefix(_UNVERIFIED_ACTION_PREFIX)
         if not terms(action) & terms(slot['row_label']):
             raise ValueError('gap_placeholder_action_not_bound_to_subject')
-        if slot['field'] == 'action':
+        if slot.get('kind') == 'reported_coverage_question':
+            if not terms(slot['reported_control']) <= terms(action):
+                raise ValueError('gap_placeholder_action_not_bound_to_reported_control')
+            # The existing row status already conveys uncertainty. Supply a
+            # proposed evidence check, not a new current-state assertion.
+            value = 'إجراء تحقق مقترح: ' + action
+        elif slot['field'] == 'action':
             value = 'إجراء تحقق مقترح: ' + action
         result = result[:slot['start']] + value + result[slot['end']:]
     return result

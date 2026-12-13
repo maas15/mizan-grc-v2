@@ -19,7 +19,13 @@ from tests.test_pr146_arabic_source_preservation import (
 CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
 COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
 FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused'}
-FRESH_GAP_CASES = {'fresh_gap_intake_repaired', 'fresh_gap_intake_refused'}
+LIVE_SHAPE_GAP_CASES = {'live_shape_gap_verification', 'live_shape_gap_recovered', 'live_shape_gap_unbound'}
+PENDING_ENCRYPTION_GAP = 'التحقق من نطاق تغطية التشفير وإدارة المفاتيح'
+PENDING_ENCRYPTION_RECOVERY = 'مطابقة نطاق التشفير مع سجل الأنظمة'
+LIVE_SHAPE_POSITIVE_CASES = LIVE_SHAPE_GAP_CASES - {'live_shape_gap_unbound'}
+PENDING_ENCRYPTION_CHECK = ('ما الأنظمة التي يشملها التشفير المبلّغ عنه؟ قارن جرد الأنظمة '
+                            'بإعدادات التشفير وسجلاته لتحديد الأنظمة المشمولة.')
+FRESH_GAP_CASES = {'fresh_gap_intake_repaired', 'fresh_gap_intake_refused'} | LIVE_SHAPE_GAP_CASES
 GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
@@ -33,7 +39,7 @@ CASES = {
     'objective_scope': None,
     'objective_scope_rejected': None,
     'kpi_guide_id_only': None,
-    **dict.fromkeys(COMBINED | FRESH_KPI_CASES | MISSING_SECTIONS.keys()),
+    **dict.fromkeys(COMBINED | FRESH_KPI_CASES | LIVE_SHAPE_GAP_CASES | MISSING_SECTIONS.keys()),
     'fresh_gap_intake_repaired': 'الحالة الحالية غير محددة',
     'fresh_gap_intake_refused': 'نطاق تغطية التشفير غير محدد',
     'bare': 'غير محدد',
@@ -116,15 +122,42 @@ def provider_fixture(case, partial):
     sections['traceability']='\n'.join(t)
     parts=_environment_additions().split('\n\n')
     sections['environment']+='\n\n'+'\n\n'.join(parts if not partial else parts[:2])
-    sections['confidence']=_structural_confidence_fixture(trajectory=not partial)
+    sections['confidence']=_structural_confidence_fixture(trajectory=not partial or case in LIVE_SHAPE_GAP_CASES)
+    if case in LIVE_SHAPE_GAP_CASES:
+        for start in ('تربط الحوكمة قرارات المالك', 'تربط برامج الكشف والثغرات'):
+            i = sections['pillars'].index(start)
+            e = sections['pillars'].index('\n', i)
+            sections['pillars'] = (sections['pillars'][:e] +
+                ' ويحتفظ مالك هذا المسار بسجل اعتماد مستقل يراجعه فريق الجهة كل دورة.' +
+                sections['pillars'][e:])
     gap=sections['gaps']
     unit,at,_=next((u,o,b) for u,o,b in _source_units(gap) if b.get('gap_id')=='3' and b['field']=='description')
     repl=CASES[case]
-    if case in {'generic','wrapped','substantive_unknown'} | FRESH_GAP_CASES:
+    if case in {'generic','wrapped','substantive_unknown','fresh_gap_intake_repaired','fresh_gap_intake_refused'}:
         repl=unit.strip()+'؛ '+repl+'.'
     a=at+len(unit)-len(unit.lstrip())
     if repl is not None:
         sections['gaps']=gap[:a]+repl+gap[a+len(unit.strip()):]
+    if case in LIVE_SHAPE_GAP_CASES:
+        gap = sections['gaps']
+        fields = {b['field']: (u, o) for u, o, b in _source_units(gap)
+                  if b.get('gap_id') == '2' and b.get('schema') == 'gap_main'}
+        if case == 'live_shape_gap_unbound':
+            u, o = fields['description']
+            sections['gaps'] = gap[:o] + ' نطاق تغطية التشفير غير محدد ' + gap[o+len(u):]
+        else:
+            name = fields['gap'][0].strip()
+            replacements = {'gap': PENDING_ENCRYPTION_GAP, 'description': (
+                'نطاق تغطية التشفير غير محدد' if case == 'live_shape_gap_recovered' else PENDING_ENCRYPTION_CHECK),
+                            'status': 'بحاجة إلى تحقق'}
+            for key in sorted(replacements, key=lambda k: fields[k][1], reverse=True):
+                u, o = fields[key]
+                gap = gap[:o] + ' ' + replacements[key] + ' ' + gap[o+len(u):]
+            # Preserve the immutable row number and exact header/guide association.
+            sections['gaps'] = gap.replace('دليل تطبيق الفجوة 2: ' + name,
+                                           'دليل تطبيق الفجوة 2: ' + PENDING_ENCRYPTION_GAP, 1)
+            assert name in sections['traceability']
+            sections['traceability'] = sections['traceability'].replace(name, PENDING_ENCRYPTION_GAP)
     if case=='mixed':
         g=sections['gaps']
         u, o, _ = next((u,o,b) for u,o,b in _source_units(g) if b.get('gap_id')=='5' and b['field']=='description')
@@ -195,7 +228,7 @@ def provider_fixture(case, partial):
     omitted = set()
     if case in FRESH_GAP_CASES:
         omitted.add('gaps')
-        if case == 'fresh_gap_intake_refused':
+        if case == 'fresh_gap_intake_refused' or case in LIVE_SHAPE_GAP_CASES:
             # None of these three still-missing sections may call the provider
             # after the fresh gap table is refused on intake.
             omitted |= {'roadmap', 'kpis', 'confidence'}
@@ -208,7 +241,7 @@ def provider_fixture(case, partial):
 
 
 def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True,
-                                       dcc_objective=False):
+                                       dcc_objective=False, pending_gap=False):
     """Require all repaired fields in their native table, row and column."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
@@ -221,6 +254,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
             'objective', ('رفع امتثال NCA ECC', 'رفع تغطية تصنيف البيانات الحساسة'))
     if not include_kpi:
         schemas.pop('kpi_main')
+    if pending_gap:
+        schemas = {'gap_main': ('gap', (PENDING_ENCRYPTION_GAP,))}
     if fmt == 'pdf':
         from tests.test_pr146_final_artifact_acceptance import _actual_pdf_provider_tables, _pdf_cell_key
         # PDF emits pre-shaped Arabic visual lines; a whole-page substring
@@ -260,6 +295,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('kpi_guide_id_only',False,True),
     ('fresh_kpi_conflict_corrected',False,True),('fresh_kpi_conflict_refused',False,False),
     ('fresh_gap_intake_repaired',False,True),('fresh_gap_intake_refused',False,False),
+    ('live_shape_gap_verification',True,True),('live_shape_gap_recovered',True,True),
+    ('live_shape_gap_unbound',True,False),
     *((case, False, False) for case in MISSING_SECTIONS),
     ('dcc_pillar_kpi',False,True),('dcc_pillar_kpi_rejected',False,False),
     ('dcc_pillar_kpi_stale',False,True),
@@ -291,13 +328,20 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
             candidate = sections['gaps']
             assert section_meets_provider_contract('gaps', candidate, 'ar')
-            slot, = gap_markers(candidate)
-            assert slot['gap_id'] == '3' and slot['field'] == 'description'
-            if case.endswith('_refused'):
-                assert slot['kind'] == 'unbound_marker' and not slot['editable']
-                assert slot['refusal_reason'] == 'unbound_evidence_clause'
+            markers = gap_markers(candidate)
+            if case == 'live_shape_gap_verification':
+                assert not markers
+                source = json.loads(prompt.split('GAP_SOURCE_INPUTS_JSON:\n',1)[1].split('\n',1)[0])
+                assert 'التشفير' in source['reported_controls']
             else:
-                assert slot['kind'] == 'description_status_note' and slot['editable']
+                slot, = markers
+                assert slot['gap_id'] == ('2' if case in LIVE_SHAPE_GAP_CASES else '3')
+                assert slot['field'] == 'description'
+                if case in {'fresh_gap_intake_refused', 'live_shape_gap_unbound', 'live_shape_gap_recovered'}:
+                    assert slot['kind'] == 'unbound_marker' and not slot['editable']
+                    assert slot['refusal_reason'] == 'unbound_evidence_clause'
+                else:
+                    assert slot['kind'] == 'description_status_note' and slot['editable']
             calls.append('fresh-gap-table')
             return candidate
         if case in FRESH_KPI_CASES and 'خطة الجدول الجديد' in prompt:
@@ -322,7 +366,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert 'لم يُعتمد الجدول السابق' in prompt
             return clean if corrected and case.endswith('_corrected') else duplicate
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
-            assert case in GUIDE_CASES
+            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
             source = _structural_sections()['kpis']
@@ -396,6 +440,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     '| 4 | اعتماد النتيجة ومراجعة أسباب النقص | سجل القياس | مدير الهوية | نتيجة معتمدة |\n\n'
                     + '**الصيغة:** ' + formula)
         if 'GAP_PLACEHOLDERS_JSON:\n' in prompt:
+            if case == 'live_shape_gap_recovered':
+                calls.append('coverage-question')
+                fields = json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n', 1)[1])['fields']
+                assert [f['row_number'] for f in fields] == ['2']
+                return json.dumps({'repairs': [{'id': fields[0]['id'], 'verification_action':
+                    PENDING_ENCRYPTION_RECOVERY}]}, ensure_ascii=False)
             calls.append('description-note')
             fields=json.loads(prompt.split('GAP_PLACEHOLDERS_JSON:\n',1)[1])['fields']
             assert [f['row_number'] for f in fields]==['3']
@@ -417,6 +467,18 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
             return _bounded_maturity_reply(intent='progress')
+        if case in LIVE_SHAPE_POSITIVE_CASES:
+            if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
+                calls.append('kpis')
+                main = sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
+                return app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] + '\n' + main.split('\n',1)[1]
+            first_heading = re.search(r'^## .+$', prompt, re.MULTILINE)
+            for key in ('roadmap', 'confidence'):
+                title = app._CANONICAL_SECTION_HEADINGS['ar'][key]
+                if (first_heading and first_heading[0] == title
+                        and prompt.startswith('أنت خبير استراتيجي')):
+                    calls.append(key)
+                    return title + '\n' + sections[key].split('\n',1)[1]
         for key in ('governance','traceability'):
             title='## '+app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
             if ('Output only the requested section under heading '+title) in prompt:
@@ -441,6 +503,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     payload=_contract_context(org_name='جهة قبول الأدلة السحابية 146',frameworks=list(SELECTED_FRAMEWORKS),
                               requested_frameworks=['nca_ecc','nca_dcc','nca_ccc'],
                               org_structure='hybrid',maturity_level='developing')
+    if case in LIVE_SHAPE_GAP_CASES:
+        payload.update(technologies=['التشفير','النسخ الاحتياطي والاستعادة'])
     response=queued_post(app,c,monkeypatch,'/api/generate-strategy-async',payload,token)
     assert response.status_code==200,response.get_json()
     task=response.get_json()['task_id']
@@ -456,6 +520,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert calls == ['initial', 'environment', 'environment-json']
         elif case in MISSING_SECTIONS:
             assert 'provider-repair-empty' in calls, (state, calls)
+        elif case == 'live_shape_gap_unbound':
+            assert 'تحليل الفجوات' in state['error'], (state, calls)
+            assert calls == ['initial', 'environment', 'fresh-gap-table'], calls
         elif case == 'fresh_gap_intake_refused':
             assert 'تحليل الفجوات' in state['error'], (state, calls)
             assert calls == ['initial', 'fresh-gap-table'], calls
@@ -519,7 +586,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'إثبات مراجعة تعاقدية مستقلة لعقود غيم-73' in preview
     if case == 'environment_json_retry':
         assert calls[:3] == ['initial', 'environment', 'environment-json'],calls
-    if partial:
+    if partial and case not in LIVE_SHAPE_GAP_CASES:
         assert 'environment' in calls and 'maturity' in calls,(state,calls)
     if case in {'bare','generic','wrapped','trailing_fact','fresh_gap_intake_repaired'}:
         if case == 'fresh_gap_intake_repaired':
@@ -528,6 +595,15 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق' in preview
     else:
         assert 'description-note' not in calls
+    if case in LIVE_SHAPE_POSITIVE_CASES:
+        assert calls[:3] == ['initial', 'environment', 'fresh-gap-table'], calls
+        assert all(key in calls for key in ('roadmap', 'kpis', 'confidence'))
+        expected_check = PENDING_ENCRYPTION_CHECK
+        if case == 'live_shape_gap_recovered':
+            assert calls[3] == 'coverage-question' and calls.count('coverage-question') == 1
+            expected_check = PENDING_ENCRYPTION_RECOVERY
+        assert PENDING_ENCRYPTION_GAP in preview and expected_check in preview
+        assert 'بحاجة إلى تحقق' in preview
     if case == 'trailing_fact':
         assert 'يتولى فريق الحماية مراجعة نتائج سجل التسرب.' in preview
     if case == 'wrapped':
@@ -584,7 +660,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if case == 'coverage_delta':
             assert_coverage_delta_export_cells(preview, binary, fmt)
         if partial:
-            samples += ['سجل الخدمة 3', 'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
+            samples += ['سجل الخدمة 3']
+        if partial and case not in LIVE_SHAPE_GAP_CASES:
+            samples += ['بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه']
+        if case in LIVE_SHAPE_POSITIVE_CASES:
+            assert_coverage_delta_export_cells(preview, binary, fmt, pending_gap=True)
         if case in {'bare','generic','wrapped','trailing_fact','fresh_gap_intake_repaired'}:
             samples += ['مراجعة سجل تسرب البيانات وتوثيق نتيجة التحقق']
         if case == 'trailing_fact':

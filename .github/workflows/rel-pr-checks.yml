@@ -170,6 +170,8 @@ jobs:
             tests/test_pr146_final_artifact_acceptance.py \
             tests/test_pr146_gap_guides.py \
             tests/test_pr146_gap_guides_integration.py \
+            tests/test_pr146_reported_coverage_question.py \
+            tests/test_pr146_provider_response_diagnostics.py \
             tests/test_pr146_kpi_batches.py \
             tests/test_pr146_arabic_source_preservation.py \
             tests/test_pr146_maturity_transition.py \
@@ -187,7 +189,7 @@ jobs:
       - name: Offline PR146 generation through History and downloads
         run: |
           python -m pytest tests/test_pr146_full_worker_replay_local.py -q -ra \
-            -k "dcc_pillar_kpi or kpi_guide_id_only or fresh_kpi_conflict or fresh_gap_intake or unrecoverable_ or objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
+            -k "dcc_pillar_kpi or kpi_guide_id_only or fresh_kpi_conflict or fresh_gap_intake or live_shape_gap_recovered or live_shape_gap_unbound or unrecoverable_ or objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
             --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay" \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay-junit.xml"
 

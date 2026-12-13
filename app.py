@@ -16442,7 +16442,19 @@ def _generate_anthropic(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('anthropic', _to, type(_te).__name__) from None
     result = response.content[0].text
-    print(f"[AI] Anthropic success, length: {len(result)}", flush=True)
+    # Allowlisted metadata, never provider content or arbitrary stop strings.
+    # Character count alone cannot distinguish a natural stop from truncation.
+    stop_reason = getattr(response, 'stop_reason', None)
+    if stop_reason not in (
+        'end_turn', 'max_tokens', 'stop_sequence', 'tool_use', 'pause_turn',
+        'refusal', 'model_context_window_exceeded',
+    ):
+        stop_reason = 'unknown'
+    output_tokens = getattr(getattr(response, 'usage', None), 'output_tokens', None)
+    if type(output_tokens) is not int or output_tokens < 0:
+        output_tokens = 'unknown'
+    print(f"[AI] Anthropic success, length: {len(result)}, stop_reason={stop_reason}, "
+          f"output_tokens={output_tokens}", flush=True)
     return result
 
 def _generate_google(system_prompt, prompt, language='en'):
@@ -43668,13 +43680,16 @@ def _pr146_repair_environment_placeholders(source, context):
     return candidate
 
 
-def _pr146_repair_gap_placeholders(source, *, intake=False):
+def _pr146_repair_gap_placeholders(source, *, intake=False, reported_controls=()):
     from release_engine_v3.pr146_gap_placeholders import (
-        apply_gap_actions, gap_markers, gaps_verification_prompt, log_gap_markers,
+        apply_gap_actions, bind_reported_coverage_questions, gap_markers,
+        gaps_verification_prompt, log_gap_markers,
     )
     slots = gap_markers(source)
     if not slots:
         return source
+    if intake:
+        slots = bind_reported_coverage_questions(source, slots, reported_controls)
     log_gap_markers(slots, stage='intake' if intake else 'pre_save')
     try:
         if not all(s['editable'] for s in slots):
@@ -68385,7 +68400,9 @@ RAW STRATEGY TO ENHANCE:
                                 # only bound evidence notes and refuse unbound required
                                 # values before asking for unrelated later sections.
                                 try:
-                                    candidate = _pr146_repair_gap_placeholders(candidate, intake=True)
+                                    candidate = _pr146_repair_gap_placeholders(
+                                        candidate, intake=True,
+                                        reported_controls=data.get('technologies'))
                                 except TokenQuotaExceededError as exc:
                                     return _strategy_quota_response(exc)
                                 except RepairError as exc:
