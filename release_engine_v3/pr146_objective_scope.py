@@ -11,6 +11,7 @@ from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeho
 from release_engine_v3.pr146_coverage_delta import _markdown_row, _read
 
 _MIN_SCOPE_ARABIC_WORDS = 4
+_THRESHOLD = re.compile(r"\d|%|≤|≥|<|>|sla", re.I)
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class ObjectiveScopePlan:
     scope_ids: tuple
     awareness_id: str | None
     supporting_id: str | None
+    proposal_ids: tuple = ()
 
 
 def plan_objective_scope(source, codes, min_rows):
@@ -51,12 +53,16 @@ def plan_objective_scope(source, codes, min_rows):
                             r'[\u0621-\u064a]+', r['target'])) < 3)))
     if not scopes and not awareness_id:
         return None
-    return ObjectiveScopePlan(source, scopes, awareness_id, supporting_id)
+    proposals = tuple(r["row_num"] for r in rows if r["row_num"] in scopes
+                      and not _THRESHOLD.search(r["target"]))
+    return ObjectiveScopePlan(source, scopes, awareness_id, supporting_id, proposals)
 
 
 def objective_scope_prompt(plan, context, defects):
     _, _, rows = _read(plan.source, 'strategic_objectives')
-    response = {'scopes': [{'id': i, 'scope': '…'} for i in plan.scope_ids],
+    response = {'scopes': [{'id': i, 'scope': '…',
+                            **({'proposed_measure': '…'} if i in plan.proposal_ids else {})}
+                           for i in plan.scope_ids],
                 'awareness': ({'id': plan.awareness_id, 'objective': '…', 'target': '…',
                               'rationale': '…', 'timeframe': '…'} if plan.awareness_id else None)}
     return ('PR146_BOUNDED_OBJECTIVE_SCOPE\n'
@@ -69,6 +75,10 @@ def objective_scope_prompt(plan, context, defects):
             'لا تدّع نتائج أو تبنياً غير مذكور. إذا طُلب هدف توعية، فاكتب هدفاً مستقلاً للتوعية والتدريب الأمني '
             'يتضمن مستهدفاً رقمياً مقترحاً يحدد صراحة من يُقاس ومبرراً ومدة. '
             'لا تعِد كتابة أي صف موجود أو تستبدله.\n'
+            + ('للصف الذي يتضمن الحقل proposed_measure وحده: لا يحتوي مستهدفه الأصلي على رقم، '
+               'فاقترح مقياس قبول رقمي لهذا المستهدف فقط، لا نتيجة محققة أو شرطاً تنظيمياً، '
+               'دون تغيير الإطار الزمني أو اختلاق أدلة. أبقِ حقل scope دون أرقام.\n'
+               if plan.proposal_ids else '') +
             'شكل الرد: ' + json.dumps(response, ensure_ascii=False)
             + '\nالصفوف الحالية للقراءة فقط: ' + json.dumps(rows, ensure_ascii=False)
             + '\nالسياق: ' + context + '\nسبب الاستكمال: ' + defects)
@@ -99,7 +109,7 @@ def merge_objective_scope(plan, response):
         raise ValueError('objective_scope_response_shape')
     scope_by_id = {}
     for item in reply['scopes']:
-        if not isinstance(item, dict) or set(item) != {'id', 'scope'}:
+        if not isinstance(item, dict) or not {'id', 'scope'} <= set(item):
             raise ValueError('objective_scope_row_shape')
         key, scope = item['id'], item['scope']
         if not isinstance(key, str):
@@ -114,7 +124,14 @@ def merge_objective_scope(plan, response):
             raise ValueError('objective_scope_row_invalid:scope_new_figure')
         if len(re.findall(r'[\u0621-\u064a]+', scope)) < _MIN_SCOPE_ARABIC_WORDS:
             raise ValueError('objective_scope_row_invalid:scope_arabic_word_floor')
-        scope_by_id[key] = scope.strip()
+        expects_proposal = key in plan.proposal_ids
+        if set(item) != ({'id', 'scope', 'proposed_measure'} if expects_proposal else {'id', 'scope'}):
+            raise ValueError('objective_scope_row_invalid:measure_shape')
+        measure = item.get('proposed_measure')
+        if expects_proposal and (not _plain(measure) or not re.search(r'\d', measure)
+                                 or not _so_target_has_scope(measure + ' ' + scope)):
+            raise ValueError('objective_scope_row_invalid:measure_unverifiable')
+        scope_by_id[key] = (scope.strip(), measure.strip() if expects_proposal else None)
     if set(scope_by_id) != set(plan.scope_ids):
         raise ValueError('objective_scope_unresolved')
     awareness = reply['awareness']
@@ -140,7 +157,12 @@ def merge_objective_scope(plan, response):
             supporting = row
             continue
         if number in scope_by_id:
-            row['target'] += ' (' + scope_by_id[number] + ')'
+            scope, measure = scope_by_id[number]
+            row['target'] += ' (' + scope + ')'
+            if measure:
+                row['target'] += '؛ مقياس قبول مقترح: ' + measure
+            if not _so_target_has_scope(row['target'], row['timeframe']):
+                raise ValueError('objective_scope_row_invalid:target_still_unscoped')
             line = _markdown_row(row, indices) + '\n'
         merged.append(line)
     if plan.awareness_id:

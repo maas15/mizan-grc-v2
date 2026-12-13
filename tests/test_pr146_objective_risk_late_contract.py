@@ -95,3 +95,25 @@ class ObjectiveRiskLateContracts(unittest.TestCase):
         source, target = risk_fixture()
         with self.assertRaisesRegex(RiskControlError, '^risk_control_family_binding_mismatch$'):
             append_control_evidence(source, target, risk_reply(evidence=EVIDENCE + ' ضمن مراقبة التنفيذ'))
+
+
+def test_multirow_objectives_preserve_original_and_only_add_proposal_to_nonnumeric_row():
+    from release_engine_v3.document_quality_spec import _so_target_has_scope
+    source = OBJECTIVES + '| 3 | توحيد صلاحيات البوابة | جاهزية مستدامة | رفع جودة الإثبات | 6 أشهر |\n'
+    plan = plan_objective_scope(source, ['so_target_percent_only', 'so_target_without_scope'], 1)
+    assert plan.scope_ids == ('1', '3') and plan.proposal_ids == ('3',)
+    numerical = {'id': '1', 'scope': SCOPE}
+    qualitative = {'id': '3', 'scope': 'مراجعات صلاحيات مستخدمي البوابة الداخلية',
+                   'proposed_measure': '90% من الصلاحيات يوثق اعتمادها'}
+    reply = {'scopes': [numerical, qualitative], 'awareness': None}
+    result = merge_objective_scope(plan, json.dumps(reply, ensure_ascii=False))
+    assert '95% (' + SCOPE + ')' in result
+    assert 'جاهزية مستدامة (مراجعات صلاحيات مستخدمي البوابة الداخلية)؛ مقياس قبول مقترح: 90%' in result
+    assert source.splitlines()[3] in result
+    assert not _so_target_has_scope('جاهزية مستدامة (مراجعات صلاحيات مستخدمي البوابة الداخلية)', '6 أشهر')
+    for rows, code in (
+            ([numerical, {k: v for k, v in qualitative.items() if k != 'proposed_measure'}], 'measure_shape'),
+            ([numerical, {**qualitative, 'proposed_measure': 'معالجة حالات النفاذ'}], 'measure_unverifiable'),
+            ([{**numerical, 'proposed_measure': '99%'}, qualitative], 'measure_shape')):
+        with unittest.TestCase().assertRaisesRegex(ValueError, code):
+            merge_objective_scope(plan, json.dumps({'scopes': rows, 'awareness': None}, ensure_ascii=False))

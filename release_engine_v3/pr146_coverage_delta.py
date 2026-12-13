@@ -110,10 +110,61 @@ def _dcc_reply_markdown(plan, reply):
         data[key].strip() for key in fields) + ' |'
 
 
+def _ccc_reply_markdown(plan, reply):
+    """Materialize one provider-authored formula in both required projections."""
+    if plan.schema != 'kpi_main':
+        return reply
+    fenced = re.fullmatch(r'```json[ \t]*\r?\n(.*)\r?\n```', reply.strip(), re.S | re.I)
+    text = (fenced[1] if fenced else reply).strip()
+    if not text.startswith(('{', '[')):
+        return reply
+
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('ccc_delta_json_duplicate_key')
+        return obj
+
+    try:
+        data = json.loads(text, object_pairs_hook=unique_object)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('ccc_delta_json_invalid') from exc
+    fields = tuple(c['key'] for c in REL32_TABLE_SCHEMAS['kpi_main']['columns'])
+    steps_fields = ('step', 'action', 'system', 'owner', 'output')
+    if not isinstance(data, dict) or set(data) != {'row', 'steps'}:
+        raise ValueError('ccc_delta_json_shape')
+    row, steps = data['row'], data['steps']
+    if not isinstance(row, dict) or set(row) != set(fields) or row['row_num'] != plan.next_id:
+        raise ValueError('ccc_delta_json_row')
+    if not isinstance(steps, list) or not 4 <= len(steps) <= 10:
+        raise ValueError('ccc_delta_json_steps')
+
+    def cell(value):
+        return (isinstance(value, str) and 0 < len(value.strip()) <= 1500
+                and not re.search(r'[|\r\n`]|<[!/A-Za-z]', value)
+                and not strategy_cell_is_placeholder(value))
+
+    if not all(cell(value) for value in row.values()):
+        raise ValueError('ccc_delta_json_cell')
+    for i, step in enumerate(steps, 1):
+        if (not isinstance(step, dict) or set(step) != set(steps_fields)
+                or step['step'] != str(i) or not all(cell(v) for v in step.values())):
+            raise ValueError('ccc_delta_json_step')
+    lines = ['| ' + ' | '.join(schema_header_labels(plan.schema, 'ar')) + ' |',
+             '|' + '|'.join('---' for _ in fields) + '|',
+             '| ' + ' | '.join(row[key].strip() for key in fields) + ' |', '',
+             f'#### دليل تقييم المؤشر رقم {plan.next_id}', '',
+             '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |',
+             '|---|---|---|---|---|']
+    lines.extend('| ' + ' | '.join(step[key].strip() for key in steps_fields) + ' |'
+                 for step in steps)
+    return '\n'.join(lines + ['', '**الصيغة:** ' + row['formula'].strip()])
+
+
 def merge_coverage_delta(plan, reply):
     """Accept one new ID and (KPI only) exactly one guide bound to its formula."""
     source = plan.source
-    reply = _dcc_reply_markdown(plan, reply)
+    reply = _ccc_reply_markdown(plan, _dcc_reply_markdown(plan, reply))
     incoming, _, new = _read(reply, plan.schema)
     tables = _tables(_lines(reply))
     if len(new) != 1 or new[0]['row_num'] != plan.next_id or tables[0] != incoming:
@@ -198,11 +249,20 @@ def coverage_delta_prompt(plan, context, defects):
                 'منها دون الادعاء بتطبيقها فعلاً. ضع هدفاً رقمياً مقترحاً، وصيغة قابلة للحساب بمصدر معلوم '
                 'ومالك ودورية. إن كانت الصيغة نسبة، فحدد المقام المقيد بنطاق السحابة وكيفية مطابقته مع '
                 'السجل، ولا تعتبر المقام الصفري أو غياب الدليل نجاحاً. مجرد ذكر CCC لا يكفي.')
-        extra = ('\nبعد الصف أضف دليلاً واحداً فقط بالعنوان '
-                 f'#### دليل تقييم المؤشر رقم {plan.next_id}\n'
-                 'اكتب رقم الصف وحده في عنوان الدليل دون اسم؛ سيضيف التطبيق اسم المؤشر من الصف الجديد.\n'
-                 '| الخطوة | الإجراء | الأداة / النظام | المسؤول | الناتج |\n|---|---|---|---|---|\n'
-                 'اكتب أربع خطوات مكتملة على الأقل ثم سطر **الصيغة:** وانسخ صيغة الصف حرفياً.')
+        fields = tuple(c['key'] for c in REL32_TABLE_SCHEMAS['kpi_main']['columns'])
+        shape = {'row': {key: plan.next_id if key == 'row_num' else '…' for key in fields},
+                 'steps': [{key: str(i) if key == 'step' else '…'
+                            for key in ('step', 'action', 'system', 'owner', 'output')}
+                           for i in range(1, 5)]}
+        return ('PR146_BOUNDED_COVERAGE_DELTA\n' + task +
+                f'\nاستخدم رقم الصف {plan.next_id}. أعد JSON فقط حسب الشكل أدناه. '
+                'اكتب الصيغة مرة واحدة في row.formula. يبني التطبيق عنوان الدليل من رقم الصف واسمه '
+                'ويعرض الصيغة نفسها في الدليل؛ لا تكررها في خطوات الدليل. '
+                'اكتب أربع خطوات مرقّمة على الأقل، واربط أداة القياس بسجل أو نظام واضح. '
+                'لا تغير أي صف أو دليل موجود ولا تختلق نتائج أو نصوصاً جاهزة.\n'
+                'CCC_KPI_JSON:\n' + json.dumps(shape, ensure_ascii=False) +
+                '\nالسياق والمحتوى الحالي للقراءة فقط:\n' + context +
+                '\n' + plan.source + '\nسبب الاستكمال: ' + defects)
     return ('PR146_BOUNDED_COVERAGE_DELTA\n' + task +
             f'\nاستخدم رقم الصف {plan.next_id}. ابدأ برأس الجدول دون عنوان أو نص أو سياج Markdown:\n'
             + table + extra +

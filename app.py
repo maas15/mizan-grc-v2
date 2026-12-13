@@ -15863,7 +15863,8 @@ def _resolve_provider_timeout_excs(provider: str):
 
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None, *,
                         structured_maturity=False, structured_environment=False,
-                        structured_dcc_objective=False):
+                        structured_dcc_objective=False, structured_ccc_kpi=False,
+                        structured_objective_scope=False):
     """Generate content using the user's preferred AI provider.
     
     Args:
@@ -16106,7 +16107,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    if not (_json_quality_review or structured_maturity or structured_environment or structured_dcc_objective):
+    if not (_json_quality_review or structured_maturity or structured_environment
+            or structured_dcc_objective or structured_ccc_kpi or structured_objective_scope):
         system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
@@ -16143,6 +16145,18 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             "only row_num, objective, target, rationale and timeframe. No Markdown, extra text "
             "or extra rows. State an operational result on sensitive data and a proposed, "
             "measurable target; do not invent completed work or a regulator-mandated threshold."
+        )
+    elif structured_ccc_kpi:
+        system_prompt += (
+            "\n\nReturn one JSON object containing only row and steps, using the requested fields. "
+            "Author the formula exactly once in row.formula. Do not output a Markdown table, guide "
+            "heading, second formula, unsupported implementation claim, or text outside the object."
+        )
+    elif structured_objective_scope:
+        system_prompt += (
+            "\n\nReturn only the requested JSON object containing scopes and awareness. "
+            "Preserve the original targets, evidence, timeframes, and row identities. Where explicitly "
+            "requested, add a proposed acceptance measure, not a claim about results or regulations."
         )
     elif _json_quality_review:
         system_prompt += (
@@ -16287,8 +16301,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         # excerpts or strip JSON closing braces as "footer" prose. Preserve
         # structured review output for the endpoint's schema validator.
         json_reply = (_json_quality_review or structured_environment or
-                      ((structured_maturity or structured_dcc_objective)
-                       and result.lstrip().startswith(('{', '[', '```'))))
+                      ((structured_maturity or structured_dcc_objective or structured_ccc_kpi
+                        or structured_objective_scope) and result.lstrip().startswith(('{', '[', '```'))))
         result = result.strip() if json_reply else clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
@@ -62996,8 +63010,14 @@ def ai_repair_strategy_section(
     typed_dcc_delta = (coverage_delta is not None and section_key == 'vision'
                        and coverage_delta.objective_family == 'data_protection_dcc')
     response_options = {'structured_maturity': True} if structured_maturity else {}
+    typed_ccc_delta = (coverage_delta is not None and section_key == 'kpis'
+                       and coverage_delta.schema == 'kpi_main')
     if typed_dcc_delta:
         response_options['structured_dcc_objective'] = True
+    if typed_ccc_delta:
+        response_options['structured_ccc_kpi'] = True
+    if objective_scope is not None:
+        response_options['structured_objective_scope'] = True
     try:
         raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
                                   task_type="generate", content_type="strategy", **response_options)
@@ -63027,8 +63047,8 @@ def ai_repair_strategy_section(
         setattr(_re, 'section', section_key)
         raise _re
 
-    json_reply = (structured_maturity or objective_scope is not None or typed_dcc_delta
-                  ) and (raw or "").lstrip().startswith(('{', '[', '```'))
+    json_reply = (structured_maturity or objective_scope is not None
+                  or typed_dcc_delta or typed_ccc_delta) and (raw or "").lstrip().startswith(('{', '[', '```'))
     cleaned = raw.strip() if json_reply else _ai_repair_strip_html_and_trace(raw or "")
     if pillar_bounds is not None:
         from release_engine_v3.pr146_pillar_repair import normalize_third_pillar_reply

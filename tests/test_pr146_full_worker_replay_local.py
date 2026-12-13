@@ -205,6 +205,11 @@ def provider_fixture(case, partial):
         index = next(i for i, line in enumerate(lines) if line.startswith('| 2 |'))
         lines[index] = lines[index].replace('95% من الضوابط المختارة لها أدلة اختبار معتمدة',
                                             '95')
+        if case in COMBINED_LATE_CASES:
+            j = next(i for i, line in enumerate(lines) if line.startswith('| 3 |'))
+            parts = lines[j].split('|')
+            parts[3] = ' جاهزية مستدامة '
+            lines[j] = '|'.join(parts)
         sections['vision'] = '\n'.join(lines)
     if case in COMBINED_LATE_CASES:
         from tests.test_pr146_objective_risk_late_contract import RISK, RISK_ID, TREATMENT, OWNER
@@ -256,7 +261,7 @@ def provider_fixture(case, partial):
 
 
 def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True,
-                                       dcc_objective=False, pending_gap=False):
+                                       dcc_objective=False, pending_gap=False, multirow_scope=False):
     """Require all repaired fields in their native table, row and column."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
@@ -267,6 +272,9 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     if dcc_objective:
         schemas['strategic_objectives'] = (
             'objective', ('رفع امتثال NCA ECC', 'رفع تغطية تصنيف البيانات الحساسة'))
+    if multirow_scope:
+        schemas['strategic_objectives'] = (
+            'objective', ('رفع امتثال NCA ECC', 'تحسين كشف SOC SIEM'))
     if not include_kpi:
         schemas.pop('kpi_main')
     if pending_gap:
@@ -398,13 +406,18 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                                + bodies[row['row_num']] for row in rows)
         if prompt.startswith('PR146_BOUNDED_OBJECTIVE_SCOPE'):
             calls.append('objective-scope')
+            assert kwargs.get('structured_objective_scope') is True
             if case in COMBINED_LATE_CASES:
                 shape = json.loads(prompt.split('شكل الرد: ', 1)[1].splitlines()[0])
-                assert shape['scopes'] == [{'id': '2', 'scope': '…'}]
+                assert shape['scopes'] == [{'id': '2', 'scope': '…'},
+                                            {'id': '3', 'scope': '…', 'proposed_measure': '…'}]
                 assert shape['awareness'] is None
                 return json.dumps({'scopes': [{'id': '2', 'scope': (
                     'جميع الضوابط المختارة' if case == 'combined_late_bad_objective'
-                    else 'من الضوابط المختارة ذات أدلة اختبار معتمدة')}], 'awareness': None}, ensure_ascii=False)
+                    else 'من الضوابط المختارة ذات أدلة اختبار معتمدة')},
+                    {'id': '3', 'scope': 'سجل تنبيهات الحوادث الحرجة المعتمدة',
+                     'proposed_measure': 'متوسط زمن كشف الحوادث الحرجة ≤ 12 دقيقة'}],
+                    'awareness': None}, ensure_ascii=False)
             return json.dumps({
                 'scopes': [{'id': '2', 'scope': (
                     'من الضوابط المختارة ذات أدلة اختبار معتمدة'
@@ -449,10 +462,16 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                         'قياس سلوك الإبلاغ التجريبي في قنوات البلاغات | 12 شهراً |')
             assert 'استخدم رقم الصف 13.' in prompt
             calls.append('kpi-delta')
+            assert kwargs.get('structured_ccc_kpi') is True
             indicator = 'نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي غيم-73'
             formula = '(عدد حسابات المستأجر السحابي المميزة ذات MFA مُختبر / إجمالي الحسابات المميزة في جرد المستأجر السحابي) × 100'
             row_id = 4 if case == 'coverage_delta_rejected' else 13
-            assert 'دليل تقييم المؤشر رقم 13\n' in prompt
+            assert 'CCC_KPI_JSON:\n' in prompt
+            if case in COMBINED_LATE_CASES and case != 'combined_late_bad_ccc':
+                from tests.test_pr146_ccc_delta_guide_identity import ccc_payload
+                payload = ccc_payload()
+                payload['row'].update(indicator=indicator, formula=formula)
+                return json.dumps(payload, ensure_ascii=False)
             label = ': مؤشر مختلف عن الصف' if case == 'combined_late_bad_ccc' else ''
             return ('| # | وصف المؤشر | النوع | القيمة المستهدفة | صيغة الاحتساب | مصدر | التكرار | المالك |\n'
                     '|---|---|---|---|---|---|---|---|\n'
@@ -634,11 +653,16 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     else:
         assert 'description-note' not in calls
     if case in LIVE_SHAPE_POSITIVE_CASES:
-        assert calls[:3] == ['initial', 'environment', 'fresh-gap-table'], calls
+        intake = [call for call in calls if call != 'environment-json']
+        if case not in COMBINED_LATE_CASES:
+            assert calls[:3] == ['initial', 'environment', 'fresh-gap-table'], calls
+        else:
+            assert intake[:3] == ['initial', 'environment', 'fresh-gap-table'], calls
+            assert calls.count('environment-json') <= 1
         assert all(key in calls for key in ('roadmap', 'kpis', 'confidence'))
         expected_check = PENDING_ENCRYPTION_CHECK
         if case in {'live_shape_gap_recovered'} | COMBINED_LATE_CASES:
-            assert calls[3] == 'coverage-question' and calls.count('coverage-question') == 1
+            assert intake[3] == 'coverage-question' and calls.count('coverage-question') == 1
             expected_check = PENDING_ENCRYPTION_RECOVERY
         assert PENDING_ENCRYPTION_GAP in preview and expected_check in preview
         assert 'بحاجة إلى تحقق' in preview
@@ -703,7 +727,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             # remains separate and may wrap visually.
             assert_coverage_delta_export_cells(preview, binary, fmt, include_kpi=False)
         if case in {'coverage_delta', 'combined_late_pass'}:
-            assert_coverage_delta_export_cells(preview, binary, fmt)
+            assert_coverage_delta_export_cells(
+                preview, binary, fmt, multirow_scope=case == 'combined_late_pass')
         if partial:
             samples += ['سجل الخدمة 3']
         if partial and case not in LIVE_SHAPE_GAP_CASES:

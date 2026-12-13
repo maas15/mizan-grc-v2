@@ -555,11 +555,21 @@ def completion_edits(source, reply, plan, heading_re, placeholder):
         body = reply[heading.end():end]
         table = _action_table(body)
         formulas = list(FORMULA.finditer(body))
-        if (not table or len(formulas) != 1 or formulas[0][1].strip() != row['formula']
-                or formulas[0].start() < table.end or body[:table.start].strip()
-                or body[table.end:formulas[0].start()].strip()
-                or not _only_separators(body[formulas[0].end():])):
-            raise ValueError('kpi_guide_content_or_formula_invalid')
+        reason = None
+        if not table:
+            reason = 'action_table_missing'
+        elif len(formulas) != 1:
+            reason = 'formula_count'
+        elif formulas[0][1].strip() != row['formula']:
+            reason = 'formula_mismatch'
+        elif formulas[0].start() < table.end:
+            reason = 'formula_before_table_end'
+        elif body[:table.start].strip() or body[table.end:formulas[0].start()].strip():
+            reason = 'unexpected_prose'
+        elif not _only_separators(body[formulas[0].end():]):
+            reason = 'unexpected_tail'
+        if reason:
+            raise ValueError('kpi_guide_content_or_formula_invalid:' + reason)
         steps = _steps(table, partial=False, placeholder=placeholder)
         if len(steps) < 4:
             raise ValueError('kpi_guide_steps_insufficient')
