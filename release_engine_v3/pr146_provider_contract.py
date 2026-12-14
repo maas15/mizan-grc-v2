@@ -378,6 +378,102 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
     return '\n'.join(lines)
 
 
+def admit_fresh_pillar_reply(response, lang='ar'):
+    """Accept one complete pillar response, independent of its Markdown wrapper.
+
+    Structural normalization is confined to the outer label and four independently
+    identified capability headings. Never repair, synthesize, or drop table rows.
+    Unexpected or ambiguous sections fail closed before dependent generation.
+    """
+    import re
+    from release_engine_v3.document_quality_spec import _cyber_pillar_title
+
+    if lang != 'ar':
+        raise ValueError('pillar_reply_language_unsupported')
+    text = str(response or '').lstrip('\ufeff').strip()
+    fence = re.fullmatch(r'```(?:markdown|md)?[ \t]*\r?\n([\s\S]+)\r?\n```', text, re.I)
+    if fence:
+        text = fence[1].strip()
+    # A single delimiter at either edge is a presentation marker. An
+    # internal delimiter might separate unrelated or incomplete sections.
+    text = re.sub(r'^\[SECTION\][ \t]*\r?\n', '', text, count=1)
+    text = re.sub(r'\r?\n[ \t]*\[SECTION\]$', '', text, count=1)
+    if re.search(r'^\s*(?:```|~~~|\[SECTION\])', text, re.M):
+        raise ValueError('pillar_reply_unexpected_wrapper')
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        raise ValueError('pillar_reply_empty')
+
+    outer = {'الركائز الاستراتيجية', 'الركائز الإستراتيجية',
+             'الركائز الاستراتيجيّة', 'المحاور الاستراتيجية'}
+    foreign = {
+        'الرؤية والأهداف الاستراتيجية', 'الرؤية والأهداف', 'البيئة التنظيمية والتهديدات',
+        'البيئة التنظيمية', 'السياق التنظيمي', 'تحليل الفجوات', 'خارطة الطريق التنفيذية',
+        'خارطة الطريق', 'خارطة التنفيذ', 'مؤشرات الأداء', 'مؤشرات الأداء الرئيسية',
+        'تقييم الثقة والمخاطر', 'تقييم الجاهزية والمخاطر', 'تقييم الثقة',
+        'الحوكمة والمتابعة', 'مصفوفة التتبع',
+    }
+    caps = []
+    normalized = []
+    first = True
+    has_outer = False
+    for line in lines:
+        label = line.strip()
+        if not label:
+            normalized.append(line)
+            continue
+        heading = re.match(r'^(#{1,6})[ \t]+(.+?)\s*#*$', label)
+        level, raw_label = (len(heading[1]), heading[2]) if heading else (0, label)
+        bold = raw_label.startswith('**') and raw_label.endswith('**')
+        title = raw_label.strip('* ').rstrip(' :：').strip()
+        num = re.match(r'^(\d+)[.)\-–][ \t]*(.+)$', title)
+        if num:
+            title = num[2]
+        title = ' '.join(title.strip('* ').rstrip(' :：').split())
+        section = re.fullmatch(r'القسم[ \t]+(?:الثاني|[2٢۲])[ \t]*[:：.\-–—][ \t]*(.+)', title)
+        if title in outer or (section and section[1] in outer):
+            if not first or (num and int(num[1]) != 2):
+                raise ValueError('pillar_reply_unexpected_outer')
+            has_outer = True
+            first = False
+            continue
+        if title in foreign:
+            raise ValueError('pillar_reply_foreign_section')
+
+        numbered = re.fullmatch(
+            r'الركيزة(?: الاستراتيجية)?(?: رقم)?[ \t]+([1-4١-٤۱-۴])[ \t]*[:：.\-–—][ \t]*(.+)',
+            title)
+        cap = _cyber_pillar_title(numbered[2] if numbered else title)
+        # Normal unnumbered H3 is supported by the document model. For less
+        # explicit levels / bold text require a full capability name or an
+        # explicit pillar ordinal, not a substring in an ordinary sentence.
+        qualifying = cap and (level == 3 or ((level or bold or num)
+                        and (numbered or title in REQUIRED_PILLAR_TITLES)))
+        if qualifying:
+            ordinal = int(numbered[1]) if numbered else int(num[1]) if num else None
+            if ordinal is not None and not 1 <= ordinal <= len(REQUIRED_PILLAR_TITLES):
+                raise ValueError('pillar_reply_invalid_ordinal')
+            if ordinal is not None and REQUIRED_PILLAR_TITLES[ordinal - 1] != cap:
+                raise ValueError('pillar_reply_wrong_ordinal')
+            if cap in caps:
+                raise ValueError('pillar_reply_duplicate_capability')
+            caps.append(cap)
+            original_ending = line[len(line.rstrip('\r\n')):]
+            normalized.append(line if level == 3 else '### ' + raw_label.strip('* ') + original_ending)
+        elif level or not has_outer and not caps:
+            raise ValueError('pillar_reply_unexpected_section')
+        else:
+            normalized.append(line)
+        first = False
+    if caps != list(REQUIRED_PILLAR_TITLES):
+        raise ValueError('pillar_reply_capabilities_incomplete')
+    candidate = '## 2. الركائز الاستراتيجية\n' + ''.join(normalized).lstrip('\r\n')
+    if not section_meets_provider_contract('pillars', candidate, lang):
+        codes = provider_section_contract_defects('pillars', candidate, lang)
+        raise ValueError('pillar_reply_contract_incomplete:' + ','.join(codes))
+    return candidate
+
+
 def provider_pillar_contract_defects(text, lang='ar'):
     """Explain existing pillar blockers without returning source-cell text.
 

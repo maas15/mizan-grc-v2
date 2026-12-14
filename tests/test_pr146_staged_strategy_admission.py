@@ -43,6 +43,53 @@ def test_foundation_does_not_spend_vision_budget_on_pillars():
         provider_foundation_prompt(directive + vision_contract + 'LATER', 'LATER')
 
 
+@pytest.mark.parametrize('shape', [
+    'canonical', 'decorated_outer', 'outer_h3', 'whole_fence', 'no_outer',
+    'promoted_capabilities', 'edge_markers', 'section_alias', 'internal_marker',
+    'missing_row', 'duplicate_pillar', 'next_section',
+    'unrelated_heading', 'misnumbered_pillar', 'partial_fence', 'prose_only',
+])
+def test_fresh_pillar_admission_preserves_tables_and_rejects_ambiguity(shape):
+    import re
+    from release_engine_v3.pr146_provider_contract import admit_fresh_pillar_reply
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+
+    src = _structural_sections()['pillars']
+    _, _, body = src.partition('\n')
+    head = '## 2. الركائز الاستراتيجية'
+    candidate = {
+        'canonical': head + '\n' + body,
+        'decorated_outer': '**٢) الركائز الإستراتيجية:**\n' + body,
+        'outer_h3': '### الركائز الاستراتيجية\n' + body,
+        'whole_fence': '```markdown\n' + head + '\n' + body.rstrip() + '\n```',
+        'no_outer': body,
+        'promoted_capabilities': re.sub(r'^### ', '## ', body, flags=re.M),
+        'edge_markers': '[SECTION]\n' + head + '\n' + body.rstrip() + '\n[SECTION]',
+        'section_alias': '## القسم الثاني: المحاور الاستراتيجية\n' + body,
+        'internal_marker': head + '\n' + body.replace(
+            '### المرونة واستمرارية الأعمال', '[SECTION]\n### المرونة واستمرارية الأعمال'),
+        'missing_row': head + '\n' + body.rsplit('\n|', 2)[0],
+        'duplicate_pillar': head + '\n' + body + '\n' + body,
+        'next_section': head + '\n' + body + '\n## 3. البيئة التنظيمية\nخارج النطاق',
+        'unrelated_heading': head + '\n' + body + '\n## 99. عنوان آخر\nخارج النطاق',
+        'misnumbered_pillar': head + '\n' + body.replace(
+            '### المرونة واستمرارية الأعمال', '### الركيزة 2: المرونة واستمرارية الأعمال'),
+        'partial_fence': '```md\n' + head + '\n' + body,
+        'prose_only': head + '\n' + 'وصف بلا جداول. ' * 25,
+    }[shape]
+    if shape in {'missing_row', 'duplicate_pillar', 'next_section', 'unrelated_heading',
+                  'misnumbered_pillar', 'partial_fence', 'prose_only', 'internal_marker'}:
+        with pytest.raises(ValueError, match='^pillar_reply_'):
+            admit_fresh_pillar_reply(candidate)
+    else:
+        admitted = admit_fresh_pillar_reply(candidate)
+        assert admitted.startswith(head + '\n')
+        assert [x for x in admitted.splitlines() if x.startswith('|')] == [
+            x for x in src.splitlines() if x.startswith('|')]
+        assert [x for x in admitted.splitlines() if x.startswith('### ')] == [
+            x for x in src.splitlines() if x.startswith('### ')]
+
+
 @pytest.mark.parametrize('reply_type', ['valid', 'short', 'truncated_unsolicited'])
 def test_vision_and_pillars_get_independent_admission_before_environment(
         structural_application, monkeypatch, reply_type):

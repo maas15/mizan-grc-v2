@@ -360,7 +360,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
             if case in CLASSIFICATION_COLLISION_CASES or case == 'bounded_foundation':
-                return (sections['vision']
+                vision = sections['vision']
+                if case == 'classification_collision_resolved':
+                    vision = '**١) الرؤية والأهداف:**\n' + vision.split('\n', 1)[1]
+                return (vision
                         + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
             if case in FOURTH_PILLAR_CASES:
                 pillars = sections['pillars']
@@ -595,7 +598,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 original_rows = re.findall(r'^\| \d+ \|.*$', sections['vision'], re.MULTILINE)
                 assert len(original_rows) == 8 and all(row in vision_context for row in original_rows)
                 calls.append('staged-pillars')
-                return sections['pillars']
+                # Both live-shaped format variation and preserved data go through
+                # the actual clean/parse/gate path, not a mocked section reader.
+                body = sections['pillars'].split('\n', 1)[1].strip()
+                return '```markdown\n### الركائز الإستراتيجية\n' + body + '\n```'
             for key in ('environment', 'gaps', 'roadmap', 'confidence'):
                 canonical = app._CANONICAL_SECTION_HEADINGS['ar'][key]
                 alternate = '## ' + app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
@@ -622,6 +628,14 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                             assert projection_facts(body).unknown_target
                         else:
                             assert projection_facts(body).complete
+                    if case == 'classification_collision_resolved':
+                        labels = {
+                            'environment': '**٣) البيئة التنظيمية:**',
+                            'gaps': '**٤) تحليل الفجوات:**',
+                            'roadmap': '**٥) خارطة التنفيذ:**',
+                            'confidence': '**٧) تقييم الجاهزية والمخاطر:**',
+                        }
+                        return labels[key] + '\n' + body
                     return canonical + '\n' + body
         if case in LIVE_SHAPE_POSITIVE_CASES:
             if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
