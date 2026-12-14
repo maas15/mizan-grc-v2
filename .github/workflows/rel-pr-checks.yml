@@ -191,7 +191,7 @@ jobs:
         run: |
           python -m unittest tests.test_pr146_ccc_delta_guide_identity tests.test_pr146_objective_risk_late_contract
           python -m pytest tests/test_pr146_full_worker_replay_local.py -q -ra \
-            -k "bounded_foundation or dcc_pillar_kpi or kpi_guide_id_only or fresh_kpi_conflict or fresh_gap_intake or live_shape_gap_recovered or live_shape_gap_unbound or combined_late or unrecoverable_ or objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
+            -k "bounded_foundation or fourth_pillar or dcc_pillar_kpi or kpi_guide_id_only or fresh_kpi_conflict or fresh_gap_intake or live_shape_gap_recovered or live_shape_gap_unbound or combined_late or unrecoverable_ or objective_scope or coverage_delta or environment_json or wrapped or trailing_fact or mixed or ambiguous_wrap or substantive_unknown or required_owner" \
             --basetemp="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay" \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/pr146-async-replay-junit.xml"
 

@@ -355,6 +355,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     assert pillars != sections['pillars']
                 return ('\n\n[SECTION]\n\n'.join((sections['vision'], pillars))
                         + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
+            return seed
         if case in {'fourth_pillar_and_maturity', 'fourth_pillar_refused'} and 'PILLAR_INTAKE_CODES' in prompt:
             assert 'pillar_required_title_missing:4' in prompt
             assert '### الركيزة 4: المرونة واستمرارية الأعمال' in prompt
@@ -363,7 +364,6 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 return sections['pillars'].replace('### المرونة واستمرارية الأعمال',
                                                   '### الجاهزية المؤسسية', 1)
             return sections['pillars']
-            return seed
         if case in MISSING_SECTIONS:
             calls.append('provider-repair-empty')
             return ''
