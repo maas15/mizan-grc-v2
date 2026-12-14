@@ -68382,11 +68382,15 @@ RAW STRATEGY TO ENHANCE:
                   + ','.join(_rejected_roadmap), flush=True)
             sections['roadmap'] = ''
 
-        # The vision-only request can still be ignored. Do not accept any
-        # unsolicited, truncated pillar proposal on length or headings alone.
-        # Repair it without erasing existing initiative facts.
+        # Validate unsolicited pillars before any dependent provider request.
+        # If the initial response supplied the entire document, this loop has
+        # no dependent calls; its existing bounded source-preserving convergence
+        # still applies before any save instead of converting it to a one-shot repair.
         _partial_pillar_defects = []
-        if _canonical_provider_contract and not _trivial('pillars'):
+        _requesting_dependent_sections = _partial_environment or any(
+            _trivial(key) for key in ('environment', 'gaps', 'roadmap', 'kpis', 'confidence'))
+        if (_canonical_provider_contract and not _trivial('pillars')
+                and _requesting_dependent_sections):
             from release_engine_v3.pr146_provider_contract import provider_pillar_contract_defects
             if not section_meets_provider_contract('pillars', sections['pillars'], lang):
                 _partial_pillar_defects = (
