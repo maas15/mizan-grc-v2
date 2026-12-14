@@ -601,6 +601,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 # Both live-shaped format variation and preserved data go through
                 # the actual clean/parse/gate path, not a mocked section reader.
                 body = sections['pillars'].split('\n', 1)[1].strip()
+                old_heading = '### حوكمة ونموذج التشغيل'
+                if old_heading not in body:
+                    old_heading = '### الحوكمة ونموذج التشغيل'
+                assert body.count(old_heading) == 1
+                body = body.replace(old_heading, '## حوكمة الأمن السيبراني ونموذج التشغيل', 1)
                 return '```markdown\n### الركائز الإستراتيجية\n' + body + '\n```'
             for key in ('environment', 'gaps', 'roadmap', 'confidence'):
                 canonical = app._CANONICAL_SECTION_HEADINGS['ar'][key]

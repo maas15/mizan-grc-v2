@@ -473,3 +473,31 @@ def test_staged_worker_resolves_classification_before_maturity_or_refuses_save(
             assert response.get_json()['strategy_id'] is None
             assert response.get_json()['error_code'] == 'kpi_fresh_proposal_contract_failed'
             assert len(calls) == 3
+
+@pytest.mark.parametrize('level', ('##', '###'))
+def test_known_full_governance_alias_keeps_provider_rows(level):
+    from release_engine_v3.pr146_provider_contract import admit_fresh_pillar_reply
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+
+    source = _structural_sections()['pillars']
+    old = '### حوكمة ونموذج التشغيل'
+    alias = 'حوكمة الأمن السيبراني ونموذج التشغيل'
+    assert source.count(old) == 1
+    reply = source.replace(old, f'{level} {alias}', 1)
+    admitted = admit_fresh_pillar_reply(reply)
+    assert f'### {alias}' in admitted
+    assert [line for line in reply.splitlines(keepends=True) if line.startswith('|')] == [
+        line for line in admitted.splitlines(keepends=True) if line.startswith('|')]
+
+
+@pytest.mark.parametrize('title,error', (
+    ('البيئة التنظيمية', 'pillar_reply_foreign_section'),
+    ('ملحق حوكمة الأمن السيبراني ونموذج التشغيل', 'pillar_reply_unexpected_section'),
+))
+def test_major_foreign_heading_is_not_imported_as_a_pillar(title, error):
+    from release_engine_v3.pr146_provider_contract import admit_fresh_pillar_reply
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+
+    source = _structural_sections()['pillars']
+    with pytest.raises(ValueError, match=f'^{error}$'):
+        admit_fresh_pillar_reply(source.replace('### حوكمة ونموذج التشغيل', f'## {title}', 1))

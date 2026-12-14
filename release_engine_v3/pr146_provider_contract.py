@@ -386,6 +386,7 @@ def admit_fresh_pillar_reply(response, lang='ar'):
     Unexpected or ambiguous sections fail closed before dependent generation.
     """
     import re
+    from release_engine.rel27_export_checks import REQUIRED_PILLAR_NAME_VARIANTS
     from release_engine_v3.document_quality_spec import _cyber_pillar_title
 
     if lang != 'ar':
@@ -444,11 +445,13 @@ def admit_fresh_pillar_reply(response, lang='ar'):
             r'الركيزة(?: الاستراتيجية)?(?: رقم)?[ \t]+([1-4١-٤۱-۴])[ \t]*[:：.\-–—][ \t]*(.+)',
             title)
         cap = _cyber_pillar_title(numbered[2] if numbered else title)
-        # Normal unnumbered H3 is supported by the document model. For less
-        # explicit levels / bold text require a full capability name or an
-        # explicit pillar ordinal, not a substring in an ordinary sentence.
+        # For headings promoted outside H3, admit only whole known names
+        # of the resolved capability (or the existing explicit pillar ordinal).
+        # A matching phrase inside a different major heading is not a pillar.
+        known_names = (REQUIRED_PILLAR_NAME_VARIANTS[REQUIRED_PILLAR_TITLES.index(cap)]
+                       if cap in REQUIRED_PILLAR_TITLES else ())
         qualifying = cap and (level == 3 or ((level or bold or num)
-                        and (numbered or title in REQUIRED_PILLAR_TITLES)))
+                        and (numbered or title == cap or title in known_names)))
         if qualifying:
             ordinal = int(numbered[1]) if numbered else int(num[1]) if num else None
             if ordinal is not None and not 1 <= ordinal <= len(REQUIRED_PILLAR_TITLES):
