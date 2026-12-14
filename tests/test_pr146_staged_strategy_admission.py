@@ -123,7 +123,9 @@ def test_vision_and_pillars_get_independent_admission_before_environment(
             else:
                 assert not kwargs['sections']['pillars'].strip()
             if reply_type == 'valid':
-                return source['pillars']
+                from tests.test_pr146_structured_pillars import fixture_json
+                assert kwargs['fresh_pillars_json']
+                return fixture_json(source['pillars'])
             return '## 2. الركائز الاستراتيجية\nتعذّر إكمال القسم المطلوب.'
         assert reply_type == 'valid' and kwargs['section_key'] == 'environment'
         assert section_meets_provider_contract('pillars', kwargs['sections']['pillars'])

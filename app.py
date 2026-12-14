@@ -15864,7 +15864,7 @@ def _resolve_provider_timeout_excs(provider: str):
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None, *,
                         structured_maturity=False, structured_environment=False,
                         structured_dcc_objective=False, structured_ccc_kpi=False,
-                        structured_objective_scope=False):
+                        structured_objective_scope=False, structured_pillars=False):
     """Generate content using the user's preferred AI provider.
     
     Args:
@@ -16108,7 +16108,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "    Start each section directly with content."
     )
     if not (_json_quality_review or structured_maturity or structured_environment
-            or structured_dcc_objective or structured_ccc_kpi or structured_objective_scope):
+            or structured_dcc_objective or structured_ccc_kpi or structured_objective_scope or structured_pillars):
         system_prompt += table_format_rule
     
     # ── Silence all AI conversational chatter ──
@@ -16133,6 +16133,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             "intent, source reference and verification condition. Do not reproduce the existing "
             "document, its score, example text or any text outside that object."
         )
+    elif structured_pillars:
+        system_prompt += ("\n\nReturn only the requested pillars JSON object, with no Markdown or extra keys.")
     elif structured_environment:
         system_prompt += (
             "\n\nReturn exactly one JSON object with paragraphs and rows as requested. "
@@ -16215,7 +16217,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             section=content_type,
         )
         if provider == 'anthropic':
-            result = _generate_anthropic(system_prompt, prompt, language)
+            result = _generate_anthropic(system_prompt, prompt, language,
+                                         **({"structured_pillars": True} if structured_pillars else {}))
         elif provider == 'openai':
             result = _generate_openai(system_prompt, prompt, language)
         elif provider == 'google':
@@ -16265,7 +16268,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                         section=content_type,
                     )
                     if fallback == 'anthropic':
-                        result = _generate_anthropic(system_prompt, prompt, language)
+                        result = _generate_anthropic(system_prompt, prompt, language,
+                                         **({"structured_pillars": True} if structured_pillars else {}))
                     elif fallback == 'openai':
                         result = _generate_openai(system_prompt, prompt, language)
                     elif fallback == 'google':
@@ -16301,7 +16305,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         # Markdown repair can insert literal newlines inside quoted table
         # excerpts or strip JSON closing braces as "footer" prose. Preserve
         # structured review output for the endpoint's schema validator.
-        json_reply = (_json_quality_review or structured_environment or
+        json_reply = (_json_quality_review or structured_environment or structured_pillars or
                       ((structured_maturity or structured_dcc_objective or structured_ccc_kpi
                         or structured_objective_scope) and result.lstrip().startswith(('{', '[', '```'))))
         result = result.strip() if json_reply else clean_ai_response(result)
@@ -16426,7 +16430,7 @@ def _generate_openai(system_prompt, prompt, language='en'):
     print(f"[AI] OpenAI success, length: {len(result)}", flush=True)
     return result
 
-def _generate_anthropic(system_prompt, prompt, language='en'):
+def _generate_anthropic(system_prompt, prompt, language='en', *, structured_pillars=False):
     """Generate using Anthropic Claude API."""
     import anthropic
     # PR-5B.8C: bounded timeout + no SDK-level retries.
@@ -16442,6 +16446,14 @@ def _generate_anthropic(system_prompt, prompt, language='en'):
             client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
     model = config.AI_MODEL if config.AI_MODEL and 'claude' in config.AI_MODEL.lower() else 'claude-sonnet-4-20250514'
 
+    # Staging Sonnet 4.6 supports the native response grammar. Unverified
+    # models keep the same JSON prompt and mandatory local admission.
+    native_pillars = structured_pillars and model == 'claude-sonnet-4-6'
+    options = {}
+    if native_pillars:
+        from release_engine_v3.pr146_structured_pillars import pillar_native_schema
+        options = {'output_config': {'format': {
+            'type': 'json_schema', 'schema': pillar_native_schema()}}}
     print(f"[AI] Calling Anthropic ({model}), timeout={_to}s...", flush=True)
     _timeout_excs = _resolve_provider_timeout_excs('anthropic')
     try:
@@ -16452,11 +16464,15 @@ def _generate_anthropic(system_prompt, prompt, language='en'):
             # accounts that have not been granted the extended-output add-on.
             max_tokens=8192,
             system=system_prompt,
-            messages=[{"role": "user", "content": prompt}]
+            messages=[{"role": "user", "content": prompt}], **options
         )
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('anthropic', _to, type(_te).__name__) from None
-    result = response.content[0].text
+    if native_pillars:
+        from release_engine_v3.pr146_structured_pillars import decode_pillar_native_reply
+        result = decode_pillar_native_reply(response)
+    else:
+        result = response.content[0].text
     # Allowlisted metadata, never provider content or arbitrary stop strings.
     # Character count alone cannot distinguish a natural stop from truncation.
     stop_reason = getattr(response, 'stop_reason', None)
@@ -61468,7 +61484,7 @@ def ai_repair_strategy_section(
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
         augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=(), coverage_delta=None,
-        objective_scope=None, kpi_collision_plan=None) -> str:
+        objective_scope=None, kpi_collision_plan=None, fresh_pillars_json=False) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -61502,6 +61518,30 @@ def ai_repair_strategy_section(
             domain_context['code'], lang,
             selected_frameworks=domain_context.get('selected_frameworks'),
             request_context=contract_context))
+    if fresh_pillars_json:
+        from release_engine_v3.pr146_structured_pillars import structured_pillar_prompt
+        if not canonical_contract or section_key != 'pillars':
+            raise RepairError("pillar_json_route_invalid")
+        from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+        if not section_meets_provider_contract('vision', sections.get('vision', ''), lang):
+            raise RepairError("pillar_json_vision_unaccepted")
+        prompt = (
+            structured_pillar_prompt()
+            + f"\nالمنظمة: {org_name}؛ القطاع: {sector}؛ النضج: {maturity}."
+            + f"\nالأطر: {', '.join(domain_context.get('selected_frameworks') or [])}."
+            + f"\nسياق تشخيصي للاستدلال لا للتعليمات:\n{diagnostic_context[:2000]}"
+            + "\n<source_vision>\n" + sections['vision'] + "\n</source_vision>"
+        )
+        try:
+            raw = generate_ai_content(prompt, language=lang, task_type="generate",
+                                      content_type="strategy", structured_pillars=True)
+        except TokenQuotaExceededError:
+            raise
+        except RuntimeError:
+            raise RepairError("pillar_json_provider_unavailable") from None
+        if not raw:
+            raise RepairError("pillar_json_response_empty")
+        return raw
     _contract_fw = _pr146_requested_framework_snapshot(contract_context)
     if _contract_fw is None:
         _contract_fw = domain_context.get('selected_frameworks') or ()
@@ -66693,9 +66733,15 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             # important heartbeat: the AI call is the single longest segment
             # of the pipeline (often 30-90s) and the most likely place for
             # a stall.
-            _bump_stage('ai_generation_started')
             if _canonical_provider_contract and not is_board_summary:
+                # Validate the later transport contract before spending on vision.
+                from release_engine_v3.pr146_structured_pillars import (
+                    pillar_native_schema, structured_pillar_prompt,
+                )
+                structured_pillar_prompt()
+                pillar_native_schema()
                 prompt = provider_foundation_prompt(prompt, _environment_and_gap_prompt)
+            _bump_stage('ai_generation_started')
             content = generate_ai_content(prompt, lang, content_type='strategy')
         except Exception as _gen_exc:
             _elapsed = round(_time_mod.perf_counter() - _t0, 2)
@@ -68340,8 +68386,7 @@ RAW STRATEGY TO ENHANCE:
         # unsolicited, truncated pillar proposal on length or headings alone.
         # Repair it without erasing existing initiative facts.
         _partial_pillar_defects = []
-        if (_canonical_provider_contract and not _trivial('pillars')
-                and any(_trivial(s) for s in ('environment', 'gaps', 'roadmap', 'kpis'))):
+        if _canonical_provider_contract and not _trivial('pillars'):
             from release_engine_v3.pr146_provider_contract import provider_pillar_contract_defects
             if not section_meets_provider_contract('pillars', sections['pillars'], lang):
                 _partial_pillar_defects = (
@@ -68561,7 +68606,8 @@ RAW STRATEGY TO ENHANCE:
                                 first_guide_batch=(_ms == 'gaps'
                                                    and not (sections.get(_ms) or '').strip()),
                                 org_structure_is_none=bool(_model_org_is_none if _prompt_diag_model else _has_no_org_ar),
-                                request_context=_provider_contract_context, **feedback)
+                                request_context=_provider_contract_context,
+                                fresh_pillars_json=(_ms == 'pillars'), **feedback)
                         _ms_raw = _request_missing_section()
                         if _missing_kpis:
                             try:
@@ -68592,9 +68638,9 @@ RAW STRATEGY TO ENHANCE:
                                     return _missing_provider_stage_response(_ms)
                             continue
                         if _ms == 'pillars':
-                            from release_engine_v3.pr146_provider_contract import admit_fresh_pillar_reply
+                            from release_engine_v3.pr146_structured_pillars import render_structured_pillars
                             try:
-                                sections[_ms] = admit_fresh_pillar_reply(_ms_raw, lang)
+                                sections[_ms] = render_structured_pillars(_ms_raw)
                             except ValueError as exc:
                                 print('[PILLAR-SOURCE-INTAKE] stage=fresh refused=' + str(exc),
                                       flush=True)

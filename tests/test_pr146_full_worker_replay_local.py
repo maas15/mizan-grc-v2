@@ -42,6 +42,7 @@ MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
 CASES = {
     'clean': None,
     'bounded_foundation': None,
+    'structured_pillars_refused': None,
     'fourth_pillar_and_maturity': None,
     'fourth_pillar_refused': None,
     'fourth_pillar_maturity_unbound': None,
@@ -339,7 +340,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence',False,True),
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
-    ('bounded_foundation',False,True),('fourth_pillar_and_maturity',False,True),
+    ('bounded_foundation',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
     ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
     ('fourth_pillar_refused',False,False),('classification_collision_resolved',False,True),
     ('classification_collision_refused',False,False),('clean',False,True),('bare',False,True),
@@ -359,7 +360,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert '## 2. الركائز الاستراتيجية' not in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case in CLASSIFICATION_COLLISION_CASES or case == 'bounded_foundation':
+            if case in CLASSIFICATION_COLLISION_CASES or case in {'bounded_foundation','structured_pillars_refused'}:
                 vision = sections['vision']
                 if case == 'classification_collision_resolved':
                     vision = '**١) الرؤية والأهداف:**\n' + vision.split('\n', 1)[1]
@@ -577,7 +578,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
             return _bounded_maturity_reply(intent='progress')
-        if case in STAGED_FOUNDATION_CASES:
+        if case in STAGED_FOUNDATION_CASES or case == 'structured_pillars_refused':
             from release_engine_v3.pr146_provider_contract import (
                 CCC_KPI_REQUIREMENT_AR, CCC_ROADMAP_REQUIREMENT_AR,
             )
@@ -590,23 +591,19 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     return _fresh_classification_collision_fixture()[0]
                 return sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
             heading = re.search(r'^## .+$', prompt, re.MULTILINE)
-            if (case in CLASSIFICATION_COLLISION_CASES or case == 'bounded_foundation') and (
-                    heading and 'الركائز الاستراتيجية' in heading[0]):
-                assert 'أكمل جميع الجداول قبل نهاية الرد' in prompt
-                assert '### الركيزة 4: المرونة واستمرارية الأعمال' in prompt
+            if kwargs.get('structured_pillars'):
+                from tests.test_pr146_structured_pillars import fixture_json
+                assert 'JSON' in prompt and 'identity_data' in prompt
                 vision_context = prompt.split('<source_vision>\n', 1)[1].split('\n</source_vision>', 1)[0]
                 original_rows = re.findall(r'^\| \d+ \|.*$', sections['vision'], re.MULTILINE)
                 assert len(original_rows) == 8 and all(row in vision_context for row in original_rows)
                 calls.append('staged-pillars')
-                # Both live-shaped format variation and preserved data go through
-                # the actual clean/parse/gate path, not a mocked section reader.
-                body = sections['pillars'].split('\n', 1)[1].strip()
-                old_heading = '### حوكمة ونموذج التشغيل'
-                if old_heading not in body:
-                    old_heading = '### الحوكمة ونموذج التشغيل'
-                assert body.count(old_heading) == 1
-                body = body.replace(old_heading, '## حوكمة الأمن السيبراني ونموذج التشغيل', 1)
-                return '```markdown\n### الركائز الإستراتيجية\n' + body + '\n```'
+                raw = fixture_json(sections['pillars'])
+                if case == 'structured_pillars_refused':
+                    bad = json.loads(raw)
+                    bad['pillars'][0]['initiatives'][0]['owner'] = 'غير محدد'
+                    return json.dumps(bad, ensure_ascii=False)
+                return raw
             for key in ('environment', 'gaps', 'roadmap', 'confidence'):
                 canonical = app._CANONICAL_SECTION_HEADINGS['ar'][key]
                 alternate = '## ' + app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
@@ -699,6 +696,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case in MISSING_SECTIONS:
             assert calls == ['initial', 'provider-repair-empty'], (state, calls)
             assert 'لم تُحفظ الاستراتيجية' in state['error'], (state, calls)
+        elif case == 'structured_pillars_refused':
+            assert 'الركائز' in state['error'], (state, calls)
+            assert calls == ['initial', 'staged-pillars'], calls
         elif case == 'classification_collision_refused':
             assert 'جدول مؤشرات الأداء' in state['error'], (state, calls)
             assert calls[-2:] == ['staged-kpis', 'classification-collision-retry'], calls
