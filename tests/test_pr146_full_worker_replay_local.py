@@ -36,6 +36,8 @@ MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
 CASES = {
     'clean': None,
     'bounded_foundation': None,
+    'fourth_pillar_and_maturity': None,
+    'fourth_pillar_refused': None,
     'environment_json_retry': None,
     'environment_json_rejected': None,
     'coverage_delta': None,
@@ -328,7 +330,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence',False,True),
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
-    ('bounded_foundation',False,True),('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
+    ('bounded_foundation',False,True),('fourth_pillar_and_maturity',False,True),
+    ('fourth_pillar_refused',False,False),('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
 ])
@@ -344,9 +347,22 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert 'اختم عند آخر صف في الركيزة الرابعة' in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case == 'bounded_foundation':
-                return ('\n\n[SECTION]\n\n'.join(sections[key] for key in ('vision', 'pillars'))
+            if case in {'bounded_foundation', 'fourth_pillar_and_maturity', 'fourth_pillar_refused'}:
+                pillars = sections['pillars']
+                if case != 'bounded_foundation':
+                    pillars = pillars.replace('### المرونة واستمرارية الأعمال',
+                                              '### الجاهزية المؤسسية', 1)
+                    assert pillars != sections['pillars']
+                return ('\n\n[SECTION]\n\n'.join((sections['vision'], pillars))
                         + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
+        if case in {'fourth_pillar_and_maturity', 'fourth_pillar_refused'} and 'PILLAR_INTAKE_CODES' in prompt:
+            assert 'pillar_required_title_missing:4' in prompt
+            assert '### الركيزة 4: المرونة واستمرارية الأعمال' in prompt
+            calls.append('fourth-pillar')
+            if case == 'fourth_pillar_refused':
+                return sections['pillars'].replace('### المرونة واستمرارية الأعمال',
+                                                  '### الجاهزية المؤسسية', 1)
+            return sections['pillars']
             return seed
         if case in MISSING_SECTIONS:
             calls.append('provider-repair-empty')
@@ -398,7 +414,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert 'لم يُعتمد الجدول السابق' in prompt
             return clean if corrected and case.endswith('_corrected') else duplicate
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
-            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES | {'bounded_foundation'}
+            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES | {'bounded_foundation', 'fourth_pillar_and_maturity'}
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
             source = (sections['kpis'].split('### مؤشرات المخاطر الرئيسية', 1)[0]
@@ -538,7 +554,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
             return _bounded_maturity_reply(intent='progress')
-        if case == 'bounded_foundation':
+        if case in {'bounded_foundation', 'fourth_pillar_and_maturity'}:
             from release_engine_v3.pr146_provider_contract import (
                 CCC_KPI_REQUIREMENT_AR, CCC_ROADMAP_REQUIREMENT_AR,
             )
@@ -560,7 +576,14 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                         from release_engine_v3.pr146_maturity import MATURITY_CONDITION_CONTRACT_AR
                         assert MATURITY_CONDITION_CONTRACT_AR in prompt
                     calls.append('staged-' + key)
-                    return canonical + '\n' + sections[key].split('\n', 1)[1]
+                    body = sections[key].split('\n', 1)[1]
+                    if key == 'confidence' and case == 'fourth_pillar_and_maturity':
+                        from release_engine_v3.pr146_maturity import projection_facts
+                        body = body.split('**مسار تطور النضج:', 1)[0].rstrip() + (
+                            '\n\nمستوى النضج المستهدف: المستوى المُعرَّف (٣) خلال ١٨ شهراً '
+                            'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه في سجل المراجعة المعتمد.')
+                        assert projection_facts(body).complete
+                    return canonical + '\n' + body
         if case in LIVE_SHAPE_POSITIVE_CASES:
             if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
                 calls.append('kpis')
@@ -618,6 +641,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case in MISSING_SECTIONS:
             assert calls == ['initial', 'provider-repair-empty'], (state, calls)
             assert 'لم تُحفظ الاستراتيجية' in state['error'], (state, calls)
+        elif case == 'fourth_pillar_refused':
+            assert 'الركائز' in state['error'], (state, calls)
+            assert calls == ['initial', 'fourth-pillar'], calls
         elif case == 'live_shape_gap_unbound':
             assert 'تحليل الفجوات' in state['error'], (state, calls)
             assert calls == ['initial', 'environment', 'fresh-gap-table'], calls
@@ -653,7 +679,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'description-note' not in calls
         return
     assert state['status']=='done',(state,calls)
-    if case == 'bounded_foundation':
+    if case in {'bounded_foundation', 'fourth_pillar_and_maturity'}:
+        if case == 'fourth_pillar_and_maturity':
+            assert calls[1] == 'fourth-pillar' and 'maturity' not in calls, calls
         assert [call for call in calls if isinstance(call, str) and call.startswith('staged-')
                 and call != 'staged-environment'] == [
             'staged-gaps', 'staged-roadmap', 'staged-kpis', 'staged-confidence']

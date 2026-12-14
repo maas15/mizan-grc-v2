@@ -166,3 +166,33 @@ def test_joint_risk_and_baseline_patch_is_atomic_when_target_evidence_is_unbound
         _run_structural_repair(app, sections, 'confidence', _contract_context())
     assert len(calls) == 2
     assert sections == {'confidence': before}
+
+
+@pytest.mark.parametrize('target,accepted', [
+    ('المُحدَّد (٣)', True),
+    ('المُعرَّف (٣)', True),
+    ('المُحدَّد (٤)', False),
+    ('المتقدم (٣)', False),
+])
+def test_explicit_named_level_still_requires_agreeing_numeric_alias(target, accepted):
+    facts = projection_facts('مستوى النضج الحالي: المستوى النامي (٢).\n\n'
+                             + 'مستوى النضج المستهدف: المستوى ' + target + _CONDITION)
+    assert facts.current == {Decimal(2)}
+    assert facts.complete is accepted
+
+
+def test_unbound_source_target_is_refused_before_any_append_only_provider_call(
+        structural_application, monkeypatch):
+    app = structural_application
+    before = (_structural_confidence_fixture(trajectory=False)
+              + '\n\nمستوى النضج المستهدف: المستوى المتقدم (٣)' + _CONDITION)
+    assert projection_facts(before).unknown_target
+
+    def never_called(*args, **kwargs):
+        raise AssertionError('An append-only repair cannot fix an unresolved source target')
+
+    monkeypatch.setattr(app, 'generate_ai_content', never_called)
+    sections = {'confidence': before}
+    with pytest.raises(app.RepairError, match='maturity_projection_source_target_unbound'):
+        _run_structural_repair(app, sections, 'confidence', _contract_context())
+    assert sections == {'confidence': before}

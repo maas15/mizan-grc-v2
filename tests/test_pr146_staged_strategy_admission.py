@@ -51,8 +51,9 @@ def test_valid_typed_kpi_can_still_fail_operational_cloud_gate(structural_applic
 
 
 @pytest.mark.parametrize('supply_corrected_roadmap', [False, True])
+@pytest.mark.parametrize('prefilled_in_foundation', [False, True])
 def test_nonempty_roadmap_cannot_start_dependent_kpis_before_coverage_admission(
-        structural_application, monkeypatch, supply_corrected_roadmap):
+        structural_application, monkeypatch, supply_corrected_roadmap, prefilled_in_foundation):
     from flask import session
     from tests.test_pr146_arabic_source_preservation import (
         _contract_context, _environment_additions, _structural_sections,
@@ -79,7 +80,8 @@ def test_nonempty_roadmap_cannot_start_dependent_kpis_before_coverage_admission(
 
     def first_reply(*args, **kwargs):
         calls.append('foundation')
-        return '\n[SECTION]\n'.join(sections[k] for k in ('vision', 'pillars', 'environment', 'gaps'))
+        draft = '\n[SECTION]\n'.join(sections[k] for k in ('vision', 'pillars', 'environment', 'gaps'))
+        return draft + '\n[SECTION]\n' + bad if prefilled_in_foundation else draft
 
     def stage(*args, **kwargs):
         key = kwargs['section_key']
@@ -168,3 +170,62 @@ def test_vision_placeholder_is_repaired_or_refused_before_dependent_calls(
             assert response.get_json()['strategy_id'] is None
             assert response.get_json()['placeholder_sections'] == ['vision']
             assert len(calls) == 2
+
+
+@pytest.mark.parametrize('corrected', [True, False])
+def test_foundation_pillar_title_is_admitted_before_other_generation(
+        structural_application, monkeypatch, corrected):
+    from flask import session
+    from release_engine_v3.pr146_provider_contract import (
+        provider_pillar_contract_defects, section_meets_provider_contract,
+    )
+    from tests.test_pr146_arabic_source_preservation import _contract_context, _structural_sections
+
+    class NextSectionReached(BaseException):
+        pass
+
+    app = structural_application
+    source = _structural_sections()
+    good = source['pillars']
+    bad = good.replace('### المرونة واستمرارية الأعمال', '### الجاهزية المؤسسية', 1)
+    assert bad != good
+    assert {'pillar_required_title_missing:4', 'pillar_missing_capability_family'} <= set(
+        provider_pillar_contract_defects(bad))
+    assert section_meets_provider_contract('pillars', good)
+    calls = []
+
+    def first_reply(*args, **kwargs):
+        calls.append('foundation')
+        return source['vision'] + '\n[SECTION]\n' + bad
+
+    def stage(*args, **kwargs):
+        key = kwargs['section_key']
+        calls.append(key)
+        if key == 'pillars':
+            assert 'pillar_required_title_missing:4' in kwargs['validation_error']
+            return good if corrected else bad
+        assert key == 'environment'
+        assert corrected and kwargs['sections']['pillars'].strip() == good.strip()
+        raise NextSectionReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', first_reply)
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', stage)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context(
+            '/api/generate-strategy', method='POST', json=_contract_context()):
+        session['user_id'] = 146
+        if corrected:
+            with pytest.raises(NextSectionReached):
+                app.api_generate_strategy()
+            assert calls == ['foundation', 'pillars', 'environment']
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            assert response.get_json()['strategy_id'] is None
+            assert response.get_json()['blocking_errors'] == ['strategy_generation_stage_incomplete:pillars']
+            assert calls == ['foundation', 'pillars']

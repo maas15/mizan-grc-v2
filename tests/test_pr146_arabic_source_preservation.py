@@ -204,6 +204,10 @@ def test_generation_repairs_first_missing_semantic_family_only_in_scope(
         heading + '\n\n' + ('بيانات مميزة من المصدر. ' * 15)
         for heading in ('## 1. الرؤية والأهداف الاستراتيجية', '## 2. الركائز الاستراتيجية',
                         '## 3. تحليل الفجوات'))
+    if not changes:
+        chunks = source.split('\n\n[SECTION]\n\n')
+        chunks[1] = _structural_sections()['pillars']
+        source = '\n\n[SECTION]\n\n'.join(chunks)
     calls = []
 
     def offline_response(prompt, language='ar', **kwargs):
@@ -534,9 +538,9 @@ def test_missing_sections_use_requested_families_and_existing_source(
     app = contract_application
     source = 'وصف نتائج المنظمة وتبريرها بمؤشرات ومصادر قياس واضحة. ' * 7
     heads = app._CANONICAL_SECTION_HEADINGS['ar']
-    first_reply = '\n[SECTION]\n'.join(
-        heading + '\n' + source for heading in (heads['vision'], heads['pillars'],
-                                                 '## 3. تحليل الفجوات'))
+    first_reply = '\n[SECTION]\n'.join((
+        heads['vision'] + '\n' + source, _structural_sections()['pillars'],
+        '## 3. تحليل الفجوات\n' + source))
     if partial_environment:
         first_reply += ('\n[SECTION]\n' + heads['environment'] + '\n\n'
                         + 'تلتزم الجهة بالمتطلبات التنظيمية NCA ECC وNCA DCC وNCA CCC. ' * 6)

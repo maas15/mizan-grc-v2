@@ -44077,7 +44077,7 @@ def _pr146_structural_confidence_candidate(
         before, lang, mode, defects, request, selected, *, form_maturity=None):
     """Stage a single risk insertion and/or projection append before any assignment."""
     from release_engine_v3.pr146_maturity import (
-        ProjectionError, append_projection, missing_form_baseline,
+        ProjectionError, append_projection, missing_form_baseline, projection_facts,
     )
     from release_engine_v3.pr146_risk_control import (
         RiskControlError, append_control_evidence, missing_control_target,
@@ -44093,6 +44093,11 @@ def _pr146_structural_confidence_candidate(
         handled.add(current)
     other = [code for code in defects if code not in handled]
     try:
+        # An append-only projection cannot resolve an explicit but unbound
+        # source target. Refuse it before spending on unrelated risk or
+        # projection calls; do not infer an unrecognized level.
+        if projection_needed and projection_facts(before).unknown_target:
+            raise ProjectionError('maturity_projection_source_target_unbound')
         risk = missing_control_target(before, other)
         if not risk and (not projection_needed or other):
             return request(), False
@@ -68285,8 +68290,27 @@ RAW STRATEGY TO ENHANCE:
         _partial_environment = bool(
             _canonical_provider_contract and sections.get('environment', '').strip()
             and _pr146_environment_needs_completion(sections['environment'], environment_frameworks))
+        # Validate a pre-populated roadmap too, even if the foundation
+        # response ignored its boundary and returned extra headings.
+        _rejected_roadmap = (
+            _pr146_roadmap_intake_defects(sections['roadmap'], lang, environment_frameworks)
+            if (_canonical_provider_contract and not _trivial('roadmap')
+                and _trivial('kpis')) else [])
+        if _rejected_roadmap:
+            print('[ROADMAP-SOURCE-INTAKE] discarded_unaccepted='
+                  + ','.join(_rejected_roadmap), flush=True)
+            sections['roadmap'] = ''
+
+        # A full set of initiative rows is not a usable foundation if a
+        # heading omits its required capability. Repair before dependencies.
+        _partial_pillar_titles = []
+        if (_canonical_provider_contract and not _trivial('pillars')
+                and any(_trivial(s) for s in ('environment', 'gaps', 'roadmap', 'kpis'))):
+            from release_engine_v3.document_quality_spec import missing_cyber_pillar_numbers
+            _partial_pillar_titles = missing_cyber_pillar_numbers(sections['pillars'])
         _missing_sections = [s for s in section_order
-                             if _trivial(s) or (s == 'environment' and _partial_environment)]
+                             if _trivial(s) or (s == 'environment' and _partial_environment)
+                             or (s == 'pillars' and _partial_pillar_titles)]
 
         if _missing_sections:
             print(f"[STRATEGY] Incomplete — missing sections after parse: {_missing_sections}", flush=True)
@@ -68471,6 +68495,18 @@ RAW STRATEGY TO ENHANCE:
                             except RepairError as exc:
                                 return _pr146_environment_repair_response(exc)
                             continue
+                        if _ms == 'pillars' and _partial_pillar_titles:
+                            try:
+                                _pr146_repair_structural_provider_section(
+                                    sections, _ms, lang, _provider_contract_context,
+                                    validation_error=('PILLAR_INTAKE_CODES: '
+                                                      + ','.join(f'pillar_required_title_missing:{i}'
+                                                                 for i in _partial_pillar_titles)))
+                            except RepairError:
+                                return _missing_provider_stage_response(_ms)
+                            if not section_meets_provider_contract(_ms, sections[_ms], lang):
+                                return _missing_provider_stage_response(_ms)
+                            continue
                         _missing_kpis = _ms == 'kpis'
                         def _request_missing_section(**feedback):
                             return ai_repair_strategy_section(
@@ -68520,6 +68556,9 @@ RAW STRATEGY TO ENHANCE:
                             candidate = _returned[_ms]
                             if _ms == 'vision' and vision_has_unresolved_placeholder(candidate):
                                 return _unresolved_placeholder_response([('vision', 'missing_value')], lang)
+                            if _ms == 'pillars' and not section_meets_provider_contract(
+                                    _ms, candidate, lang):
+                                return _missing_provider_stage_response(_ms)
                             if _ms == 'roadmap':
                                 defects = _pr146_roadmap_intake_defects(
                                     candidate, lang, environment_frameworks)
