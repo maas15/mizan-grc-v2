@@ -117,3 +117,54 @@ def test_nonempty_roadmap_cannot_start_dependent_kpis_before_coverage_admission(
             assert response.get_json()['strategy_id'] is None
             assert response.get_json()['blocking_errors'] == ['strategy_generation_stage_incomplete:roadmap']
             assert calls == ['foundation', 'roadmap', 'roadmap']
+
+
+@pytest.mark.parametrize('corrected', [True, False])
+def test_vision_placeholder_is_repaired_or_refused_before_dependent_calls(
+        structural_application, monkeypatch, corrected):
+    from flask import session
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from tests.test_pr146_arabic_source_preservation import _contract_context, _structural_sections
+
+    class NextSectionReached(BaseException):
+        pass
+
+    app = structural_application
+    source = _structural_sections()
+    good = source['vision']
+    bad = good + '\n\n### السياق التنظيمي\nمبرر القياس: غير محدد.'
+    assert section_meets_provider_contract('vision', good)
+    assert not section_meets_provider_contract('vision', bad)
+    calls = []
+
+    def provider(prompt, *args, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return bad + '\n[SECTION]\n' + source['pillars']
+        if len(calls) == 2:
+            assert 'so_unresolved_placeholder' in prompt
+            return good if corrected else bad
+        assert corrected
+        assert len(calls) == 3
+        raise NextSectionReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context(
+            '/api/generate-strategy', method='POST', json=_contract_context()):
+        session['user_id'] = 146
+        if corrected:
+            with pytest.raises(NextSectionReached):
+                app.api_generate_strategy()
+            assert len(calls) == 3
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            assert response.get_json()['strategy_id'] is None
+            assert response.get_json()['placeholder_sections'] == ['vision']
+            assert len(calls) == 2

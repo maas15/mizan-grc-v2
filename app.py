@@ -43778,6 +43778,13 @@ def _unresolved_placeholder_response(hits, lang):
             if lang == 'en' else
             'لم تُحفظ الاستراتيجية: تعذّر استكمال بعض المعلومات في تحليل الفجوات من المصادر المتاحة.'
         )
+    elif sections == ['vision']:
+        message = (
+            'The strategy was not saved: the generated vision and objectives still contain '
+            'placeholder text after validation.'
+            if lang == 'en' else
+            'لم تُحفظ الاستراتيجية: بقي نص نائب في قسم الرؤية والأهداف بعد التحقق.'
+        )
     else:
         message = (
             f'Unresolved placeholder text ("Not specified" / "غير محدد") '
@@ -66932,6 +66939,38 @@ RAW STRATEGY TO ENHANCE:
             # The provider can use the historical six-section numbering. Route
             # by the title before legacy splitting, formatting or positional fill.
             provider_sections = _pr146_split_arabic_provider_sections(content)
+            from release_engine_v3.pr146_provider_contract import (
+                section_meets_provider_contract, vision_has_unresolved_placeholder,
+            )
+            original_vision = provider_sections.get('vision', '')
+            if vision_has_unresolved_placeholder(original_vision):
+                # Do not start unrelated sections using a rejected foundation.
+                # Give the provider one focused attempt without replacing the pillars.
+                print('[VISION-SOURCE-INTAKE] retry=so_unresolved_placeholder', flush=True)
+                requested = _pr146_requested_framework_snapshot(_provider_contract_context)
+                try:
+                    corrected = ai_repair_strategy_section(
+                        section_key='vision', sections={'vision': original_vision},
+                        lang=lang, domain_context=get_strategy_domain_context(
+                            domain, lang, selected_frameworks=(
+                                requested if requested is not None else data.get('frameworks'))),
+                        org_name=org_name, sector=_model_sector, maturity=maturity,
+                        generation_mode=_generation_mode, diagnostic_context=org_context_block_ar,
+                        request_context=_provider_contract_context, validation_error=(
+                            'so_unresolved_placeholder. أصلح القسم الأول فقط. احتفظ بالأهداف '
+                            'ومستهدفاتها الموثقة ومبرراتها وأطرها الزمنية. استبدل النص النائب '
+                            'بمعلومة مستندة إلى مدخلات الجهة أو بإجراء تحقق محدد ومصدره. '
+                            'لا تختلق وقائع أو نتائج امتثال ولا تضع نصاً نائباً جديداً.'))
+                except TokenQuotaExceededError as exc:
+                    return _strategy_quota_response(exc)
+                except RepairError:
+                    corrected = ''
+                admitted = _pr146_split_arabic_provider_sections(corrected)
+                if set(admitted) != {'vision'} or not section_meets_provider_contract(
+                        'vision', admitted['vision'], lang):
+                    print('[VISION-SOURCE-INTAKE] refused=so_unresolved_placeholder', flush=True)
+                    return _unresolved_placeholder_response([('vision', 'missing_value')], lang)
+                provider_sections['vision'] = admitted['vision']
         elif '[SECTION]' in content:
             parts = content.split('[SECTION]')
             print(f"DEBUG: Split by [SECTION], got {len(parts)} parts", flush=True)
@@ -68479,6 +68518,8 @@ RAW STRATEGY TO ENHANCE:
                         _returned = _pr146_split_arabic_provider_sections(_ms_raw)
                         if set(_returned) == {_ms} and len(_returned[_ms]) >= _MIN_SECTION_CHARS:
                             candidate = _returned[_ms]
+                            if _ms == 'vision' and vision_has_unresolved_placeholder(candidate):
+                                return _unresolved_placeholder_response([('vision', 'missing_value')], lang)
                             if _ms == 'roadmap':
                                 defects = _pr146_roadmap_intake_defects(
                                     candidate, lang, environment_frameworks)
@@ -70169,12 +70210,8 @@ The confidence score is based on a comprehensive assessment of the organization'
         # upstream org_profile / framework selection is incomplete. Block
         # save rather than persist the unresolved placeholder into the
         # exported PDF/DOCX. Clause E of the prompt.
-        _placeholder_patterns = [
-            r'\*\*Frameworks?:\*\*\s*Not specified',
-            r'\*\*Frameworks?:\*\*\s*\s*$',
-            r'Regulatory Context[\s\S]{0,200}?Not specified',
-            r'غير محدد',
-        ]
+        from release_engine_v3.pr146_provider_contract import VISION_PLACEHOLDER_PATTERNS
+        _placeholder_patterns = VISION_PLACEHOLDER_PATTERNS
         import re as _ph_re
         _placeholder_section_hits = []
         for _sec_key in ('vision', 'environment', 'gaps', 'roadmap', 'confidence'):

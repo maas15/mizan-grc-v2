@@ -238,6 +238,8 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                      'اذكر مرجع الإطار في المبرر أو بعد النتيجة التشغيلية التي يقيسها المستهدف.')
         lines.append('المعرفات بين الأقواس لتحديد المتطلبات فقط؛ لا تنسخها '
                      'إلى نص الأهداف ولا تستخدمها بديلاً عن أهداف خاصة بالمنظمة.')
+        lines.append('لا تضع نصاً نائباً في الرؤية أو جدول الأهداف. التزم بالأطر المختارة، '
+                     'وعند نقص الدليل صف إجراء التحقق ومصدره دون افتراض وضع حالي أو امتثال.')
         lines.append('لكل هدف مستهدف قابل للقياس يحدد نطاق القياس ومبرر خاص '
                      'بالمنظمة وإطار زمني واضح؛ لا تضع الزمن في عمود الهدف.')
     else:
@@ -448,9 +450,26 @@ def _provider_kpi_defects(text, lang):
     return defects
 
 
+# Also used by the final save gate. Keep the original fail-closed patterns.
+VISION_PLACEHOLDER_PATTERNS = (
+    r'\*\*Frameworks?:\*\*\s*Not specified',
+    r'\*\*Frameworks?:\*\*\s*\s*$',
+    r'Regulatory Context[\s\S]{0,200}?Not specified',
+    r'غير محدد',
+)
+
+
+def vision_has_unresolved_placeholder(text):
+    import re
+    return any(re.search(pattern, text or '', re.IGNORECASE)
+               for pattern in VISION_PLACEHOLDER_PATTERNS)
+
+
 def _provider_vision_defects(text, lang):
     _, rows, _ = _canonicalize_provider_tables(text, PROVIDER_SECTION_SCHEMAS['vision'], lang=lang)
     defects = ['so_row_count_above_maximum'] if len(rows) > MAX_SO_OBJECTIVES else []
+    if vision_has_unresolved_placeholder(text):
+        defects.append('so_unresolved_placeholder')
     missing, _ = check_so_families_present(
         text, domain='cyber', require_named_outcomes=True)
     defects.extend('so_required_family_missing:' + family for family in missing)
