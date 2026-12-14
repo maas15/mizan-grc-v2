@@ -229,3 +229,124 @@ def test_foundation_pillar_title_is_admitted_before_other_generation(
             assert response.get_json()['strategy_id'] is None
             assert response.get_json()['blocking_errors'] == ['strategy_generation_stage_incomplete:pillars']
             assert calls == ['foundation', 'pillars']
+
+
+def _fresh_classification_collision_fixture():
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+
+    clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].strip()
+    lines = clean.splitlines()
+    classification = next(line for line in lines if line.startswith('| 9 |'))
+    supplier = next(line for line in lines if line.startswith('| 12 |'))
+    repeated = classification.replace('| 9 |', '| 12 |', 1).replace(
+        'داخل المنطقة المعتمدة', 'داخل المناطق المعتمدة', 1)
+    duplicate = clean.replace(supplier, repeated, 1)
+    index = next(i for i, line in enumerate(lines) if line.startswith('| # |'))
+    repair = '\n'.join([lines[index], lines[index + 1], supplier])
+    return duplicate, repair, supplier
+
+
+@pytest.mark.parametrize('outcome', ['corrected', 'repeat', 'protected_id', 'cloud_regression', 'extra_row', 'same_formula'])
+def test_fresh_classification_collision_edits_only_one_source_row(
+        structural_application, outcome):
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+
+    app = structural_application
+    duplicate, reply, supplier = _fresh_classification_collision_fixture()
+    original = app._pr146_missing_kpi_section('', duplicate, 'ar')
+    calls = []
+    if outcome == 'cloud_regression':
+        from unittest.mock import patch
+        # Negative below checks actual callback behavior; mock only the
+        # independently tested coverage classifier to isolate regressions.
+        proof = app._pr146_ccc_executable_evidence
+
+    def request(**feedback):
+        plan = feedback['kpi_collision_plan']
+        calls.append(plan)
+        assert plan.replaceable == ('9', '12') and plan.missing_family == 'third_party_risk'
+        if outcome == 'repeat':
+            conflicting = next(line for line in duplicate.splitlines() if line.startswith('| 12 |'))
+            return reply.replace(supplier, conflicting)
+        if outcome == 'protected_id':
+            return reply.replace('| 12 |', '| 8 |', 1)
+        if outcome == 'extra_row':
+            return reply + '\n' + supplier.replace('| 12 |', '| 13 |', 1)
+        if outcome == 'same_formula':
+            conflict = next(line for line in original.splitlines() if line.startswith('| 9 |'))
+            cells = supplier.split('|')
+            cells[5] = conflict.split('|')[5].replace(' / ', ' ÷ ')
+            return reply.replace(supplier, '|'.join(cells))
+        return reply
+
+    if outcome == 'corrected':
+        result = app._pr146_validate_missing_kpi_proposal('', duplicate, 'ar', request)
+        assert result == original.replace(next(
+            line for line in original.splitlines() if line.startswith('| 12 |')), supplier, 1)
+        assert section_meets_provider_contract('kpis', result)
+    elif outcome == 'cloud_regression':
+        def parse_coverage(data):
+            return {'measurable_kpi': [] if supplier in data['kpis'] else [True]}
+        with patch.object(app, '_pr146_ccc_executable_evidence', parse_coverage):
+            with pytest.raises(app._Pr146FreshKpiProposalError, match='kpi_collision_cloud_coverage_regressed'):
+                app._pr146_validate_missing_kpi_proposal('', duplicate, 'ar', request)
+        assert app._pr146_ccc_executable_evidence == proof
+    else:
+        with pytest.raises(app._Pr146FreshKpiProposalError):
+            app._pr146_validate_missing_kpi_proposal('', duplicate, 'ar', request)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('corrected', [True, False])
+def test_staged_worker_resolves_classification_before_maturity_or_refuses_save(
+        structural_application, monkeypatch, corrected):
+    from flask import session
+    from tests.test_pr146_arabic_source_preservation import _contract_context, _structural_sections
+
+    class ConfidenceReached(BaseException):
+        pass
+
+    app = structural_application
+    sections = _structural_sections()
+    duplicate, repair, supplier = _fresh_classification_collision_fixture()
+    calls = []
+
+    def provider(prompt, *args, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            # Leave KPI and confidence out so the normal staged route uses
+            # its real per-section provider prompt and admission code.
+            return '\n[SECTION]\n'.join(sections[k] for k in (
+                'vision', 'pillars', 'environment', 'gaps', 'roadmap'))
+        if 'PR146_KPI_CLASSIFICATION_COLLISION' in prompt:
+            assert 'مخاطر الموردين' in prompt and supplier not in prompt
+            return repair if corrected else duplicate
+        if 'خطة الجدول الجديد' in prompt:
+            return duplicate
+        if '## 7. تقييم الثقة والمخاطر' in prompt:
+            assert corrected
+            raise ConfidenceReached()
+        raise AssertionError('unexpected provider call')
+
+    import tests.test_pr146_arabic_source_preservation as fixtures
+    sections['environment'] += '\n\n' + fixtures._environment_additions()
+    monkeypatch.setattr(app, 'generate_ai_content', provider)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context(
+            '/api/generate-strategy', method='POST', json=_contract_context()):
+        session['user_id'] = 146
+        if corrected:
+            with pytest.raises(ConfidenceReached):
+                app.api_generate_strategy()
+            assert len(calls) == 4
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            assert response.get_json()['strategy_id'] is None
+            assert response.get_json()['error_code'] == 'kpi_fresh_proposal_contract_failed'
+            assert len(calls) == 3

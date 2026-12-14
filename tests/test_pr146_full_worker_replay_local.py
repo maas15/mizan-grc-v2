@@ -33,7 +33,9 @@ GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
 STAGED_MATURITY = {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_unbound',
                    'fourth_pillar_maturity_corrected'}
 FOURTH_PILLAR_CASES = STAGED_MATURITY | {'fourth_pillar_refused'}
-STAGED_FOUNDATION_CASES = STAGED_MATURITY | {'bounded_foundation'}
+CLASSIFICATION_COLLISION_CASES = {'classification_collision_resolved',
+                                  'classification_collision_refused'}
+STAGED_FOUNDATION_CASES = STAGED_MATURITY | {'bounded_foundation'} | CLASSIFICATION_COLLISION_CASES
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
@@ -44,6 +46,7 @@ CASES = {
     'fourth_pillar_refused': None,
     'fourth_pillar_maturity_unbound': None,
     'fourth_pillar_maturity_corrected': None,
+    **dict.fromkeys(CLASSIFICATION_COLLISION_CASES),
     'environment_json_retry': None,
     'environment_json_rejected': None,
     'coverage_delta': None,
@@ -338,7 +341,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('bounded_foundation',False,True),('fourth_pillar_and_maturity',False,True),
     ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
-    ('fourth_pillar_refused',False,False),('clean',False,True),('bare',False,True),
+    ('fourth_pillar_refused',False,False),('classification_collision_resolved',False,True),
+    ('classification_collision_refused',False,False),('clean',False,True),('bare',False,True),
     ('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
@@ -355,9 +359,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert 'اختم عند آخر صف في الركيزة الرابعة' in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case in (FOURTH_PILLAR_CASES | {'bounded_foundation'}):
+            if case in FOURTH_PILLAR_CASES | STAGED_FOUNDATION_CASES:
                 pillars = sections['pillars']
-                if case != 'bounded_foundation':
+                if case in FOURTH_PILLAR_CASES:
                     pillars = pillars.replace('### المرونة واستمرارية الأعمال',
                                               '### الجاهزية المؤسسية', 1)
                     assert pillars != sections['pillars']
@@ -372,6 +376,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 return sections['pillars'].replace('### المرونة واستمرارية الأعمال',
                                                   '### الجاهزية المؤسسية', 1)
             return sections['pillars']
+        if case in CLASSIFICATION_COLLISION_CASES and prompt.startswith('PR146_KPI_CLASSIFICATION_COLLISION'):
+            from tests.test_pr146_staged_strategy_admission import _fresh_classification_collision_fixture
+            malformed, repair, _ = _fresh_classification_collision_fixture()
+            calls.append('classification-collision-retry')
+            return repair if case.endswith('_resolved') else malformed
         if case in MISSING_SECTIONS:
             calls.append('provider-repair-empty')
             return ''
@@ -570,6 +579,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 calls.append('staged-kpis')
                 assert CCC_KPI_REQUIREMENT_AR in prompt
                 # The main table and assessment guides are distinct stages.
+                if case in CLASSIFICATION_COLLISION_CASES:
+                    from tests.test_pr146_staged_strategy_admission import _fresh_classification_collision_fixture
+                    return _fresh_classification_collision_fixture()[0]
                 return sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
             heading = re.search(r'^## .+$', prompt, re.MULTILINE)
             for key in ('environment', 'gaps', 'roadmap', 'confidence'):
@@ -656,6 +668,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case in MISSING_SECTIONS:
             assert calls == ['initial', 'provider-repair-empty'], (state, calls)
             assert 'لم تُحفظ الاستراتيجية' in state['error'], (state, calls)
+        elif case == 'classification_collision_refused':
+            assert 'جدول مؤشرات الأداء' in state['error'], (state, calls)
+            assert calls[-2:] == ['staged-kpis', 'classification-collision-retry'], calls
+            assert not any(isinstance(c, tuple) or c == 'staged-confidence' for c in calls)
         elif case == 'fourth_pillar_maturity_unbound':
             assert 'maturity_projection_source_target_unbound' in state['error'], (state, calls)
             assert calls[-2:] == ['staged-confidence', 'maturity-intake-retry'] and 'maturity' not in calls, calls
@@ -698,6 +714,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         return
     assert state['status']=='done',(state,calls)
     if case in STAGED_FOUNDATION_CASES:
+        if case == 'classification_collision_resolved':
+            assert calls.count('classification-collision-retry') == 1, calls
+            assert calls.index('staged-kpis') < calls.index('classification-collision-retry') < calls.index('staged-confidence')
         if case in {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_corrected'}:
             assert calls[1] == 'fourth-pillar' and 'maturity' not in calls, calls
             assert calls.count('maturity-intake-retry') == int(case == 'fourth_pillar_maturity_corrected'), calls
@@ -714,6 +733,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     preview=view['content']
     if case == 'fourth_pillar_maturity_corrected':
         assert 'المُعرَّف (٣)' in preview and 'المتقدم (٣)' not in preview
+    if case == 'classification_collision_resolved':
+        assert 'نسبة تقييم مخاطر الأطراف الثالثة غيم-73' in preview
+        assert 'تصنيف النسخ وإقامة البيانات السحابية داخل المناطق المعتمدة' not in preview
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
     if case == 'fresh_kpi_conflict_corrected':

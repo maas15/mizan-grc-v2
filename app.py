@@ -61468,7 +61468,7 @@ def ai_repair_strategy_section(
         gap_table_extension=None, kpi_guide_request=None, first_guide_batch=False,
         kpi_main_only=False, risk_control_target=None, maturity_projection_source=None, kpi_main_guides=None,
         augment_pillar_blocks=False, gap_source_inputs='', kpi_main_defects=(), coverage_delta=None,
-        objective_scope=None) -> str:
+        objective_scope=None, kpi_collision_plan=None) -> str:
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
@@ -63025,6 +63025,14 @@ def ai_repair_strategy_section(
         if kpi_main_guides:
             prompt += '\nREQUESTED_MAIN_KPI_GUIDES_JSON:\n' + json.dumps(
                 kpi_main_guides, ensure_ascii=False)
+    if canonical_contract and section_key == 'kpis' and kpi_collision_plan:
+        from release_engine_v3.pr146_kpi_collision import collision_prompt
+        prompt = collision_prompt(kpi_collision_plan, {
+            'organization': org_name, 'sector': sector, 'maturity': maturity,
+            'frameworks': fws, 'objectives': sections.get('vision', ''),
+            'roadmap': sections.get('roadmap', ''), 'diagnostic_context': diagnostic_context,
+        })
+
     if canonical_contract and section_key == 'kpis' and kpi_guide_request:
         # The provider is writing only the pending guide blocks. Do not send
         # complete guides or the whole-section schema/full reprint instructions.
@@ -63839,6 +63847,23 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
                             if code.startswith('kpi_duplicate_'))
     if not duplicate_codes:
         return candidate
+    from release_engine_v3.pr146_kpi_collision import (
+        apply_classification_collision, plan_classification_collision,
+    )
+    plan = plan_classification_collision(candidate, duplicate_codes)
+    if plan:
+        print('[KPI-SOURCE-INTAKE] stage=classification_collision_retry', flush=True)
+        try:
+            reply = request_corrected(kpi_collision_plan=plan)
+            corrected = apply_classification_collision(plan, reply, lang)
+            # Do not sacrifice any proven CCC capability to remove a collision.
+            original_coverage = _pr146_ccc_executable_evidence({'kpis': candidate})
+            updated_coverage = _pr146_ccc_executable_evidence({'kpis': corrected})
+            if any(original_coverage[k] and not updated_coverage[k] for k in original_coverage):
+                raise ValueError('kpi_collision_cloud_coverage_regressed')
+            return corrected
+        except ValueError as exc:
+            raise _Pr146FreshKpiProposalError(str(exc)) from exc
     print(f'[KPI-SOURCE-INTAKE] stage=fresh_reproposal codes={",".join(duplicate_codes)}', flush=True)
     corrected = request_corrected(
         kpi_main_defects=duplicate_codes, validation_error='pr146_fresh_kpi_reproposal')
