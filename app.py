@@ -68508,9 +68508,10 @@ RAW STRATEGY TO ENHANCE:
                                 return _missing_provider_stage_response(_ms)
                             continue
                         _missing_kpis = _ms == 'kpis'
-                        def _request_missing_section(**feedback):
+                        def _request_missing_section(*, sections_override=None, **feedback):
                             return ai_repair_strategy_section(
-                                section_key=_ms, sections=sections, lang=lang,
+                                section_key=_ms, sections=(sections if sections_override is None
+                                                          else sections_override), lang=lang,
                                 domain_context=_missing_domain_context, org_name=_org_val,
                                 sector=_sector_val, maturity=maturity,
                                 generation_mode=_generation_mode,
@@ -68579,6 +68580,45 @@ RAW STRATEGY TO ENHANCE:
                                             or _pr146_roadmap_intake_defects(
                                                 candidate, lang, environment_frameworks)):
                                         return _missing_provider_stage_response(_ms)
+                            if _ms == 'confidence':
+                                from release_engine_v3.pr146_maturity import projection_facts
+                                source_projection = projection_facts(candidate)
+                                if source_projection.unknown_target:
+                                    # This first response was never accepted. Ask once for a
+                                    # corrected section, not an append to contradictory text.
+                                    code = 'maturity_projection_source_target_unbound'
+                                    print('[MATURITY-SOURCE-INTAKE] retry=' + code, flush=True)
+                                    try:
+                                        reply = _pr146_split_arabic_provider_sections(
+                                            _request_missing_section(
+                                                sections_override={**sections, _ms: candidate},
+                                                validation_error=(
+                                                    code + '\nصحح عبارة المستوى المستهدف غير '
+                                                    'المحددة في المسودة وحدها. استخدم مستوى رقمياً '
+                                                    'ومدة ودليل تحقق من المدخلات. حافظ على الدرجة '
+                                                    'والنضج الحالي ومعالم المسار الواضحة وجميع '
+                                                    'صفوف عوامل النجاح والمخاطر دون تغيير.')))
+                                    except RepairError:
+                                        reply = {}
+                                    corrected = reply.get(_ms, '') if set(reply) == {_ms} else ''
+                                    repaired_projection = projection_facts(corrected)
+                                    if (not repaired_projection.complete
+                                            or repaired_projection.current != source_projection.current
+                                            or not all(m in repaired_projection.milestones
+                                                       for m in source_projection.milestones)
+                                            or _pr146_confidence_scalar_preservation_defect(candidate, corrected)
+                                            or not _pr146_confidence_rows_preserved(candidate, corrected)
+                                            or not _pr146_confidence_rows_preserved(corrected, candidate)
+                                            or _pr146_confidence_contract_defects(
+                                                corrected, lang, _generation_mode)):
+                                        print('[MATURITY-SOURCE-INTAKE] refused=' + code, flush=True)
+                                        return jsonify({
+                                            'success': False, 'strategy_id': None,
+                                            'error_code': code, 'blocking_errors': [code],
+                                            'error': ('تعذّر التحقق من مستوى النضج المستهدف. '
+                                                      'لم تُحفظ الاستراتيجية. [' + code + ']'),
+                                        }), 422
+                                    candidate = corrected
                             if _ms == 'gaps':
                                 # A well-shaped reply is not yet accepted source. Resolve
                                 # only bound evidence notes and refuse unbound required

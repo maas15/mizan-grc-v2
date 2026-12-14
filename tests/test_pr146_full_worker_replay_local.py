@@ -30,6 +30,10 @@ PENDING_ENCRYPTION_CHECK = ('ما الأنظمة التي يشملها التش�
                             'بإعدادات التشفير وسجلاته لتحديد الأنظمة المشمولة.')
 FRESH_GAP_CASES = {'fresh_gap_intake_repaired', 'fresh_gap_intake_refused'} | LIVE_SHAPE_GAP_CASES
 GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
+STAGED_MATURITY = {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_unbound',
+                   'fourth_pillar_maturity_corrected'}
+FOURTH_PILLAR_CASES = STAGED_MATURITY | {'fourth_pillar_refused'}
+STAGED_FOUNDATION_CASES = STAGED_MATURITY | {'bounded_foundation'}
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
@@ -38,6 +42,8 @@ CASES = {
     'bounded_foundation': None,
     'fourth_pillar_and_maturity': None,
     'fourth_pillar_refused': None,
+    'fourth_pillar_maturity_unbound': None,
+    'fourth_pillar_maturity_corrected': None,
     'environment_json_retry': None,
     'environment_json_rejected': None,
     'coverage_delta': None,
@@ -331,7 +337,9 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
     ('bounded_foundation',False,True),('fourth_pillar_and_maturity',False,True),
-    ('fourth_pillar_refused',False,False),('clean',False,True),('bare',False,True),('generic',True,True),('documented',False,True),
+    ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
+    ('fourth_pillar_refused',False,False),('clean',False,True),('bare',False,True),
+    ('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
 ])
@@ -347,7 +355,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert 'اختم عند آخر صف في الركيزة الرابعة' in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case in {'bounded_foundation', 'fourth_pillar_and_maturity', 'fourth_pillar_refused'}:
+            if case in (FOURTH_PILLAR_CASES | {'bounded_foundation'}):
                 pillars = sections['pillars']
                 if case != 'bounded_foundation':
                     pillars = pillars.replace('### المرونة واستمرارية الأعمال',
@@ -356,7 +364,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 return ('\n\n[SECTION]\n\n'.join((sections['vision'], pillars))
                         + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
             return seed
-        if case in {'fourth_pillar_and_maturity', 'fourth_pillar_refused'} and 'PILLAR_INTAKE_CODES' in prompt:
+        if case in FOURTH_PILLAR_CASES and 'PILLAR_INTAKE_CODES' in prompt:
             assert 'pillar_required_title_missing:4' in prompt
             assert '### الركيزة 4: المرونة واستمرارية الأعمال' in prompt
             calls.append('fourth-pillar')
@@ -414,7 +422,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert 'لم يُعتمد الجدول السابق' in prompt
             return clean if corrected and case.endswith('_corrected') else duplicate
         if 'REQUESTED_KPI_GUIDES_JSON:\n' in prompt:
-            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES | {'bounded_foundation', 'fourth_pillar_and_maturity'}
+            assert case in GUIDE_CASES | LIVE_SHAPE_POSITIVE_CASES | STAGED_FOUNDATION_CASES
             from release_engine_v3.pr146_kpi_guides import GUIDE_HEADING
             rows = json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1])
             source = (sections['kpis'].split('### مؤشرات المخاطر الرئيسية', 1)[0]
@@ -554,7 +562,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if kwargs.get('structured_maturity'):
             calls.append('maturity')
             return _bounded_maturity_reply(intent='progress')
-        if case in {'bounded_foundation', 'fourth_pillar_and_maturity'}:
+        if case in STAGED_FOUNDATION_CASES:
             from release_engine_v3.pr146_provider_contract import (
                 CCC_KPI_REQUIREMENT_AR, CCC_ROADMAP_REQUIREMENT_AR,
             )
@@ -575,14 +583,21 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     if key == 'confidence':
                         from release_engine_v3.pr146_maturity import MATURITY_CONDITION_CONTRACT_AR
                         assert MATURITY_CONDITION_CONTRACT_AR in prompt
-                    calls.append('staged-' + key)
+                    calls.append('maturity-intake-retry' if 'maturity_projection_source_target_unbound' in prompt
+                                 else 'staged-' + key)
                     body = sections[key].split('\n', 1)[1]
-                    if key == 'confidence' and case == 'fourth_pillar_and_maturity':
+                    if key == 'confidence' and case in STAGED_MATURITY:
                         from release_engine_v3.pr146_maturity import projection_facts
                         body = body.split('**مسار تطور النضج:', 1)[0].rstrip() + (
                             '\n\nمستوى النضج المستهدف: المستوى المُعرَّف (٣) خلال ١٨ شهراً '
                             'بشرط اجتياز اختبار استعادة الخدمة وتوثيق نتائجه في سجل المراجعة المعتمد.')
-                        assert projection_facts(body).complete
+                        if (case == 'fourth_pillar_maturity_unbound'
+                                or case == 'fourth_pillar_maturity_corrected'
+                                and 'maturity_projection_source_target_unbound' not in prompt):
+                            body = body.replace('المُعرَّف (٣)', 'المتقدم (٣)')
+                            assert projection_facts(body).unknown_target
+                        else:
+                            assert projection_facts(body).complete
                     return canonical + '\n' + body
         if case in LIVE_SHAPE_POSITIVE_CASES:
             if prompt.startswith('اكتب جدول مؤشرات الأداء الرئيسية فقط.'):
@@ -641,6 +656,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         elif case in MISSING_SECTIONS:
             assert calls == ['initial', 'provider-repair-empty'], (state, calls)
             assert 'لم تُحفظ الاستراتيجية' in state['error'], (state, calls)
+        elif case == 'fourth_pillar_maturity_unbound':
+            assert 'maturity_projection_source_target_unbound' in state['error'], (state, calls)
+            assert calls[-2:] == ['staged-confidence', 'maturity-intake-retry'] and 'maturity' not in calls, calls
         elif case == 'fourth_pillar_refused':
             assert 'الركائز' in state['error'], (state, calls)
             assert calls == ['initial', 'fourth-pillar'], calls
@@ -679,9 +697,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'description-note' not in calls
         return
     assert state['status']=='done',(state,calls)
-    if case in {'bounded_foundation', 'fourth_pillar_and_maturity'}:
-        if case == 'fourth_pillar_and_maturity':
+    if case in STAGED_FOUNDATION_CASES:
+        if case in {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_corrected'}:
             assert calls[1] == 'fourth-pillar' and 'maturity' not in calls, calls
+            assert calls.count('maturity-intake-retry') == int(case == 'fourth_pillar_maturity_corrected'), calls
         assert [call for call in calls if isinstance(call, str) and call.startswith('staged-')
                 and call != 'staged-environment'] == [
             'staged-gaps', 'staged-roadmap', 'staged-kpis', 'staged-confidence']
@@ -693,6 +712,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     view=c.get(f'/api/document/strategy/{sid}').get_json()
     assert view['success'] and view['content']
     preview=view['content']
+    if case == 'fourth_pillar_maturity_corrected':
+        assert 'المُعرَّف (٣)' in preview and 'المتقدم (٣)' not in preview
     (tmp_path/'preview.md').write_text(preview)
     assert 'غيم-73' in preview and 'NCA CCC' in preview
     if case == 'fresh_kpi_conflict_corrected':
