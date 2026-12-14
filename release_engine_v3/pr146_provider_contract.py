@@ -167,14 +167,18 @@ def provider_foundation_prompt(full_prompt, later_sections):
     directive = 'اكتب الأقسام السبعة التالية بالترتيب وافصل بينها بعلامة [SECTION].'
     if head.count(directive) != 1:
         raise ValueError('provider_foundation_instruction_missing')
-    head = head.replace(directive,
-        'اكتب الآن القسمين الأول والثاني فقط: الرؤية والأهداف ثم الركائز، '
-        'مع بطاقة التعريف. افصل بينهما بعلامة [SECTION]. ستُطلب بقية الأقسام '
-        'وأدلة المؤشرات والفجوات على مراحل مستقلة. لا تكتبها الآن.')
-    # Remove the trailing delimiter that precedes the next phase.
-    if head.endswith('[SECTION]'):
-        head = head[:-len('[SECTION]')].rstrip()
-    return head + '\n\nاختم عند آخر صف في الركيزة الرابعة. لا ترفق كتلة مزامنة أو أقساماً أخرى.'
+    # Split at the explicit template boundary, not the first mention of
+    # pillars in diagnostic data or guidance. Never give vision and the
+    # four pillar tables a shared provider output allowance.
+    pillar_boundary = '\n[SECTION]\n\n## 2. الركائز الاستراتيجية'
+    if head.count(pillar_boundary) != 1:
+        raise ValueError('provider_foundation_pillar_boundary_invalid')
+    head = head.split(pillar_boundary, 1)[0].rstrip()
+    return head.replace(
+        directive,
+        'اكتب الآن القسم الأول فقط: الرؤية والأهداف، مع بطاقة التعريف. '
+        'اكتب جدول الأهداف كاملاً ولا تبدأ الركائز أو أي قسم لاحق. '
+        'لا ترفق كتلة مزامنة أو أقساماً أخرى.')
 
 def provider_confidence_contract(min_csf_rows=5, min_risk_rows=MIN_RISKS):
     """Shared instructions for initial generation, section recovery and repair."""
@@ -326,7 +330,9 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
             'استخدم عناوين Markdown الأربعة التالية بالترتيب. اذكر القدرة المطلوبة '
             'داخل عنوانها نفسه؛ لا يكفي تفسيرها في الجدول أو وصفها بعنوان عام.',
             *(f'### الركيزة {i}: {title}' for i, title in enumerate(REQUIRED_PILLAR_TITLES, 1)),
-            'أدرج قبل جدول كل ركيزة فقرة تشرح منطقها الاستراتيجي الخاص بالمنظمة.',
+            'أدرج قبل جدول كل ركيزة فقرة مركزة من جملتين إلى ثلاث تشرح منطقها '
+            'الاستراتيجي الخاص بالمنظمة. أجب عن الركائز الأربع فقط بلا تمهيد أو خاتمة. '
+            'أكمل جميع الجداول قبل نهاية الرد ولا تكرر السياق أو تعيد سرد الأهداف.',
             f'وزع المبادرات على الركائز، مع {MIN_PILLAR_INITIATIVES} إلى '
             f'{MAX_PILLAR_INITIATIVES} مبادرات جوهرية لكل ركيزة ومخرج قابل '
             'للقياس ومسؤول محدد لكل مبادرة.',

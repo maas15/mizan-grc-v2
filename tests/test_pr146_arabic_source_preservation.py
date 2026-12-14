@@ -269,7 +269,7 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
         context.pop('generation_mode')
     prompt = _capture_initial_prompt(contract_application, monkeypatch, context)
     missing = [key for key, header in _CONTRACT_HEADERS.items()
-               if key in ('vision', 'pillars') and header not in prompt]
+               if key == 'vision' and header not in prompt]
     missing.extend(family for family in REQUIRED_SO_FAMILIES if family not in prompt)
     assert not missing, f'Missing canonical initial-prompt contract: {missing}'
     contradictions = [text for text in (
@@ -283,16 +283,16 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
     sections = prompt.splitlines()
     headings = [contract_application._CANONICAL_SECTION_HEADINGS['ar'][key]
                 for key in contract_application.STRATEGY_SECTION_ORDER]
-    assert [line for line in sections if line in headings] == headings[:2]
+    assert [line for line in sections if line in headings] == headings[:1]
     assert 'اكتب 6 أقسام' not in prompt
     assert '## 3. تحليل الفجوات' not in sections
     assert '## 4. خارطة الطريق التنفيذية' not in sections
     assert '## 5. مؤشرات الأداء الرئيسية' not in sections
     assert '## 6. تقييم الجاهزية والمخاطر' not in sections
-    assert 'اكتب الآن القسمين الأول والثاني فقط' in prompt
+    assert 'اكتب الآن القسم الأول فقط' in prompt
     assert 'لا ترفق كتلة مزامنة أو أقساماً أخرى' in prompt
     assert '(أنشئ 3 صفوف: خطوات فورية' not in prompt
-    assert '12 صفوف مبادرات إجمالاً' in prompt
+    assert '12 صفوف مبادرات إجمالاً' not in prompt
     assert '10 صفوف مؤشرات أداء مستقلة' not in prompt
     assert '8 بالضبط' in prompt
 

@@ -30,6 +30,82 @@ def test_foundation_boundary_refuses_ambiguous_prompts():
         provider_foundation_prompt('opening clause late', 'late')
 
 
+def test_foundation_does_not_spend_vision_budget_on_pillars():
+    directive = 'اكتب الأقسام السبعة التالية بالترتيب وافصل بينها بعلامة [SECTION].'
+    pillar_boundary = '\n[SECTION]\n\n## 2. الركائز الاستراتيجية'
+    vision_contract = '\n## 1. الرؤية والأهداف\nجدول الأهداف'
+    prompt = directive + vision_contract + pillar_boundary + '\nأربع ركائز\n' + 'LATER'
+    bounded = provider_foundation_prompt(prompt, 'LATER')
+    assert vision_contract in bounded and 'بطاقة التعريف' in bounded
+    assert 'القسم الأول فقط' in bounded
+    assert '## 2.' not in bounded and 'أربع ركائز' not in bounded and 'LATER' not in bounded
+    with pytest.raises(ValueError, match='provider_foundation_pillar_boundary_invalid'):
+        provider_foundation_prompt(directive + vision_contract + 'LATER', 'LATER')
+
+
+@pytest.mark.parametrize('reply_type', ['valid', 'short', 'truncated_unsolicited'])
+def test_vision_and_pillars_get_independent_admission_before_environment(
+        structural_application, monkeypatch, reply_type):
+    from flask import session
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from tests.test_pr146_arabic_source_preservation import _contract_context, _structural_sections
+
+    class NextSectionReached(BaseException):
+        pass
+
+    app = structural_application
+    source = _structural_sections()
+    # Keep all four headings and truncate the final table mid-response.
+    truncated = source['pillars'].rsplit('\n|', 2)[0]
+    assert not section_meets_provider_contract('pillars', truncated)
+    calls = []
+
+    def first_reply(prompt, *args, **kwargs):
+        calls.append('vision')
+        assert 'القسم الأول فقط' in prompt
+        assert '## 2. الركائز الاستراتيجية' not in prompt
+        return (source['vision'] + '\n[SECTION]\n' + truncated
+                if reply_type == 'truncated_unsolicited' else source['vision'])
+
+    def stage(*args, **kwargs):
+        calls.append(kwargs['section_key'])
+        if kwargs['section_key'] == 'pillars':
+            if reply_type == 'truncated_unsolicited':
+                assert 'PILLAR_INTAKE_CODES:' in kwargs['validation_error']
+                assert 'استمرارية الأعمال' in kwargs['sections']['pillars']
+            else:
+                assert not kwargs['sections']['pillars'].strip()
+            if reply_type == 'valid':
+                return source['pillars']
+            return '## 2. الركائز الاستراتيجية\nتعذّر إكمال القسم المطلوب.'
+        assert reply_type == 'valid' and kwargs['section_key'] == 'environment'
+        assert section_meets_provider_contract('pillars', kwargs['sections']['pillars'])
+        raise NextSectionReached()
+
+    monkeypatch.setattr(app, 'generate_ai_content', first_reply)
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', stage)
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
+    monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
+    monkeypatch.setattr(app, '_get_org_memory_context', lambda *a: '')
+    monkeypatch.setattr(app, 'diagnose_org_gaps', lambda *a, **k: None)
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a, **k: 'offline-capture')
+    with app.app.test_request_context(
+            '/api/generate-strategy', method='POST', json=_contract_context()):
+        session['user_id'] = 146
+        if reply_type == 'valid':
+            with pytest.raises(NextSectionReached):
+                app.api_generate_strategy()
+        else:
+            response, status = app.api_generate_strategy()
+            assert status == 422
+            payload = response.get_json()
+            assert payload['strategy_id'] is None
+            assert payload['blocking_errors'] == ['strategy_generation_stage_incomplete:pillars']
+        assert calls == (['vision', 'pillars', 'environment'] if reply_type == 'valid'
+                         else ['vision', 'pillars'])
+
+
 @pytest.mark.parametrize('cloud_scope', [False, True])
 def test_valid_typed_kpi_can_still_fail_operational_cloud_gate(structural_application, cloud_scope):
     source, _, guides, plan, _ = case()

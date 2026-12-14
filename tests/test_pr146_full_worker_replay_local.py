@@ -355,11 +355,14 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     def provider(prompt,*args,**kwargs):
         if not calls:
             calls.append('initial')
-            assert 'اكتب الآن القسمين الأول والثاني فقط' in prompt
-            assert 'اختم عند آخر صف في الركيزة الرابعة' in prompt
+            assert 'اكتب الآن القسم الأول فقط' in prompt
+            assert '## 2. الركائز الاستراتيجية' not in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case in FOURTH_PILLAR_CASES | STAGED_FOUNDATION_CASES:
+            if case in CLASSIFICATION_COLLISION_CASES or case == 'bounded_foundation':
+                return (sections['vision']
+                        + '\n<json_sync>{"risks": [{"name": "offline pre-save side effect probe"}]}</json_sync>')
+            if case in FOURTH_PILLAR_CASES:
                 pillars = sections['pillars']
                 if case in FOURTH_PILLAR_CASES:
                     pillars = pillars.replace('### المرونة واستمرارية الأعمال',
@@ -584,6 +587,15 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     return _fresh_classification_collision_fixture()[0]
                 return sections['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
             heading = re.search(r'^## .+$', prompt, re.MULTILINE)
+            if (case in CLASSIFICATION_COLLISION_CASES or case == 'bounded_foundation') and (
+                    heading and 'الركائز الاستراتيجية' in heading[0]):
+                assert 'أكمل جميع الجداول قبل نهاية الرد' in prompt
+                assert '### الركيزة 4: المرونة واستمرارية الأعمال' in prompt
+                vision_context = prompt.split('<source_vision>\n', 1)[1].split('\n</source_vision>', 1)[0]
+                original_rows = re.findall(r'^\| \d+ \|.*$', sections['vision'], re.MULTILINE)
+                assert len(original_rows) == 8 and all(row in vision_context for row in original_rows)
+                calls.append('staged-pillars')
+                return sections['pillars']
             for key in ('environment', 'gaps', 'roadmap', 'confidence'):
                 canonical = app._CANONICAL_SECTION_HEADINGS['ar'][key]
                 alternate = '## ' + app._AI_REPAIR_SECTION_HEADINGS[key]['ar']
@@ -716,12 +728,13 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     if case in STAGED_FOUNDATION_CASES:
         if case == 'classification_collision_resolved':
             assert calls.count('classification-collision-retry') == 1, calls
+            assert calls[0:2] == ['initial', 'staged-pillars'], calls
             assert calls.index('staged-kpis') < calls.index('classification-collision-retry') < calls.index('staged-confidence')
         if case in {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_corrected'}:
             assert calls[1] == 'fourth-pillar' and 'maturity' not in calls, calls
             assert calls.count('maturity-intake-retry') == int(case == 'fourth_pillar_maturity_corrected'), calls
         assert [call for call in calls if isinstance(call, str) and call.startswith('staged-')
-                and call != 'staged-environment'] == [
+                and call not in {'staged-environment', 'staged-pillars'}] == [
             'staged-gaps', 'staged-roadmap', 'staged-kpis', 'staged-confidence']
         assert 'staged-environment' in calls or 'environment' in calls
     assert len(records)==1,(records,calls)
