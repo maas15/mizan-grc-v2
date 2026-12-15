@@ -68586,6 +68586,25 @@ RAW STRATEGY TO ENHANCE:
                              + ' ضمن محاولة التوليد. لم تُحفظ الاستراتيجية.',
                 }), 422
 
+            # A substantial first reply can still fail the vision contract.
+            # Repair that predecessor before asking for its dependent pillars;
+            # never send an unaccepted vision to the structured pillar call.
+            if (_canonical_provider_contract and 'pillars' in _missing_sections
+                    and not _trivial('vision')
+                    and not section_meets_provider_contract('vision', sections['vision'], lang)):
+                try:
+                    synthesize_objectives_depth(
+                        sections, lang, domain=domain, fw_short=fw_short,
+                        sector=_sector_val, org_name=_org_val, maturity=maturity,
+                        generation_mode=_generation_mode,
+                        request_context=_provider_contract_context)
+                except TokenQuotaExceededError as exc:
+                    return _strategy_quota_response(exc)
+                except RepairError:
+                    return _missing_provider_stage_response('vision')
+                if not section_meets_provider_contract('vision', sections['vision'], lang):
+                    return _missing_provider_stage_response('vision')
+
             for _ms in _missing_sections:
                 if _canonical_provider_contract:
                     try:

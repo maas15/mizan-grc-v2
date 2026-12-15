@@ -90,7 +90,9 @@ def test_fresh_pillar_admission_preserves_tables_and_rejects_ambiguity(shape):
             x for x in src.splitlines() if x.startswith('### ')]
 
 
-@pytest.mark.parametrize('reply_type', ['valid', 'short', 'truncated_unsolicited'])
+@pytest.mark.parametrize('reply_type', [
+    'valid', 'short', 'truncated_unsolicited', 'repairable_vision', 'invalid_vision',
+])
 def test_vision_and_pillars_get_independent_admission_before_environment(
         structural_application, monkeypatch, reply_type):
     from flask import session
@@ -111,28 +113,40 @@ def test_vision_and_pillars_get_independent_admission_before_environment(
         calls.append('vision')
         assert 'القسم الأول فقط' in prompt
         assert '## 2. الركائز الاستراتيجية' not in prompt
+        if reply_type in ('repairable_vision', 'invalid_vision'):
+            return '## 1. الرؤية والأهداف\n\n' + (
+                'وصف سياق الجهة قائم على معلومات غير كافية لاعتماد الأهداف. ' * 55)
         return (source['vision'] + '\n[SECTION]\n' + truncated
                 if reply_type == 'truncated_unsolicited' else source['vision'])
+
+    def repair_vision(sections, lang, **kwargs):
+        calls.append('repair_vision')
+        assert not section_meets_provider_contract('vision', sections['vision'])
+        assert len(sections['vision']) > 200
+        if reply_type == 'repairable_vision':
+            sections['vision'] = source['vision']
 
     def stage(*args, **kwargs):
         calls.append(kwargs['section_key'])
         if kwargs['section_key'] == 'pillars':
+            assert section_meets_provider_contract('vision', kwargs['sections']['vision'])
             if reply_type == 'truncated_unsolicited':
                 assert 'PILLAR_INTAKE_CODES:' in kwargs['validation_error']
                 assert 'استمرارية الأعمال' in kwargs['sections']['pillars']
             else:
                 assert not kwargs['sections']['pillars'].strip()
-            if reply_type == 'valid':
+            if reply_type in ('valid', 'repairable_vision'):
                 from tests.test_pr146_structured_pillars import fixture_json
                 assert kwargs['fresh_pillars_json']
                 return fixture_json(source['pillars'])
             return '## 2. الركائز الاستراتيجية\nتعذّر إكمال القسم المطلوب.'
-        assert reply_type == 'valid' and kwargs['section_key'] == 'environment'
+        assert reply_type in ('valid', 'repairable_vision') and kwargs['section_key'] == 'environment'
         assert section_meets_provider_contract('pillars', kwargs['sections']['pillars'])
         raise NextSectionReached()
 
     monkeypatch.setattr(app, 'generate_ai_content', first_reply)
     monkeypatch.setattr(app, 'ai_repair_strategy_section', stage)
+    monkeypatch.setattr(app, 'synthesize_objectives_depth', repair_vision)
     monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *a: (True, 0))
     monkeypatch.setattr(app, 'check_usage_limit', lambda *a: (True, 0, 100))
     monkeypatch.setattr(app, 'get_sector_intelligence', lambda *a: '')
@@ -142,7 +156,7 @@ def test_vision_and_pillars_get_independent_admission_before_environment(
     with app.app.test_request_context(
             '/api/generate-strategy', method='POST', json=_contract_context()):
         session['user_id'] = 146
-        if reply_type == 'valid':
+        if reply_type in ('valid', 'repairable_vision'):
             with pytest.raises(NextSectionReached):
                 app.api_generate_strategy()
         else:
@@ -150,9 +164,16 @@ def test_vision_and_pillars_get_independent_admission_before_environment(
             assert status == 422
             payload = response.get_json()
             assert payload['strategy_id'] is None
-            assert payload['blocking_errors'] == ['strategy_generation_stage_incomplete:pillars']
-        assert calls == (['vision', 'pillars', 'environment'] if reply_type == 'valid'
-                         else ['vision', 'pillars'])
+            key = 'vision' if reply_type == 'invalid_vision' else 'pillars'
+            assert payload['blocking_errors'] == [f'strategy_generation_stage_incomplete:{key}']
+        expected = ['vision']
+        if reply_type in ('repairable_vision', 'invalid_vision'):
+            expected.append('repair_vision')
+        if reply_type != 'invalid_vision':
+            expected.append('pillars')
+        if reply_type in ('valid', 'repairable_vision'):
+            expected.append('environment')
+        assert calls == expected
 
 
 @pytest.mark.parametrize('cloud_scope', [False, True])
