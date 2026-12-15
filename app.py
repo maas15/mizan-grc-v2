@@ -81542,6 +81542,7 @@ def _procedure_steps_contract(lang):
 @login_required
 def api_generate_policy():
     """Generate policy document."""
+    from release_engine_v3.authored_document_contract import DocumentAuthoringError
     try:
         data = request.json
         domain = data.get('domain', 'Cyber Security')
@@ -82297,6 +82298,9 @@ Additional Instructions:
                         'gen_provider': provider_names.get(gen_provider, 'Mizan AI'),
                         'rev_provider': provider_names.get(rev_provider, 'Mizan AI')})
         
+    except DocumentAuthoringError as exc:
+        status = 429 if exc.code == 'quota_exceeded' else (503 if exc.code.startswith('provider_') else 422)
+        return jsonify({'success': False, 'error_code': exc.code, 'error': str(exc)}), status
     except Exception as e:
         print(f"Policy generation error: {e}")
         import traceback
@@ -99763,6 +99767,12 @@ def api_generate_policy_async():
             'success': False, 'limit_reached': True,
             'error': f'Limit reached for {domain}: {used}/{limit} {label} used.'
         }), 429
+
+    token_allowed, _, _ = check_token_quota(session['user_id'])
+    if not token_allowed:
+        from release_engine_v3.authored_document_contract import DocumentAuthoringError
+        error = DocumentAuthoringError('quota_exceeded', data.get('language', 'en'))
+        return jsonify({'success': False, 'error_code': error.code, 'error': str(error)}), 429
 
     # Build the prompt synchronously (fast, no AI call) so the thread has everything it needs
     prompt = _build_policy_prompt(data, session['user_id'])

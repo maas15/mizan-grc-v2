@@ -678,12 +678,27 @@ def test_pr146_real_save_handler_propagates_quota_before_downstream_actions(monk
 
 
 @pytest.mark.parametrize('lang', ['ar', 'en'])
-def test_pr146_non_strategy_quota_advisory_retains_existing_behavior(monkeypatch, lang):
+def test_pr146_non_document_quota_advisory_retains_existing_behavior(monkeypatch, lang):
+    monkeypatch.setattr(application, 'check_token_quota',
+                        lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(application, 'get_ai_provider',
+                        lambda *args: pytest.fail('no provider after quota refusal'))
+    with application.app.test_request_context('/api/chat-document', method='POST'):
+        application.session['user_id'] = 67
+        advisory = application.generate_ai_content('chat input', lang, content_type='chat')
+    assert isinstance(advisory, str) and '500,340' in advisory and '500,000' in advisory
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_pr146_policy_quota_refusal_is_not_document_content(monkeypatch, lang):
+    from release_engine_v3.authored_document_contract import DocumentAuthoringError
+
     monkeypatch.setattr(application, 'check_token_quota',
                         lambda user_id: (False, 500340, 500000))
     monkeypatch.setattr(application, 'get_ai_provider',
                         lambda *args: pytest.fail('no provider after quota refusal'))
     with application.app.test_request_context('/api/generate-policy', method='POST'):
         application.session['user_id'] = 67
-        advisory = application.generate_ai_content('policy input', lang, content_type='policy')
-    assert isinstance(advisory, str) and '500,340' in advisory and '500,000' in advisory
+        with pytest.raises(DocumentAuthoringError) as caught:
+            application.generate_ai_content('policy input', lang, content_type='policy')
+    assert caught.value.code == 'quota_exceeded'

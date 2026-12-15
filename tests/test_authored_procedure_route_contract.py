@@ -116,3 +116,25 @@ def test_recovery_operating_context_reaches_provider_and_saved_history(replay_ap
     with c.session_transaction() as sess:
         sess['user_id'] = 68
     assert c.get('/api/document/procedure/' + str(ids[0])).status_code == 404
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+@pytest.mark.parametrize('route', ['/api/generate-policy', '/api/generate-policy-async'])
+@pytest.mark.parametrize('procedure', [False, True])
+def test_policy_and_procedure_quota_refusal_does_not_queue_call_or_save(replay_app, monkeypatch, lang, route, procedure):
+    app = replay_app
+    monkeypatch.setattr(app, 'check_generation_rate_limit', lambda *args: (True, 0))
+    monkeypatch.setattr(app, 'check_usage_limit', lambda *args: (True, 0, 10))
+    monkeypatch.setattr(app, 'check_token_quota', lambda user_id: (False, 500340, 500000))
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *args: pytest.fail('provider attempted'))
+    monkeypatch.setattr(app, 'create_background_task', lambda *args: pytest.fail('job queued'))
+    client = app.app.test_client()
+    token = 'offline-quota-refusal'
+    with client.session_transaction() as sess:
+        sess.update(user_id=67, username='fixture-maas', role='user', lang=lang, csrf_token=token)
+    result = client.post(route, json={'language': lang, 'is_procedure': procedure},
+                         headers={'X-CSRFToken': token})
+    assert result.status_code == 429 and result.json['error_code'] == 'quota_exceeded', result.json
+    assert 'content' not in result.json and 'task_id' not in result.json
+    with sqlite3.connect(app.config.DB_PATH) as conn:
+        assert conn.execute('select count(*) from policies where user_id=67').fetchone()[0] == 0
