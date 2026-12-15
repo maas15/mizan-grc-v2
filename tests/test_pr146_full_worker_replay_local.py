@@ -669,7 +669,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert len(original_rows) == (9 if case == 'expanded_objective_coverage' else 8)
                 if case in JOINT_VISION_CASES:
                     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
-                    assert calls == ['initial', 'objective-scope'], calls
+                    expected_calls = ['initial', 'objective-scope']
+                    if case == DCC_SLOT_CASE:
+                        expected_calls.append('dcc-slot-retry')
+                    assert calls == expected_calls, calls
                     assert all(row in vision_context for row in original_rows
                                if re.match(r'^\| [1457] \|', row))
                     assert provider_section_contract_defects('vision', vision_context) == []
