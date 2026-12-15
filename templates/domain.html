@@ -378,6 +378,10 @@
                     <h3 id="procedure-list-title" style="margin:0;font-size:1.1rem;color:var(--primary);"><i class="fas fa-list-check"></i></h3>
                     <span id="procedure-list-count" style="font-size:0.85rem;color:var(--text-secondary);"></span>
                 </div>
+                <label for="procedure-operating-context" style="display:block;margin:.75rem 0 .3rem;">{{ 'سياق التنفيذ والأدوار الفعلية (اختياري)' if is_rtl else 'Operating context and actual roles (optional)' }}</label>
+                <textarea id="procedure-operating-context" rows="3" maxlength="3000" class="form-control"
+                    style="margin-bottom:1rem;width:100%;"
+                    placeholder="{{ 'اذكر طريقة العمل، من ينفذ، من يعتمد، وما السجلات المستخدمة. لا تضف بيانات حساسة.' if is_rtl else 'Describe how work is done, who performs and approves it, and what records are used. Omit sensitive details.' }}"></textarea>
                 <div id="procedure-list-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1rem;"></div>
             </div>
             <div id="procedure-list-loading" class="hidden" style="text-align:center;padding:3rem;"><i class="fas fa-cog fa-spin fa-2x" style="color:var(--primary);"></i><p style="margin-top:1rem;color:var(--text-secondary);">{{ 'جاري تحليل الضوابط الإلزامية...' if is_rtl else 'Analyzing mandatory controls...' }}</p></div>
@@ -2877,7 +2881,7 @@ Toast.success(data.procedures.length+(isRtl?' \u0625\u062c\u0631\u0627\u0621 \u0
 async function generateProcedure(name){
 showProgress('procedure');
 try{
-var res=await fetch('/api/generate-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({domain:currentDomain,language:lang,policy_name:name,framework:selectedProcFramework,is_procedure:true})});
+var res=await fetch('/api/generate-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({domain:currentDomain,language:lang,policy_name:name,framework:selectedProcFramework,is_procedure:true,operating_context:document.getElementById('procedure-operating-context').value.trim()})});
 if(!checkSession(res)){hideLoading();return}
 var result=await res.json();
 if(result.success){

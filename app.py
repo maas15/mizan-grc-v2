@@ -15875,6 +15875,10 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     """
     # Quality-review endpoints expect a JSON object. Other review tasks (for
     # example policy review) still produce Markdown and keep that pipeline.
+    from release_engine_v3.authored_document_contract import (
+        DOCUMENT_TYPES, DocumentAuthoringError, authoring_instruction,
+    )
+    _requires_authored = isinstance(content_type, str) and content_type in DOCUMENT_TYPES
     _json_quality_review = content_type == 'review'
     # ── Pillar 3: Token quota enforcement ──
     user_id = None
@@ -15889,6 +15893,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         allowed, used, limit = check_token_quota(user_id)
         if not allowed:
             print(f"TOKEN LIMIT: user {user_id} at {used}/{limit}", flush=True)
+            if _requires_authored:
+                raise DocumentAuthoringError('quota_exceeded', language)
             if language == 'ar':
                 return f"## ⚠️ تم الوصول إلى حد الاستخدام\n\nلقد استخدمت {used:,} من أصل {limit:,} رمز. يرجى التواصل مع المسؤول لزيادة الحد.\n\n**معرف المستخدم:** {user_id}"
             return f"## ⚠️ Token Quota Exceeded\n\nYou have used {used:,} of {limit:,} tokens. Please contact your administrator to increase the limit.\n\n**User ID:** {user_id}"
@@ -15902,6 +15908,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                 "No AI provider is configured. "
                 "Please add a valid API key in admin settings and select an active provider."
             )
+        if _requires_authored:
+            raise DocumentAuthoringError('provider_missing', language)
         return generate_simulation_content(prompt, language, content_type=content_type)
     
     # ── Domain-specific system prompts to prevent cross-domain leakage ──
@@ -16178,6 +16186,9 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     else:
         system_prompt += silence_rule
     
+    if _requires_authored:
+        system_prompt += authoring_instruction(language, content_type)
+
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
     _is_large_prompt = _prompt_tokens > _GROQ_MAX_PROMPT_TOKENS
@@ -16309,6 +16320,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                       ((structured_maturity or structured_dcc_objective or structured_ccc_kpi
                         or structured_objective_scope) and result.lstrip().startswith(('{', '[', '```'))))
         result = result.strip() if json_reply else clean_ai_response(result)
+        if _requires_authored and not result.strip():
+            raise DocumentAuthoringError('provider_failed', language)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -16359,6 +16372,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             f"Errors — {_error_detail}. "
             "Please check your API keys in admin settings."
         )
+    if _requires_authored:
+        raise DocumentAuthoringError('provider_failed', language)
     return generate_simulation_content(prompt, language, content_type=content_type)
 
 # ---------------------------------------------------------------------------
@@ -18347,8 +18362,11 @@ def api_get_document(doc_type, doc_id):
                 'document_title': doc['document_title'] if 'document_title' in _doc_keys else '',
                 **_status_fields(doc)
             })
-    elif doc_type == 'policy':
-        doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
+    elif doc_type in ('policy', 'procedure'):
+        query = 'SELECT * FROM policies WHERE id = ? AND user_id = ?'
+        if doc_type == 'procedure':
+            query += ' AND is_procedure = 1'
+        doc = conn.execute(query, (doc_id, user_id)).fetchone()
         if doc:
             content = ensure_markdown_formatting(doc['content']) if doc['content'] else doc['content']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'],
@@ -68443,10 +68461,7 @@ RAW STRATEGY TO ENHANCE:
                     "REQUIRED table (copy header row exactly):\n"
                     "| # | Gap | Description | Priority | Status |\n"
                     "|---|-----|-------------|----------|--------|\n"
-                    "Rules: minimum 3 real data rows; Priority = High / Medium / Low only; "
-                    "Status = Open - Confirmed only; no placeholder dashes.\n"
-                    "WRONG: | 1 | Policy Gap | — | — | — |\n"
-                    f"CORRECT: | 1 | Missing Security Policy | No formal {_domain_val} policy documented for {_org_val} | High | Open - Confirmed |"
+                    "Priority: High / Medium / Low. No placeholder cells."
                 ),
                 'kpis': (
                     f"Domain: {_domain_val} | Organization: {_org_val} | Sector: {_sector_val} | Frameworks: {_fw_str}\n\n"
@@ -68489,7 +68504,7 @@ RAW STRATEGY TO ENHANCE:
                     "الجدول المطلوب (انسخ سطر الرأس بالضبط):\n"
                     "| # | الفجوة | الوصف | الأولوية | الحالة |\n"
                     "|---|-------|-------|----------|--------|\n"
-                    "القواعد: 3 صفوف حقيقية؛ الأولوية = عالٍ/متوسط/منخفض؛ الحالة = مفتوح - مؤكد."
+                    "الأولوية: عالٍ/متوسط/منخفض. لا تستخدم خلايا فارغة."
                 ),
                 'kpis': (
                     f"المجال: {_domain_val} | المنظمة: {_org_val} | القطاع: {_sector_val} | الأطر: {_fw_str}\n\n"
@@ -68746,6 +68761,9 @@ RAW STRATEGY TO ENHANCE:
                         f"Write ONLY section ## {_ms_n}. {_ms_title}. Start with that exact heading. "
                         f"Minimum 300 words, professional consulting style."
                     )
+                if _ms == 'gaps':
+                    from release_engine_v3.authored_document_contract import strategy_gap_evidence_instruction
+                    _ms_prompt += strategy_gap_evidence_instruction(lang, data)
                 try:
                     _ms_raw = generate_ai_content(
                         _ms_prompt, language=lang,
@@ -70458,16 +70476,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     "REQUIRED — copy this header row and separator EXACTLY, then add data rows:\n"
                     "| # | Gap | Description | Priority | Status |\n"
                     "|---|-----|-------------|----------|--------|\n\n"
-                    "WRONG (do not do this):\n"
-                    "| 1 | Policy Gap | — | — | — |\n\n"
-                    "CORRECT (do this):\n"
-                    "| 1 | Missing Security Policy | No formal {domain} policy approved for {org} | High | Open - Confirmed |\n"
-                    "| 2 | Incomplete Risk Register | Risk register lacks residual risk scoring and treatment tracking | High | Open - Confirmed |\n"
-                    "| 3 | Staff Awareness Deficit | No structured {domain} awareness programme across {org} | Medium | Open - Confirmed |\n\n"
-                    "Rules:\n"
-                    "- Minimum 3 real data rows.\n"
-                    "- Priority: High / Medium / Low only.\n"
-                    "- Status: Open - Confirmed only (no other value).\n"
+                    "Priority: High / Medium / Low. No placeholder cells.\n"
                     "- Frameworks: {fw}.\n"
                     "- Start the response with: ## 4. Gap Analysis"
                 ),
@@ -70534,9 +70543,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                     "| # | الفجوة | الوصف | الأولوية | الحالة |\n"
                     "|---|-------|-------|----------|--------|\n\n"
                     "القواعد:\n"
-                    "- صفان حقيقيان على الأقل.\n"
-                    "- الأولوية: عالٍ / متوسط / منخفض فقط.\n"
-                    "- الحالة: مفتوح - مؤكد فقط.\n"
+                    "الأولوية: عالٍ / متوسط / منخفض. لا تستخدم خلايا فارغة.\n"
                     "- الأطر: {fw}.\n"
                     "- ابدأ الرد بـ: ## 4. تحليل الفجوات"
                 ),
@@ -70608,6 +70615,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                         f"Reproduce this section in full starting with:\n## {_num}. {_ten}\n"
                         f"Required tables must contain at least 2 real data rows."
                     )
+                if _bsec == 'gaps':
+                    from release_engine_v3.authored_document_contract import strategy_gap_evidence_instruction
+                    _srep_prompt += strategy_gap_evidence_instruction(lang, data)
                 try:
                     _srep_raw = generate_ai_content(
                         _srep_prompt, language=lang,
@@ -80755,12 +80765,20 @@ The confidence score is based on a comprehensive assessment of the organization'
 def api_generate_bilingual():
     """Generate document in both English and Arabic."""
     try:
-        data = request.json
+        from release_engine_v3.authored_document_contract import (
+            DocumentAuthoringError, bilingual_context,
+        )
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise DocumentAuthoringError('inputs_required')
+        data = dict(data)
         doc_type = data.get('type', 'strategy')  # strategy, policy, audit, risk
         domain = data.get('domain', 'Cyber Security')
+        # Check both versions' shared prerequisites before either provider call.
+        bilingual_context(data, doc_type, session.get('lang', 'en'))
         
         # Check usage limits for both languages
-        table_map = {'strategy': 'strategies', 'policy': 'policies', 'audit': 'audits', 'risk': 'risks'}
+        table_map = {'strategy': 'strategies', 'policy': 'policies', 'audit': 'audits', 'risk': 'risks', 'procedure': 'policies'}
         table = table_map.get(doc_type, 'strategies')
         
         can_generate, used, limit = check_usage_limit(session['user_id'], table, domain)
@@ -80774,12 +80792,10 @@ def api_generate_bilingual():
         results = {}
         
         # Generate English version
-        data['language'] = 'en'
         en_content = generate_document_content(doc_type, data, 'en')
         results['en'] = en_content
         
         # Generate Arabic version
-        data['language'] = 'ar'
         ar_content = generate_document_content(doc_type, data, 'ar')
         results['ar'] = ar_content
         
@@ -80789,46 +80805,33 @@ def api_generate_bilingual():
             'content': results
         })
         
-    except Exception as e:
-        print(f"Bilingual generation error: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+    except DocumentAuthoringError as exc:
+        status = 429 if exc.code == 'quota_exceeded' else (
+            503 if exc.code.startswith('provider_') else 422)
+        return jsonify({'success': False, 'error_code': exc.code, 'error': str(exc)}), status
+    except TokenQuotaExceededError as exc:
+        return _strategy_quota_response(exc)
+    except Exception:
+        return jsonify({'success': False, 'error': 'Bilingual generation could not complete.'}), 500
+
 
 def generate_document_content(doc_type, data, lang):
-    """Helper function to generate document content."""
-    domain = data.get('domain', 'Cyber Security')
-    
-    if doc_type == 'strategy':
-        # Simplified strategy prompt for bilingual
-        if lang == 'ar':
-            prompt = f"""أنشئ ملخص استراتيجية موجز في مجال {domain} يتضمن:
-1. الرؤية والأهداف
-2. الركائز الاستراتيجية
-3. خارطة الطريق
-اجعلها مختصرة ومهنية."""
-        else:
-            prompt = f"""Create a brief strategy summary for {domain} including:
-1. Vision and Objectives
-2. Strategic Pillars
-3. Implementation Roadmap
-Keep it concise and professional."""
-    elif doc_type == 'policy':
-        policy_name = data.get('policy_name', 'Security Policy')
-        if lang == 'ar':
-            prompt = f"""أنشئ ملخص سياسة {policy_name} في مجال {domain} يتضمن:
-1. الغرض والنطاق
-2. بنود السياسة الرئيسية
-3. الأدوار والمسؤوليات"""
-        else:
-            prompt = f"""Create a {policy_name} summary for {domain} including:
-1. Purpose and Scope
-2. Key Policy Statements
-3. Roles and Responsibilities"""
-    else:
-        prompt = f"Generate a brief {doc_type} document for {domain} in {lang}."
-    
-    return generate_ai_content(prompt, lang, content_type=doc_type)
+    """Generate a complete version from the shared factual input, not a canned summary."""
+    from release_engine_v3.authored_document_contract import (
+        DocumentAuthoringError, bilingual_prompt, requested_language_present,
+    )
+    prompt = bilingual_prompt(data, doc_type, lang)
+    if doc_type == 'procedure':
+        prompt += '\n\n' + _procedure_steps_contract(lang)
+    content = generate_ai_content(prompt, lang, content_type=doc_type)
+    if not isinstance(content, str) or not requested_language_present(content, lang):
+        raise DocumentAuthoringError('content_invalid', lang)
+    content, validation = _repair_and_revalidate(content, doc_type, lang)
+    if not validation.get('valid'):
+        raise DocumentAuthoringError('content_invalid', lang)
+    return content
 
-# ============================================================================
+
 # CHAT WITH DOCUMENT API (Feature 1)
 # ============================================================================
 
@@ -81521,6 +81524,20 @@ Create a comprehensive remediation plan:
         print(f"Gap remediation error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
     
+def _procedure_steps_contract(lang):
+    if lang == 'ar':
+        return ('عقد الخطوات التنفيذية: أدرج جدولاً واحداً متسلسلاً بهذه الأعمدة: '
+                '| # | الخطوة | المسؤول | المخرج أو الدليل |. '
+                'اكتب إجراءً قابلاً للتنفيذ ودوراً ومخرجاً قابلاً للتحقق لكل صف. '
+                'اذكر المدخلات ومعايير القبول ومسار الاستثناء أو التصعيد في أقسام مستقلة. '
+                'لا تخترع سجلات تنفيذ أو نتائج اختبارات.')
+    return ('Operational steps contract: include a single sequenced table with headings '
+            '| # | Step | Owner | Output or Evidence |. Every row must have an executable '
+            'action, accountable role and verifiable output. State inputs, acceptance criteria '
+            'and the exception or escalation path in their own sections. '
+            'Do not fabricate execution records or test results.')
+
+
 @app.route('/api/generate-policy', methods=['POST'])
 @login_required
 def api_generate_policy():
@@ -82213,7 +82230,12 @@ Additional Instructions:
         except Exception as _pme:
             print(f"[POLICY] org memory inject (non-fatal): {_pme}", flush=True)
 
-        content = generate_ai_content(prompt, lang, content_type='policy')
+        generated_type = 'procedure' if is_procedure else 'policy'
+        if is_procedure:
+            from release_engine_v3.authored_document_contract import procedure_case_instruction
+            prompt += '\n\n' + _procedure_steps_contract(lang)
+            prompt += procedure_case_instruction(lang, data)
+        content = generate_ai_content(prompt, lang, content_type=generated_type)
         
         # Ensure consistent table formatting across all document types
         try:
@@ -82222,7 +82244,7 @@ Additional Instructions:
             pass
 
         # ── Repair + pre-save structural validation ──────────────────────────────
-        content, _pol_val = _repair_and_revalidate(content, 'policy', lang)
+        content, _pol_val = _repair_and_revalidate(content, generated_type, lang)
         if not _pol_val['valid']:
             print(f"[POLICY] Structural issues after repair: {_pol_val['issues']}", flush=True)
         
@@ -82285,6 +82307,9 @@ Additional Instructions:
 @login_required
 def api_analyze_risk():
     """Analyze risk scenario."""
+    from release_engine_v3.authored_document_contract import (
+        DocumentAuthoringError, matches_case_evidence, requested_language_present,
+    )
     try:
         data = request.json
         domain = data.get('domain', 'Cyber Security')
@@ -82299,31 +82324,11 @@ def api_analyze_risk():
             }), 429
         
         lang = data.get('language', 'en')
+        if not all(isinstance(data.get(k), str) and data[k].strip() for k in ('asset', 'threat')):
+            raise DocumentAuthoringError('inputs_required', lang)
+
         
         if lang == 'ar':
-            # Determine expected controls for Arabic
-            threat_text_ar = data.get('threat', '').lower()
-            scenario_hint_ar = ''
-            if any(k in threat_text_ar for k in ['insider', 'داخلي', 'موظف', 'تهديد داخلي']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (تهديد داخلي يستهدف {data.get('asset', 'الأصل')}):
-1. تحليلات سلوك المستخدم والكيان (UEBA) - للكشف عن السلوك غير الطبيعي
-2. مراقبة نشاط قاعدة البيانات (DAM) - لمراقبة الاستعلامات المشبوهة
-3. منع تسريب البيانات (DLP) - خاصة لمسارات تصدير البيانات
-لا تقترح "تفعيل MFA" أو "تدريب التوعية" كضوابط أساسية للتهديدات الداخلية."""
-            elif any(k in threat_text_ar for k in ['فدية', 'ransomware', 'تشفير.*خبيث']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (فدية تستهدف {data.get('asset', 'الأصل')}):
-1. EDR مع كشف سلوكي وعزل تلقائي
-2. نسخ احتياطية معزولة وغير قابلة للتعديل مع إجراءات استعادة مختبرة
-3. بوابة بريد مع حماية رمل للمرفقات وتفجير URL"""
-            elif any(k in threat_text_ar for k in ['تصيد', 'phishing', 'هندسة اجتماعية']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (تصيد/هندسة اجتماعية):
-1. بوابة أمن بريد مع تطبيق DMARC/DKIM/SPF
-2. برنامج محاكاة تصيد دوري مع تتبع المقاييس
-3. قواعد كشف اختراق البريد التجاري (BEC)"""
-
             prompt = f"""حلل سيناريو الخطر التالي بتنسيق Markdown احترافي:
 الفئة: {data.get('category', 'عام')}
 الأصل: {data.get('asset', 'النظام')}
@@ -82338,7 +82343,6 @@ def api_analyze_risk():
 ❌ "تحديث أنظمة الكشف عن التهديدات" — غامضة وغير مستهدفة
 ❌ "تدريب التوعية الأمنية للموظفين" — ممارسة عامة وليست ضابطاً خاصاً بالتهديد
 
-{scenario_hint_ar}
 
 كل ضابط يجب أن يسمي تقنية أو أداة أو تقنية محددة تعالج مباشرة "{data.get('threat', '')}".
 الضوابط يجب أن تعالج مباشرة التهديد "{data.get('threat', '')}" الذي يستهدف الأصل "{data.get('asset', '')}".
@@ -82456,45 +82460,6 @@ def api_analyze_risk():
             # Determine expected controls based on threat keywords
             threat_text = data.get('threat', '').lower()
             asset_text = data.get('asset', '').lower()
-            scenario_hint = ''
-            if any(k in threat_text for k in ['insider', 'internal', 'employee', 'disgruntled']):
-                scenario_hint = f"""
-For this INSIDER THREAT scenario targeting {data.get('asset', 'the asset')}, the controls MUST include:
-1. User and Entity Behavior Analytics (UEBA) - to detect anomalous user behavior
-2. Database Activity Monitoring (DAM) - to monitor and alert on suspicious database queries
-3. Data Loss Prevention (DLP) - specifically for database export paths and bulk data transfers
-Do NOT suggest "Enable MFA" or "Security awareness training" as primary controls for insider threats."""
-            elif any(k in threat_text for k in ['ransomware', 'ransom', 'encrypt']):
-                scenario_hint = f"""
-For this RANSOMWARE scenario targeting {data.get('asset', 'the asset')}, the controls MUST include:
-1. EDR with behavioral detection and automated isolation
-2. Immutable air-gapped backup strategy with tested restore procedures
-3. Email gateway with attachment sandboxing and URL detonation"""
-            elif any(k in threat_text for k in ['phishing', 'spear', 'social engineer', 'bec']):
-                scenario_hint = f"""
-For this PHISHING/SOCIAL ENGINEERING scenario, the controls MUST include:
-1. Email security gateway with DMARC/DKIM/SPF enforcement
-2. Phishing simulation campaign program with metrics tracking
-3. Business Email Compromise (BEC) detection rules"""
-            elif any(k in threat_text for k in ['ddos', 'denial', 'flood']):
-                scenario_hint = f"""
-For this DDoS scenario, the controls MUST include:
-1. WAF with rate limiting and bot detection
-2. CDN-based DDoS mitigation service
-3. Traffic scrubbing and clean-pipe service"""
-            elif any(k in threat_text for k in ['breach', 'exfiltrat', 'leak', 'exposure']):
-                scenario_hint = f"""
-For this DATA BREACH scenario, the controls MUST include:
-1. Data classification system with automated labeling
-2. DLP across all channels (email, web, USB, cloud)
-3. Database activity monitoring with access anomaly detection"""
-            elif any(k in threat_text for k in ['cloud', 'misconfig', 'saas']):
-                scenario_hint = f"""
-For this CLOUD SECURITY scenario, the controls MUST include:
-1. Cloud Security Posture Management (CSPM) with continuous scanning
-2. Cloud IAM hardening with least-privilege enforcement
-3. Cloud workload protection platform (CWPP)"""
-
             prompt = f"""Analyze this risk scenario in professional Markdown format:
 Category: {data.get('category', 'General')}
 Asset: {data.get('asset', 'System')}
@@ -82509,7 +82474,6 @@ BANNED GENERIC CONTROLS (do NOT use these):
 ❌ "Update Threat Detection Systems" — vague and not targeted
 ❌ "Employee Security Awareness Training" — this is a general practice, not a threat-specific control
 
-{scenario_hint}
 
 If you cannot identify threat-specific controls, you are doing this wrong. Every control must NAME a specific technology, tool, or technique that directly mitigates "{data.get('threat', '')}".
 
@@ -82629,92 +82593,17 @@ Description of threat and potential sources
         if _strat_ctx_risk:
             prompt = _strat_ctx_risk + "\n\nALIGNMENT RULE: This risk analysis must be consistent with the known risks and gaps from the strategy. Do not invent risks that contradict the strategy context.\n\n" + prompt
 
+        prompt += ('\nاذكر اسم الأصل والتهديد كما وردا حرفيًا في وصف السيناريو.'
+                   if lang == 'ar' else
+                   '\nKeep the supplied asset and threat wording verbatim in the scenario section.')
         content = generate_ai_content(prompt, lang, content_type='risk')
         
-        # POST-PROCESSING: Check if AI produced generic controls despite instructions
-        # If generic, replace with scenario-specific simulation content
-        generic_markers = [
-            'enable multi-factor authentication', 'enable mfa', 
-            'update threat detection', 'security awareness training',
-            'تفعيل المصادقة متعددة العوامل', 'تحديث أنظمة الكشف', 'تدريب التوعية الأمنية',
-        ]
-        content_lower = content.lower() if content else ''
-        generic_count = sum(1 for m in generic_markers if m in content_lower)
-        if generic_count >= 2:
-            # AI produced generic garbage — use scenario-specific simulation instead
-            print(f"DEBUG: Risk AI output had {generic_count} generic controls — using simulation", flush=True)
-            sim_content = generate_simulation_content(prompt, lang)
-            if sim_content:
-                content = sim_content
-        
-        # INJECT IMPLEMENTATION GUIDELINES if missing from risk content
-        def inject_risk_guidelines(risk_content, lang_code):
-            """Inject implementation guidelines if AI didn't include them."""
-            has_guidelines = (
-                'Implementation Guide' in risk_content or 
-                'Step-by-Step' in risk_content or
-                'دليل تنفيذ' in risk_content or
-                'الخطوات التفصيلية' in risk_content
-            )
-            
-            if has_guidelines:
-                return risk_content
-            
-            # Extract controls from table
-            import re
-            control_pattern = r'\|\s*(\d+)\s*\|\s*([^|]+)\s*\|\s*(High|Medium|Low|عالية|متوسطة|منخفضة)'
-            controls = re.findall(control_pattern, risk_content)
-            
-            controls_list = []
-            for num, control, priority in controls:
-                control = control.strip()
-                if control and control.lower() not in ['control', 'الضابط', '#']:
-                    controls_list.append((num, control, priority))
-            
-            if not controls_list:
-                return risk_content
-            
-            if lang_code == 'ar':
-                guidelines = "\n\n---\n\n### دليل تنفيذ الضوابط:\n\n"
-                for num, control, priority in controls_list:
-                    guidelines += f"""---
-#### دليل تنفيذ الضابط رقم {num}: {control[:40]}
+        # Preserve newly authored text. Never replace it with sample risks
+        # or append a prewritten implementation guide to make it look complete.
+        if (not requested_language_present(content, lang)
+                or not matches_case_evidence(content, [data.get('asset'), data.get('threat')])):
+            raise DocumentAuthoringError('content_invalid', lang)
 
-**الخطوات التفصيلية:**
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التحضير | 1.1 | تقييم المتطلبات والموارد | فريق الأمن | تقرير المتطلبات |
-| التحضير | 1.2 | إعداد خطة التنفيذ | مدير المشروع | خطة معتمدة |
-| التنفيذ | 2.1 | تطبيق الضابط | الفريق التقني | ضابط مُفعّل |
-| التنفيذ | 2.2 | تدريب المستخدمين | التدريب | فريق مدرب |
-| التحقق | 3.1 | اختبار الفعالية | ضمان الجودة | تقرير الاختبار |
-
-**الأدلة المطلوبة للإغلاق:** ☐ تقرير المتطلبات ☐ خطة التنفيذ ☐ سجلات التدريب ☐ تقرير الاختبار
-
-"""
-            else:
-                guidelines = "\n\n---\n\n### Control Implementation Guidelines:\n\n"
-                for num, control, priority in controls_list:
-                    guidelines += f"""---
-#### Control #{num} Implementation Guide: {control[:40]}
-
-**Step-by-Step Implementation:**
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Preparation | 1.1 | Assess requirements and resources | Security Team | Requirements report |
-| Preparation | 1.2 | Develop implementation plan | Project Manager | Approved plan |
-| Implementation | 2.1 | Apply the control | Technical Team | Activated control |
-| Implementation | 2.2 | Train users | Training | Trained team |
-| Verification | 3.1 | Test effectiveness | QA | Test report |
-
-**Evidence Required for Closure:** ☐ Requirements report ☐ Implementation plan ☐ Training records ☐ Test report
-
-"""
-            
-            return risk_content + guidelines
-        
-        content = inject_risk_guidelines(content, lang)
-        
         # Ensure consistent table formatting across all document types
         try:
             content = ensure_markdown_formatting(content)
@@ -82747,9 +82636,7 @@ Description of threat and potential sources
         # ── Repair + pre-save structural validation ──────────────────────────────
         content, _risk_val = _repair_and_revalidate(content, 'risk', lang)
         if not _risk_val['valid']:
-            print(f"[RISK] Structural issues after repair: {_risk_val['issues']}", flush=True)
-        if not _risk_val['valid']:
-            print(f"[RISK] Structural issues before save: {_risk_val['issues']}", flush=True)
+            raise DocumentAuthoringError('content_invalid', lang)
         try:
             conn = get_db()
             conn.execute('''INSERT INTO risks (user_id, domain, asset_name, threat, risk_level, analysis, language, artifact_status, publishability_score)
@@ -82819,6 +82706,9 @@ Description of threat and potential sources
             'risk_id': risk_id,
         })
         
+    except DocumentAuthoringError as e:
+        status = 503 if e.code.startswith('provider_') else (429 if e.code == 'quota_exceeded' else 422)
+        return jsonify({'success': False, 'error_code': e.code, 'error': str(e)}), status
     except Exception as e:
         print(f"Risk analysis error: {e}")
         import traceback
@@ -82909,7 +82799,12 @@ This audit focuses specifically on "{audit_topic}". ALL findings must be operati
 Generate findings that reflect real-world gaps an auditor would find in a "{audit_topic}" context — not generic boilerplate."""
         
         # Combine all document sources
-        document_to_audit = policy_content or uploaded_content or ''
+        document_to_audit = '\n\n'.join(x.strip() for x in (policy_content, uploaded_content) if x.strip())
+        if not document_to_audit.strip():
+            from release_engine_v3.authored_document_contract import DocumentAuthoringError
+            error = DocumentAuthoringError('evidence_required', lang)
+            return jsonify({'success': False, 'error': str(error), 'error_code': error.code}), 422
+
         
         if document_to_audit and lang != 'ar':
             # ======================================================================
@@ -98525,6 +98420,57 @@ def _validate_document_any_type(content: str, doc_type: str, lang: str = 'en') -
                 issues.append(f'Policy table "{"|".join(hdrs[:3])}" is placeholder-only')
                 score -= 10
 
+        if doc_type == 'procedure':
+            groups = (('المدخلات', 'المتطلبات المسبقة'), ('معايير القبول', 'شروط القبول'),
+                      ('الاستثناءات', 'التصعيد', 'مسار الاستثناء')) if lang == 'ar' else (
+                         ('inputs', 'prerequisites'), ('acceptance criteria', 'completion criteria'),
+                         ('exceptions', 'exception handling', 'escalation'))
+            headings = [_norm(title) for title in _re_v.findall(
+                r'^#{2,4}[ \t]+(.+)$', content, _re_v.MULTILINE)]
+            if any(not any(label in heading for label in group for heading in headings)
+                   for group in groups):
+                issues.append('procedure_missing_inputs_acceptance_or_exception_section')
+                score -= 15
+
+            def populated(value):
+                value = str(value or '').strip()
+                return bool(value and value not in ('—', '-', '–', '...', '…')
+                            and not _re_v.match(r'^\[.*\]$', value)
+                            and not _re_v.fullmatch(
+                                r'غير محدد|يحدد لاحقا|tbd|n/?a|none|todo', value, _re_v.I))
+
+            def is_step_row(row, numbers, headers, indices):
+                if len(row) != len(headers):
+                    return False
+                number, action, owner, evidence = (row[i] for i in indices)
+                if not (_re_v.fullmatch(r'\d+(?:\.\d+)*', number)
+                        and len(_re_v.findall(r'\w+', action)) >= 4
+                        and populated(owner) and populated(evidence)):
+                    return False
+                ordinal = tuple(int(x) for x in number.split('.'))
+                if not ordinal[0] or (numbers and ordinal <= numbers[-1]):
+                    return False
+                numbers.append(ordinal)
+                return True
+
+            candidates = []
+            for headers, rows in tables:
+                labels = [_norm(h) for h in headers]
+                groups = (('#', 'رقم'), ('الخطوة', 'الإجراء'), ('المسؤول', 'المالك'),
+                          ('المخرج أو الدليل', 'المخرج', 'الدليل', 'النتيجة')) if lang == 'ar' else (
+                             ('#', 'number'), ('step', 'action'), ('owner', 'responsible'),
+                             ('output or evidence', 'output', 'evidence'))
+                found = [[i for i, label in enumerate(labels) if label in group] for group in groups]
+                if not all(len(indices) == 1 for indices in found):
+                    continue
+                indices = [ids[0] for ids in found]
+                nums = []
+                candidates.append(len(rows) >= 2 and all(
+                    is_step_row(row, nums, headers, indices) for row in rows))
+            if candidates != [True]:
+                issues.append('procedure_steps_need_unique_numbered_actions_owners_and_evidence')
+                score -= 25
+
     # ── AUDIT ─────────────────────────────────────────────────────────────────
     elif doc_type == 'audit':
         required = (
@@ -99624,12 +99570,17 @@ def _run_policy_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = generate_ai_content(prompt, lang, content_type='policy')
+        generated_type = 'procedure' if is_procedure else 'policy'
+        if is_procedure:
+            from release_engine_v3.authored_document_contract import procedure_case_instruction
+            prompt += '\n\n' + _procedure_steps_contract(lang)
+            prompt += procedure_case_instruction(lang, data)
+        content = generate_ai_content(prompt, lang, content_type=generated_type)
         try:
             content = ensure_markdown_formatting(content)
         except Exception:
             pass
-        content, val = _repair_and_revalidate(content, 'policy', lang)
+        content, val = _repair_and_revalidate(content, generated_type, lang)
 
         policy_id = None
         try:
@@ -99987,7 +99938,7 @@ def _build_audit_prompt(data, user_id):
     policy_text  = data.get('policy_content', '').strip()
     file_text    = data.get('_file_text', '').strip()
 
-    document_to_audit = policy_text or file_text or ''
+    document_to_audit = '\n\n'.join(x for x in (policy_text, file_text) if x)
     topic_clause = (f'\nAUDIT TOPIC: {audit_topic}\n'
                     f'All findings must be specific to "{audit_topic}".\n'
                     if audit_topic else '')
@@ -100098,10 +100049,25 @@ def api_generate_audit_async():
                     txt = f.read().decode('utf-8', errors='ignore')
                     if txt.strip():
                         file_text += f'\n--- {f.filename} ---\n{txt[:5000]}\n'
+                elif f.filename.lower().endswith('.docx'):
+                    from io import BytesIO
+                    from docx import Document
+                    doc = Document(BytesIO(f.read()))
+                    lines = [paragraph.text for paragraph in doc.paragraphs]
+                    lines.extend(' | '.join(cell.text for cell in row.cells)
+                                 for table in doc.tables for row in table.rows)
+                    txt = '\n'.join(lines).strip()
+                    if txt:
+                        file_text += f'\n--- {f.filename} ---\n{txt[:5000]}\n'
             except Exception as _fe:
                 print(f'[AUDIT-ASYNC] file read (non-fatal): {_fe}', flush=True)
     except Exception:
         pass
+
+    if not (policy_text.strip() or file_text.strip()):
+        from release_engine_v3.authored_document_contract import DocumentAuthoringError
+        error = DocumentAuthoringError('evidence_required', lang)
+        return jsonify({'success': False, 'error': str(error), 'error_code': error.code}), 422
 
     job_data = {
         'domain': domain, 'language': lang, 'framework': framework,
@@ -100211,62 +100177,8 @@ def _run_risk_generation_task(task_id, user_id, data):
             pass
         content, val = _repair_and_revalidate(content, 'risk', lang)
 
-        # ── REL3.3 deterministic ERM risk-native compiler (save compiled only) ──
-        # The LLM output above is treated as MATERIAL ONLY. The compiler
-        # deterministically builds a schema-locked risk-native artifact: it
-        # extracts usable non-cyber risk/treatment/KRI rows, strips forbidden
-        # strategy sections and cyber-primary operating-model substance, and
-        # fills ERM fallback rows to meet minimums. Only compiled content is
-        # ever saved as an accepted ERM risk artifact. Fail CLOSED with
-        # rel33_risk_native_compiler_failed if the compiler cannot produce a
-        # valid risk-native artifact. Emits [REL33-RISK-NATIVE-COMPILER].
-        _rc_diag_echo = None
-        try:
-            from release_engine_v3.rel33_risk_native_compiler import (
-                compile_risk_native_artifact,
-            )
-            _rc = compile_risk_native_artifact(
-                content,
-                domain=domain,
-                document_type='risk',
-                lang=lang,
-                context={
-                    'asset': asset, 'threat': threat, 'category': category,
-                    'risk_level': risk_level,
-                    'org_name': data.get('org_name', ''),
-                    'sector': data.get('sector', ''),
-                },
-                route='generate-risk-async',
-                emit=True,
-            )
-            if data.get('rel33_debug_export_evidence'):
-                _rc_diag_echo = _rc.get('diag')
-            if not _rc.get('compiler_passed'):
-                _rc_blk = list(_rc.get('blocking_errors') or [])
-                print('[RISK-ASYNC] save_decision=BLOCKED '
-                      'reason=rel33_risk_native_compiler '
-                      f'errors={_rc_blk!r}', flush=True)
-                fail_background_task(
-                    task_id,
-                    (_rc_blk[0] if _rc_blk
-                     else 'rel33_risk_native_compiler_failed'))
-                return
-            # Save COMPILED content only — never raw LLM structure. Re-validate
-            # so artifact_status/score reflect the persisted compiled document.
-            content = _rc.get('content') or content
-            content, val = _repair_and_revalidate(content, 'risk', lang)
-        except Exception as _rc_e:  # noqa: BLE001
-            import traceback as _tb_rc
-            print('[RISK-ASYNC] save_decision=BLOCKED '
-                  'reason=rel33_risk_native_compiler_failed '
-                  f'error={_rc_e!r}\n{_tb_rc.format_exc()}', flush=True)
-            fail_background_task(task_id, 'rel33_risk_native_compiler_failed')
-            return
-
-        # ── REL3.3 ERM risk-native generation contract (pre-save, defense-in-depth) ──
-        # The compiler above already guarantees risk-native structure. This
-        # contract is retained as a secondary boundary; it should now always
-        # pass on compiled content. Emits [REL33-RISK-GENERATION-CONTRACT].
+        # Do not replace the provider text with the legacy ERM catalog.
+        # Existing domain and document guard runs before any persistence.
         _gc_diag_echo = None
         try:
             from release_engine_v3.rel33_risk_generation_contract import (
@@ -100322,6 +100234,19 @@ def _run_risk_generation_task(task_id, user_id, data):
                 task_id, 'rel33_risk_generation_contract_exception')
             return
 
+        from release_engine_v3.authored_document_contract import (
+            DocumentAuthoringError, matches_case_evidence, requested_language_present,
+        )
+        from release_engine_v3.rel33_frozen_completeness import evaluate_risk_sections_complete
+        from release_engine_v3.rel33_risk_artifact import _split_risk_markdown, normalize_risk_export_sections
+        owned_sections = normalize_risk_export_sections(_split_risk_markdown(content))
+        complete, _, _ = evaluate_risk_sections_complete(owned_sections)
+        if (not val['valid'] or not complete or not asset or not threat
+                or not requested_language_present(content, lang)
+                or not matches_case_evidence(content, [asset, threat])):
+            fail_background_task(task_id, str(DocumentAuthoringError('content_invalid', lang)))
+            return
+
         # ── REL3.3 ERM risk domain isolation (pre-save, fail-closed) ──
         # A non-cyber risk document must never persist Cyber-*primary*
         # substance. Emits [REL33-RISK-DOMAIN-ISOLATION]; blocks the save
@@ -100362,9 +100287,9 @@ def _run_risk_generation_task(task_id, user_id, data):
                     (_risk_iso_blockers[0] if _risk_iso_blockers
                      else 'rel33_risk_domain_contamination'))
                 return
-        except Exception as _risk_iso_e:  # noqa: BLE001
-            print(f'[RISK-ASYNC] risk domain isolation (non-fatal): '
-                  f'{_risk_iso_e}', flush=True)
+        except Exception:
+            fail_background_task(task_id, 'risk_domain_isolation_unverified')
+            return
 
         risk_id = None
         try:
@@ -100403,6 +100328,10 @@ def _run_risk_generation_task(task_id, user_id, data):
         except Exception as dbe:
             print(f'[RISK-ASYNC] DB save error: {dbe}', flush=True)
 
+        if not isinstance(risk_id, int) or risk_id <= 0:
+            fail_background_task(task_id, 'risk_document_not_saved')
+            return
+
         # Auto-create mitigation task for high-severity risks
         if risk_id and risk_level in ('CRITICAL', 'HIGH'):
             try:
@@ -100432,8 +100361,6 @@ def _run_risk_generation_task(task_id, user_id, data):
         if _gc_diag_echo:
             _risk_result_payload['rel33_risk_generation_contract'] = (
                 _gc_diag_echo)
-        if _rc_diag_echo:
-            _risk_result_payload['rel33_risk_native_compiler'] = _rc_diag_echo
         result = _json_async.dumps(_risk_result_payload, ensure_ascii=False)
         complete_background_task(task_id, result)
         print(f'[RISK-ASYNC] task {task_id[:8]} done — risk_id={risk_id}', flush=True)
@@ -100583,6 +100510,14 @@ def _build_risk_prompt(data):
             f'7. Immediate Action Recommendations\n'
             f'All tables must have real populated rows. Minimum 1200 words.'
         )
+    if lang == 'ar':
+        if context:
+            prompt += f'\nالسياق الذي قدّمه المستخدم: {context}'
+        if controls:
+            prompt += f'\nالضوابط التي أفاد بها المستخدم: {controls}'
+        prompt += '\nاذكر اسم الأصل والتهديد كما وردا حرفيًا في وصف السيناريو.'
+    else:
+        prompt += '\nKeep the supplied asset and threat wording verbatim in the scenario section.'
     return prompt
 
 
@@ -100593,6 +100528,11 @@ def api_generate_risk_async():
     import uuid as _uuid_ra
     data   = request.json or {}
     domain = data.get('domain', 'Cyber Security')
+
+    if not all(isinstance(data.get(k), str) and data[k].strip() for k in ('asset', 'threat')):
+        from release_engine_v3.authored_document_contract import DocumentAuthoringError
+        error = DocumentAuthoringError('inputs_required', data.get('language', 'en'))
+        return jsonify({'success': False, 'error': str(error), 'error_code': error.code}), 422
 
     _rl_ok, _rl_retry = check_generation_rate_limit('risk')
     if not _rl_ok:

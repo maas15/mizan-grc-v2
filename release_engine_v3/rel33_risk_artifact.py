@@ -95,22 +95,30 @@ def _split_risk_markdown(content: str) -> Dict[str, str]:
     sections: Dict[str, str] = {}
     current = '_body'
     buf: List[str] = []
+
+    def record() -> None:
+        value = '\n'.join(buf).strip()
+        if value:
+            # A second register heading cannot silently erase prior rows.
+            sections[current] = '\n\n'.join(
+                item for item in (sections.get(current), value) if item)
+
     for ln in (content or '').splitlines():
-        if ln.strip().startswith('##'):
-            if buf:
-                sections[current] = '\n'.join(buf).strip()
-            head = ln.strip().lstrip('#').strip().lower()
-            if any(m in head for m in ('register', 'سجل', 'مخاطر', 'risk')):
-                current = 'register'
-            elif any(m in head for m in ('treatment', 'معالج', 'معالجة')):
+        marker = re.match(r'^#{2,6}\s+(.+?)\s*#*$', ln.strip())
+        if marker:
+            record()
+            head = marker[1].casefold()
+            if re.search(r'treatment|mitigation plan|معالج|المعالجات', head):
                 current = 'treatments'
+            elif re.search(r'register|risk assessment matrix|risk assessment table|'
+                           r'سجل|مصفوفة تقييم المخاطر|جدول تقييم المخاطر', head):
+                current = 'register'
             else:
                 current = re.sub(r'\W+', '_', head)[:40] or '_body'
             buf = [ln]
         else:
             buf.append(ln)
-    if buf:
-        sections[current] = '\n'.join(buf).strip()
+    record()
     return sections
 
 

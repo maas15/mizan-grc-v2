@@ -208,6 +208,14 @@ jobs:
             -q -ra \
             --junitxml="$RUNNER_TEMP/mizan-pr-checks/generation-junit.xml"
 
+      - name: Offline bilingual document authorship and procedure History
+        run: |
+          python -m pytest -q -ra \
+            tests/test_authored_document_contract.py \
+            tests/test_authored_procedure_route_contract.py \
+            tests/test_authored_strategy_gap_evidence_prompt.py \
+            --junitxml="$RUNNER_TEMP/mizan-pr-checks/authored-documents-junit.xml"
+
       - name: smoke all domains preview docx pdf
         run: python scripts/smoke_all_domains_preview_docx_pdf.py
 
@@ -243,6 +251,7 @@ jobs:
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy.docx
             ${{ runner.temp }}/mizan-pr-checks/pr146-artifacts/**/provider-strategy-pdf-text.txt
             ${{ runner.temp }}/mizan-pr-checks/generation-junit.xml
+            ${{ runner.temp }}/mizan-pr-checks/authored-documents-junit.xml
             ${{ runner.temp }}/mizan-native-governance/**
             ${{ runner.temp }}/mizan-contract-*/**/junit.xml
             ${{ runner.temp }}/mizan-contract-*/**/observations.json
