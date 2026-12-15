@@ -280,7 +280,8 @@ def provider_fixture(case, partial):
 
 
 def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True,
-                                       dcc_objective=False, pending_gap=False, multirow_scope=False):
+                                       dcc_objective=False, pending_gap=False, multirow_scope=False,
+                                       objective_prefix=None):
     """Require all repaired fields in their native table, row and column."""
     from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
     from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
@@ -288,6 +289,8 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
         'strategic_objectives': ('objective', ('رفع امتثال NCA ECC', 'رفع التوعية والتدريب ضد التصيد')),
         'kpi_main': ('indicator', ('نسبة تطبيق MFA على الحسابات المميزة للمستأجر السحابي',)),
     }
+    if objective_prefix:
+        schemas['strategic_objectives'] = ('objective', (objective_prefix,))
     if dcc_objective:
         schemas['strategic_objectives'] = (
             'objective', ('رفع امتثال NCA ECC', 'رفع تغطية تصنيف البيانات الحساسة'))
@@ -881,13 +884,6 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if fmt=='docx':
             from docx import Document
             doc=Document(io.BytesIO(binary)); assert doc.tables
-            if case == 'expanded_objective_coverage':
-                objective_rows = [[cell.text for cell in row.cells]
-                                  for table in doc.tables for row in table.rows
-                                  if any(EXPANDED_OBJECTIVE in cell.text for cell in row.cells)]
-                assert len(objective_rows) == 1
-                assert any('من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73' in cell
-                           for cell in objective_rows[0])
         else:
             import fitz
             with fitz.open(stream=binary,filetype='pdf') as doc: assert doc.page_count>1
@@ -896,7 +892,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
         if case == 'expanded_objective_coverage':
-            samples += [EXPANDED_OBJECTIVE, 'من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73']
+            assert_coverage_delta_export_cells(
+                preview, binary, fmt, include_kpi=False, objective_prefix=EXPANDED_OBJECTIVE)
         if case in GUIDE_CASES:
             samples += ['اعتماد سجل القياس الختامي']
         if case in COMBINED:
