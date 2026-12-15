@@ -63070,8 +63070,12 @@ def ai_repair_strategy_section(
         new_table = (not existing_section.strip() and not kpi_main_guides
                      and (not kpi_main_defects or fresh_reproposal))
         if new_table:
+            from release_engine_v3.pr146_gap_guides import MAX_COMPLETION_CALLS, MAX_GUIDES_PER_BATCH
+            guide_capacity = MAX_COMPLETION_CALLS * MAX_GUIDES_PER_BATCH
             mode = 'اكتب جدول مؤشرات الأداء الرئيسية فقط.'
-            guide_rule = 'اختم الرد بعد آخر صف في الجدول. ستُطلب أدلة التقييم لاحقاً بأرقام المؤشرات وأسمائها وصيغها المعتمدة. '
+            guide_rule = ('اختم الرد بعد آخر صف في الجدول. ستُطلب أدلة التقييم لاحقاً بأرقام المؤشرات وأسمائها وصيغها المعتمدة. '
+                          f'لا تتجاوز {guide_capacity} مؤشراً مختلفاً كي يمكن إعداد أدلة القياس لكل صف. '
+                          'قدّم المؤشرات المرتبطة بالأهداف ذات الأولوية ولا تملأ العدد بمؤشرات مكررة. ')
         source_rule = (' استند إلى حقائق الجهة والأهداف الواردة أدناه. '
                        if new_table else
                        ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. ')
@@ -63917,6 +63921,26 @@ class _Pr146FreshKpiProposalError(ValueError):
     """Neither fresh proposal met the KPI contract; do not perform another repair pass."""
 
 
+def _pr146_fresh_kpi_guide_capacity(candidate, lang):
+    """Preflight with the exact guide planner used after a fresh table is admitted."""
+    from release_engine_v3.pr146_gap_guides import MAX_COMPLETION_CALLS, MAX_GUIDES_PER_BATCH
+    from release_engine_v3.pr146_kpi_guides import guide_batches, guide_request
+
+    _, guides = _pr146_kpi_guide_sources(candidate, lang)
+    try:
+        plan = guide_request(
+            candidate, lang, guides, _PER_KPI_GUIDE_HEADING_RE, _KPI_GUIDES_HEADING_RE)
+        needed = sum(reply is None for _, reply in guide_batches(plan, {}, MAX_GUIDES_PER_BATCH))
+    except ValueError as exc:
+        raise _Pr146FreshKpiProposalError(str(exc)) from exc
+    # Fresh main-table proposal/reproposal is already bounded separately.
+    # Structural guide completion starts at calls_used=0. Reserving a guide
+    # call for work it will never perform incorrectly rejects 13–16 rows.
+    if needed > MAX_COMPLETION_CALLS:
+        raise _Pr146FreshKpiProposalError('kpi_fresh_guide_budget_exceeded')
+    return candidate
+
+
 def _pr146_validate_missing_kpi_proposal(before, response, lang, request_corrected):
     """Reject a colliding fresh proposal before it becomes protected KPI source."""
     from release_engine_v3.pr146_provider_contract import (
@@ -63931,7 +63955,8 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
     duplicate_codes = tuple(code for code in provider_section_contract_defects('kpis', candidate, lang)
                             if code.startswith('kpi_duplicate_'))
     if not duplicate_codes:
-        return candidate
+        return (_pr146_fresh_kpi_guide_capacity(candidate, lang)
+                if section_meets_provider_contract('kpis', candidate, lang) else candidate)
     from release_engine_v3.pr146_kpi_collision import (
         apply_classification_collision, plan_classification_collision,
     )
@@ -63946,7 +63971,7 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
             updated_coverage = _pr146_ccc_executable_evidence({'kpis': corrected})
             if any(original_coverage[k] and not updated_coverage[k] for k in original_coverage):
                 raise ValueError('kpi_collision_cloud_coverage_regressed')
-            return corrected
+            return _pr146_fresh_kpi_guide_capacity(corrected, lang)
         except ValueError as exc:
             raise _Pr146FreshKpiProposalError(str(exc)) from exc
     print(f'[KPI-SOURCE-INTAKE] stage=fresh_reproposal codes={",".join(duplicate_codes)}', flush=True)
@@ -63959,14 +63984,7 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
     if not section_meets_provider_contract('kpis', candidate, lang):
         codes = provider_section_contract_defects('kpis', candidate, lang)
         raise _Pr146FreshKpiProposalError(','.join(codes) or 'kpi_main_contract_incomplete')
-    from release_engine_v3.pr146_gap_guides import MAX_COMPLETION_CALLS, MAX_GUIDES_PER_BATCH
-    rows, guides = _pr146_kpi_guide_sources(candidate, lang)
-    complete = sum(len(blocks) == 1 and blocks[0]['complete'] for blocks in guides.values())
-    # The corrected proposal consumes one call from the completion budget.
-    # Leave room for every outstanding guide before accepting its table.
-    if rows - complete > (MAX_COMPLETION_CALLS - 1) * MAX_GUIDES_PER_BATCH:
-        raise _Pr146FreshKpiProposalError('kpi_fresh_guide_budget_exceeded')
-    return candidate
+    return _pr146_fresh_kpi_guide_capacity(candidate, lang)
 
 
 # Wrong headings that are known to appear in the wrong sections (Arabic).

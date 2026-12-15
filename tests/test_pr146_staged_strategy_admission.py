@@ -524,3 +524,75 @@ def test_major_foreign_heading_is_not_imported_as_a_pillar(title, error):
     source = _structural_sections()['pillars']
     with pytest.raises(ValueError, match=f'^{error}$'):
         admit_fresh_pillar_reply(source.replace('### حوكمة ونموذج التشغيل', f'## {title}', 1))
+
+
+@pytest.mark.parametrize('size,already_complete', [(12, 0), (14, 0), (14, 2), (16, 0), (17, 0)])
+@pytest.mark.parametrize('has_duplicate', [False, True])
+def test_fresh_kpi_intake_and_guide_planner_share_capacity(
+        structural_application, size, already_complete, has_duplicate):
+    from release_engine_v3.pr146_gap_guides import MAX_GUIDES_PER_BATCH
+    from release_engine_v3.pr146_kpi_guides import guide_batches, guide_request
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+    from tests.test_pr146_kpi_batches import _guide_blocks
+
+    app = structural_application
+    full = _structural_sections()['kpis']
+    original = full.split('### أدلة تقييم مؤشرات الأداء', 1)[0].strip()
+    lines = original.splitlines()
+    extra = []
+    titles = ('سجل الأصول الحرجة', 'استثناءات الصلاحيات', 'خدمات الاستضافة', 'دفعات السجلات', 'وصول الموردين')
+    for n, label in enumerate(titles[:size-12], 13):
+        extra.append(f'| {n} | نسبة مراجعات {label} الموثقة | KPI | ≥ 90% | '
+                     f'عدد مراجعات {label} الموقعة / إجمالي مراجعات {label} المجدولة × 100 | '
+                     f'سجل مراجعات {label} | شهري | مدير الخدمة الرقمية |')
+    repaired = (original + '\n' + '\n'.join(extra)).rstrip()
+    originals = _guide_blocks(full)
+    present = {str(i) for i in range(1, already_complete + 1)}
+    if present:
+        repaired += '\n\n### أدلة تقييم مؤشرات الأداء\n\n' + '\n\n'.join(
+            originals[str(i)] for i in range(1, already_complete + 1))
+    assert section_meets_provider_contract('kpis', repaired)
+    if has_duplicate:
+        racing = next(line for line in lines if line.startswith('| 7 |'))
+        baseline = next(line for line in lines if line.startswith('| 12 |'))
+        candidate = original.replace(baseline, racing.replace('| 7 |', '| 12 |', 1), 1)
+    else:
+        candidate = repaired
+    calls = []
+    def response(**kwargs):
+        calls.append(kwargs)
+        assert 'kpi_duplicate_family:awareness_phishing' in kwargs['kpi_main_defects']
+        return repaired
+
+    if size == 17:
+        with pytest.raises(app._Pr146FreshKpiProposalError, match='kpi_fresh_guide_budget_exceeded'):
+            app._pr146_validate_missing_kpi_proposal('', candidate, 'ar', response)
+    else:
+        outcome = app._pr146_validate_missing_kpi_proposal('', candidate, 'ar', response)
+        assert all(line in outcome for line in extra)
+        count, bound = app._pr146_kpi_guide_sources(outcome, 'ar')
+        plan = guide_request(outcome, 'ar', bound, app._PER_KPI_GUIDE_HEADING_RE,
+                             app._KPI_GUIDES_HEADING_RE)
+        batches = guide_batches(plan, {}, MAX_GUIDES_PER_BATCH)
+        assert count == size
+        pending = size - already_complete
+        expected = [min(4, pending - i) for i in range(0, pending, 4)]
+        assert [len(batch['pending']) for batch, _ in batches] == expected
+        assert {row for batch, _ in batches for row in batch['pending']} == (
+            {str(i) for i in range(1, size + 1)} - present)
+        guide_steps = originals['1'].split('\n', 1)[1].split('**الصيغة:**', 1)[0]
+        calls_for_guides = []
+        def provider(*, kpi_guide_request):
+            needed = kpi_guide_request['pending']
+            calls_for_guides.append(list(needed))
+            return '\n\n'.join(
+                f"#### دليل تقييم المؤشر رقم {number}: {row['indicator']}\n"
+                + guide_steps.replace('1-', f'{number}-') + f"**الصيغة:** {row['formula']}"
+                for number, (row, _) in needed.items())
+        completed = app._pr146_structural_kpi_candidate(outcome, 'ar', provider)
+        assert [len(rows) for rows in calls_for_guides] == expected
+        assert completed.startswith(outcome)
+        assert app._pr146_kpi_guides_complete(completed, 'ar')
+
+    assert len(calls) == int(has_duplicate)
