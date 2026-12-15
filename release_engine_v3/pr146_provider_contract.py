@@ -12,7 +12,6 @@ from release_engine_v3.document_quality_spec import (
     MAX_RISKS,
     MIN_RISKS,
     MIN_RISK_TREATMENT_WORDS,
-    MAX_SO_OBJECTIVES,
     MAX_PILLAR_INITIATIVES,
     MAX_ROADMAP_ROWS,
     MIN_PILLAR_DESC_WORDS,
@@ -232,14 +231,9 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
         '|' + '|'.join('---' for _ in labels) + '|',
     ]
     if section_key == 'vision':
-        # The existing compiler minimum is 8 and DQS maximum is 8. Their
-        # intersection is exactly 8; neither validation requirement is relaxed.
-        if minimum > MAX_SO_OBJECTIVES:
-            raise ValueError('Inconsistent provider and DQS objective limits')
-        count = (f'{minimum} بالضبط' if minimum == MAX_SO_OBJECTIVES
-                 else f'من {minimum} إلى {MAX_SO_OBJECTIVES}')
-        lines.append(f'عدد {_ROW_UNITS_AR[section_key]}: {count}.')
-        lines.append('خصص هدفاً مستقلاً لكل عائلة مطلوبة، دون دمجها أو تكرارها:')
+        lines.append('غطِ كل أولوية مطلوبة أدناه بهدف قابل للقياس. '
+                     'أضف أهدافاً أخرى عند وجود نتائج تشغيلية مختلفة تبررها حاجة الجهة، '
+                     'ولو كانت من العائلة نفسها. لا تكرر النتيجة أو المستهدف بصياغة أخرى:')
         lines.extend(f'- {_SO_FAMILY_LABELS_AR[family]} ({family}).'
                      for family in REQUIRED_SO_FAMILIES)
         lines.append('سمّ النتيجة التشغيلية الأساسية في عنوان كل هدف. خصص هدفاً واحداً '
@@ -579,8 +573,7 @@ def vision_has_unresolved_placeholder(text):
 
 
 def _provider_vision_defects(text, lang):
-    _, rows, _ = _canonicalize_provider_tables(text, PROVIDER_SECTION_SCHEMAS['vision'], lang=lang)
-    defects = ['so_row_count_above_maximum'] if len(rows) > MAX_SO_OBJECTIVES else []
+    defects = []
     if vision_has_unresolved_placeholder(text):
         defects.append('so_unresolved_placeholder')
     missing, _ = check_so_families_present(

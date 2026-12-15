@@ -294,7 +294,8 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
     assert '(أنشئ 3 صفوف: خطوات فورية' not in prompt
     assert '12 صفوف مبادرات إجمالاً' not in prompt
     assert '10 صفوف مؤشرات أداء مستقلة' not in prompt
-    assert '8 بالضبط' in prompt
+    assert '8 بالضبط' not in prompt
+    assert 'أضف أهدافاً أخرى' in prompt
 
 
 @pytest.mark.parametrize('changes', [
@@ -803,7 +804,8 @@ def test_targeted_objective_prompt_cannot_restore_the_legacy_row_cap(
     assert len(captured) == 1
     prompt = captured[0]
     if mode == 'consulting':
-        assert '8 بالضبط' in prompt
+        assert '8 بالضبط' not in prompt
+        assert 'أضف أهدافاً أخرى' in prompt
         assert all(family in prompt for family in REQUIRED_SO_FAMILIES)
         assert '5 إلى 7' not in prompt and '5-7' not in prompt
     else:
@@ -837,16 +839,17 @@ def test_shared_contract_does_not_introduce_a_mode_default():
     assert not provider_contract_enabled('cyber', 'ar', _CONTRACT_FRAMEWORKS, context)
 
 
-def test_shared_objective_contract_uses_existing_dqs_limits_and_families():
+def test_shared_objective_contract_uses_priority_coverage_not_exact_count():
     from release_engine_v3.document_quality_spec import (
-        MAX_SO_OBJECTIVES, REQUIRED_SO_FAMILIES, REQUIRED_PILLAR_TITLES,
+        REQUIRED_SO_FAMILIES, REQUIRED_PILLAR_TITLES,
         MIN_PILLAR_INITIATIVES, MAX_PILLAR_INITIATIVES, MAX_ROADMAP_ROWS,
     )
     from release_engine_v3.pr146_provider_contract import provider_section_contract
     from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
-    assert PROVIDER_SECTION_MIN_ROWS['vision'] == MAX_SO_OBJECTIVES == len(REQUIRED_SO_FAMILIES) == 8
+    assert PROVIDER_SECTION_MIN_ROWS['vision'] <= len(REQUIRED_SO_FAMILIES)
     prompt = provider_section_contract('vision')
-    assert '8 بالضبط' in prompt
+    assert '8 بالضبط' not in prompt
+    assert 'أضف أهدافاً أخرى' in prompt
     assert all(prompt.count(f'({family})') == 1 for family in REQUIRED_SO_FAMILIES)
     assert '12 صفوف مبادرات إجمالاً' in provider_section_contract('pillars')
     assert 'وليس عدد الركائز' in provider_section_contract('pillars')
@@ -871,14 +874,18 @@ def test_shared_sufficiency_uses_actual_compiler_schema_without_source_changes(k
     assert (complete, deficient) == before
 
 
-@pytest.mark.parametrize('mutation', ['duplicate-family', 'missing-family', 'ninth-objective'])
+@pytest.mark.parametrize('mutation', ['duplicate-family', 'missing-family', 'duplicate-ninth-objective', 'bare-percent'])
 def test_shared_sufficiency_keeps_dqs_objective_blockers(mutation):
     from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
     source = _contract_sections()['vision']
     lines = source.splitlines()
     row_indices = [i for i, line in enumerate(lines) if line.startswith('| ') and line[2:3].isdigit()]
-    if mutation == 'ninth-objective':
+    if mutation == 'duplicate-ninth-objective':
         lines.append(lines[row_indices[0]].replace('| 1 |', '| 9 |', 1))
+    elif mutation == 'bare-percent':
+        cells = lines[row_indices[0]].split('|')
+        cells[3] = ' 90% '
+        lines[row_indices[0]] = '|'.join(cells)
     else:
         target = row_indices[5]  # accepted fixture's awareness/training objective
         cells = lines[target].split('|')
@@ -890,6 +897,46 @@ def test_shared_sufficiency_keeps_dqs_objective_blockers(mutation):
         lines[target] = '|'.join(cells)
     changed = '\n'.join(lines)
     assert not section_meets_provider_contract('vision', changed)
+
+
+@pytest.mark.parametrize('extra', [
+    '| 9 | متابعة ضمان الموردين لخدمات الجهة الحرجة | ≥ 90% من عقود الموردين الحرجة المراجعة في سجل الجهة | متابعة الأدلة التعاقدية لخدمات غيم-73 الحرجة | 12 شهراً |',
+    '| 9 | خفض مدة استرداد الحسابات المميزة عبر IAM | ≤ 4 ساعات متوسط استرداد الحسابات المميزة الموقوفة في غيم-73 | تقليص تعطل فرق التشغيل عند إيقاف الحسابات المميزة | 12 شهراً |',
+])
+def test_ninth_measurable_objective_preserved_across_provider_and_final_quality(extra):
+    import json
+    import re
+    from release_engine_v3.document_quality_spec import _evaluate_canonical_sections
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+    from release_engine_v3.pr146_objective_scope import merge_objective_scope, plan_objective_scope
+    sections = _contract_sections()
+    rows = sections['vision'].splitlines()
+    last = next(i for i, line in enumerate(rows) if line.startswith('| 8 |'))
+    rows.insert(last + 1, extra)
+    sections['vision'] = '\n'.join(rows)
+    assert section_meets_provider_contract('vision', sections['vision']), (
+        provider_section_contract_defects('vision', sections['vision']))
+    result = _evaluate_canonical_sections(sections)['section_results']['strategic_objectives']
+    assert result['passed'] and result['row_count'] == 9
+    rows[last + 1] = extra.replace(extra.split('|')[3], ' 90% ', 1)
+    bad = '\n'.join(rows)
+    codes = provider_section_contract_defects('vision', bad)
+    assert 'so_target_percent_only' in codes
+    plan = plan_objective_scope(bad, codes, 8)
+    assert plan and plan.scope_ids == ('9',)
+    scope = ('من عقود الموردين للخدمات الحرجة في سجل الجهة'
+             if 'الموردين' in extra else 'من الحسابات المميزة المستعادة في سجل الهوية')
+    repaired = merge_objective_scope(plan, json.dumps({
+        'scopes': [{'id': '9', 'scope': scope,
+                    'proposed_measure': None}],
+        'awareness': None,
+    }, ensure_ascii=False))
+    assert section_meets_provider_contract('vision', repaired)
+    assert f'90% ({scope})' in repaired
+    original_rows = [line for line in rows if re.match(r'^\| [1-8] \|', line)]
+    assert len(original_rows) == 8 and all(row in repaired for row in original_rows)
 
 
 @pytest.mark.parametrize('mutation', ['missing-title', 'weak-description', 'too-many-per-pillar'])

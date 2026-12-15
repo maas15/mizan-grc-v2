@@ -716,20 +716,32 @@ def check_strategic_objectives_positive_model(
     if dcode != 'cyber':
         return list(dict.fromkeys(defects))[:12]
 
-    family_hits: Dict[str, int] = {}
+    # Coverage is by priority, not by the number of rows. Two operational
+    # goals may belong to one family when they measure different outcomes.
+    # Rewording a repeated title or measure does not justify another row.
+    def comparison_key(value):
+        import unicodedata
+        value = unicodedata.normalize('NFKC', value or '').casefold()
+        value = re.sub(r'[\u064b-\u065f\u0670\u0640]', '', value)
+        value = value.translate(str.maketrans('أإآى', 'اااي'))
+        return ''.join(ch for ch in value if ch.isalnum())
+
+    titles = set()
+    targets_by_family: Dict[str, set] = {}
     for row in rows:
         obj = row.get('objective') or ''
-        target = row.get('target') or ''
-        prcy = _objective_family(obj)
-        if prcy:
-            spec = _PRCY88_SO_TO_SPEC.get(prcy)
-            if spec:
-                family_hits[spec] = family_hits.get(spec, 0) + 1
-        if target and not _so_target_has_scope(target, row.get('timeframe') or ''):
-            defects.append('so_target_without_scope')
-    for fam, count in family_hits.items():
-        if count > 1:
-            defects.append(f'so_duplicate_family:{fam}')
+        title = comparison_key(obj)
+        measure = comparison_key(row.get('target') or '')
+        spec = _PRCY88_SO_TO_SPEC.get(_objective_family(obj))
+        measures = targets_by_family.setdefault(spec or '', set())
+        if (title and title in titles) or (measure and measure in measures):
+            defects.append(f'so_duplicate_family:{spec}' if spec else 'so_duplicate_objective')
+        if spec == 'framework_compliance' and measures:
+            defects.append('so_duplicate_family:framework_compliance')
+        if title:
+            titles.add(title)
+        if measure:
+            measures.add(measure)
     return list(dict.fromkeys(defects))[:12]
 
 
@@ -1388,11 +1400,12 @@ def _evaluate_canonical_sections(
         vision, domain=domain)
     so_schema_defects = check_strategic_objectives_positive_model(
         vision, domain=domain)
-    so_ok = (
-        MIN_SO_OBJECTIVES <= so_rows <= MAX_SO_OBJECTIVES
-        and not so_missing_fams
-        and not so_schema_defects)
-    if so_rows < MIN_SO_OBJECTIVES or so_rows > MAX_SO_OBJECTIVES:
+    from release_engine_v3.domain_codes import normalize_domain_code as _ndc
+    _dcode = _ndc(str(domain or ''), default='cyber')
+    so_count_ok = (so_rows >= MIN_SO_OBJECTIVES
+                   and (_dcode == 'cyber' or so_rows <= MAX_SO_OBJECTIVES))
+    so_ok = so_count_ok and not so_missing_fams and not so_schema_defects
+    if not so_count_ok:
         blockers.append(f'so_count_invalid:{so_rows}')
     if so_missing_fams:
         blockers.extend(f'so_family_missing:{f}' for f in so_missing_fams[:8])
@@ -1406,8 +1419,6 @@ def _evaluate_canonical_sections(
     }
 
     pillars = (sections or {}).get('pillars', '') or ''
-    from release_engine_v3.domain_codes import normalize_domain_code as _ndc
-    _dcode = _ndc(str(domain or ''), default='cyber')
     if _dcode == 'cyber':
         pillar_titles_found = len(REQUIRED_PILLAR_TITLES) - len(missing_cyber_pillar_numbers(pillars))
         pillar_defects = check_pillar_positive_model(pillars, domain=_dcode)

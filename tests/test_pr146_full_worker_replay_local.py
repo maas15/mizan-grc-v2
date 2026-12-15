@@ -35,13 +35,19 @@ STAGED_MATURITY = {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_unbound
 FOURTH_PILLAR_CASES = STAGED_MATURITY | {'fourth_pillar_refused'}
 CLASSIFICATION_COLLISION_CASES = {'classification_collision_resolved',
                                   'classification_collision_refused'}
-STAGED_FOUNDATION_CASES = STAGED_MATURITY | {'bounded_foundation'} | CLASSIFICATION_COLLISION_CASES
+BASE_FOUNDATION_CASES = {'bounded_foundation', 'expanded_objective_coverage'}
+STAGED_FOUNDATION_CASES = STAGED_MATURITY | BASE_FOUNDATION_CASES | CLASSIFICATION_COLLISION_CASES
+EXPANDED_OBJECTIVE = 'رفع جاهزية الموردين لخدمات غيم-73 الحرجة'
+EXPANDED_OBJECTIVE_ROW = (
+    '| 9 | ' + EXPANDED_OBJECTIVE
+    + ' | ≥ 90% من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73 | '
+    'توثيق أهلية الموردين المتصلين بالخدمات الحرجة للجهة | 12 شهراً |')
 
 ORDER = ('vision','pillars','environment','gaps','roadmap','kpis','confidence')
 MISSING_SECTIONS = {f'unrecoverable_{section}': section for section in ORDER}
 CASES = {
     'clean': None,
-    'bounded_foundation': None,
+    **dict.fromkeys(BASE_FOUNDATION_CASES),
     'structured_pillars_refused': None,
     'fourth_pillar_and_maturity': None,
     'fourth_pillar_refused': None,
@@ -340,7 +346,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence',False,True),
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
-    ('bounded_foundation',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
+    ('bounded_foundation',False,True),('expanded_objective_coverage',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
     ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
     ('fourth_pillar_refused',False,False),('classification_collision_resolved',False,True),
     ('classification_collision_refused',False,False),('clean',False,True),('bare',False,True),
@@ -351,6 +357,11 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
 def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatch,tmp_path,case,partial,should_save):
     app=replay_app
     sections,seed,matrix=provider_fixture(case,partial)
+    if case == 'expanded_objective_coverage':
+        lines = sections['vision'].splitlines()
+        i = next(i for i, line in enumerate(lines) if line.startswith('| 8 |'))
+        lines.insert(i + 1, EXPANDED_OBJECTIVE_ROW)
+        sections['vision'] = '\n'.join(lines)
     calls=[]
     repair_rejections=[]
     def provider(prompt,*args,**kwargs):
@@ -360,7 +371,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             assert '## 2. الركائز الاستراتيجية' not in prompt
             assert 'العقد البنيوي للقسم' in prompt
             assert app._CANONICAL_SECTION_HEADINGS['ar']['kpis'] not in prompt
-            if case in CLASSIFICATION_COLLISION_CASES or case in {'bounded_foundation','structured_pillars_refused'}:
+            if case in CLASSIFICATION_COLLISION_CASES or case in BASE_FOUNDATION_CASES | {'structured_pillars_refused'}:
                 vision = sections['vision']
                 if case == 'classification_collision_resolved':
                     vision = '**١) الرؤية والأهداف:**\n' + vision.split('\n', 1)[1]
@@ -596,7 +607,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 assert 'JSON' in prompt and 'identity_data' in prompt
                 vision_context = prompt.split('<source_vision>\n', 1)[1].split('\n</source_vision>', 1)[0]
                 original_rows = re.findall(r'^\| \d+ \|.*$', sections['vision'], re.MULTILINE)
-                assert len(original_rows) == 8 and all(row in vision_context for row in original_rows)
+                assert len(original_rows) == (9 if case == 'expanded_objective_coverage' else 8)
+                assert all(row in vision_context for row in original_rows)
                 calls.append('staged-pillars')
                 raw = fixture_json(sections['pillars'])
                 if case == 'structured_pillars_refused':
@@ -685,7 +697,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     assert hist.status_code==200
     with sqlite3.connect(app.config.DB_PATH) as conn:
         records=conn.execute('select id, content_json from strategies where user_id=67').fetchall()
-        if case == 'bounded_foundation':
+        if case in BASE_FOUNDATION_CASES:
             assert not conn.execute('select 1 from risk_register where source_type=?',
                                     ('ai_json_sync',)).fetchone()
     if not should_save:
@@ -763,6 +775,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     view=c.get(f'/api/document/strategy/{sid}').get_json()
     assert view['success'] and view['content']
     preview=view['content']
+    if case == 'expanded_objective_coverage':
+        extra_row = next(line for line in preview.splitlines() if EXPANDED_OBJECTIVE in line)
+        assert extra_row.startswith('| 9 |')
+        assert 'من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73' in extra_row
     if case == 'fourth_pillar_maturity_corrected':
         assert 'المُعرَّف (٣)' in preview and 'المتقدم (٣)' not in preview
     if case == 'classification_collision_resolved':
@@ -865,6 +881,13 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         if fmt=='docx':
             from docx import Document
             doc=Document(io.BytesIO(binary)); assert doc.tables
+            if case == 'expanded_objective_coverage':
+                objective_rows = [[cell.text for cell in row.cells]
+                                  for table in doc.tables for row in table.rows
+                                  if any(EXPANDED_OBJECTIVE in cell.text for cell in row.cells)]
+                assert len(objective_rows) == 1
+                assert any('من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73' in cell
+                           for cell in objective_rows[0])
         else:
             import fitz
             with fitz.open(stream=binary,filetype='pdf') as doc: assert doc.page_count>1
@@ -872,6 +895,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
+        if case == 'expanded_objective_coverage':
+            samples += [EXPANDED_OBJECTIVE, 'من عقود الخدمات الحرجة المقيمة وفق سجلات غيم-73']
         if case in GUIDE_CASES:
             samples += ['اعتماد سجل القياس الختامي']
         if case in COMBINED:

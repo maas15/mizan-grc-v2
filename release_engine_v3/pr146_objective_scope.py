@@ -34,7 +34,7 @@ def plan_objective_scope(source, codes, min_rows):
         _, _, rows = _read(source, 'strategic_objectives')
     except ValueError:
         return None
-    if not min_rows <= len(rows) <= MAX_SO_OBJECTIVES:
+    if len(rows) < min_rows:
         return None
     awareness_id = supporting_id = None
     if 'so_required_family_missing:awareness_training' in defects:
