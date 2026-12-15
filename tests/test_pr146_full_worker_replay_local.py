@@ -36,7 +36,9 @@ FOURTH_PILLAR_CASES = STAGED_MATURITY | {'fourth_pillar_refused'}
 CLASSIFICATION_COLLISION_CASES = {'classification_collision_resolved',
                                   'classification_collision_refused'}
 JOINT_VISION_CASE = 'bounded_foundation_joint_objective_repair'
-BASE_FOUNDATION_CASES = {'bounded_foundation', 'expanded_objective_coverage', JOINT_VISION_CASE}
+DCC_SLOT_CASE = 'bounded_foundation_joint_dcc_slot_retry'
+JOINT_VISION_CASES = {JOINT_VISION_CASE, DCC_SLOT_CASE}
+BASE_FOUNDATION_CASES = {'bounded_foundation', 'expanded_objective_coverage'} | JOINT_VISION_CASES
 STAGED_FOUNDATION_CASES = STAGED_MATURITY | BASE_FOUNDATION_CASES | CLASSIFICATION_COLLISION_CASES
 EXPANDED_OBJECTIVE = 'رفع جاهزية الموردين لخدمات غيم-73 الحرجة'
 EXPANDED_OBJECTIVE_ROW = (
@@ -350,7 +352,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('dcc_pillar_kpi_convergence',False,True),
     ('dcc_pillar_kpi_convergence_rejected',False,False),
     ('environment_json_retry',True,True),('environment_json_rejected',True,False),
-    (JOINT_VISION_CASE,False,True),('bounded_foundation',False,True),('expanded_objective_coverage',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
+    (JOINT_VISION_CASE,False,True),(DCC_SLOT_CASE,False,True),('bounded_foundation',False,True),('expanded_objective_coverage',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
     ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
     ('fourth_pillar_refused',False,False),('classification_collision_resolved',False,True),
     ('classification_collision_refused',False,False),('clean',False,True),('bare',False,True),
@@ -367,7 +369,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         lines.insert(i + 1, EXPANDED_OBJECTIVE_ROW)
         sections['vision'] = '\n'.join(lines)
     joint_seed = ''
-    if case == JOINT_VISION_CASE:
+    if case in JOINT_VISION_CASES:
         vision_lines = sections['vision'].splitlines()
         replacements = {
             6: ('| 6 | مراجعة العقود الحرجة لخدمات غيم-73 | '
@@ -481,10 +483,21 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
             calls.append(('kpi-guide-batch', [row['row_num'] for row in rows]))
             return '\n\n'.join('#### دليل تقييم المؤشر رقم ' + row['row_num']
                                + bodies[row['row_num']] for row in rows)
+        if prompt.startswith('PR146_OBJECTIVE_DCC_SLOT_RETRY'):
+            assert case == DCC_SLOT_CASE and calls.count('objective-scope') == 1
+            assert kwargs.get('structured_dcc_objective') is True
+            calls.append('dcc-slot-retry')
+            return json.dumps({
+                'row_num': 10,
+                'objective': 'حماية البيانات وتصنيف النسخ وإقامة البيانات السحابية وفق NCA CCC غيم-73',
+                'target': '100% من النسخ الحساسة مصنفة وتقيم داخل المناطق المعتمدة',
+                'rationale': 'منع النقل خارج النطاق المسموح وفق NCA DCC مع سجل أدلة إقامة البيانات',
+                'timeframe': '6 أشهر',
+            }, ensure_ascii=False)
         if prompt.startswith('PR146_BOUNDED_OBJECTIVE_SCOPE'):
             calls.append('objective-scope')
             assert kwargs.get('structured_objective_scope') is True
-            if case == JOINT_VISION_CASE:
+            if case in JOINT_VISION_CASES:
                 from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
                 from release_engine_v3.pr146_objective_scope import plan_objective_scope
                 codes = provider_section_contract_defects('vision', joint_seed)
@@ -505,7 +518,8 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                                   'rationale': 'تحويل التدريب إلى سلوك قابل للقياس في قنوات البلاغات',
                                   'timeframe': '12 شهراً'},
                     'data_protection': {
-                        'id': '10', 'objective': 'حماية البيانات وتصنيف النسخ وإقامة البيانات السحابية وفق NCA CCC غيم-73',
+                        'id': '10', 'objective': ('رفع امتثال NCA DCC' if case == DCC_SLOT_CASE
+                                                  else 'حماية البيانات وتصنيف النسخ وإقامة البيانات السحابية وفق NCA CCC غيم-73'),
                         'target': '100% من النسخ الحساسة مصنفة وتقيم داخل المناطق المعتمدة',
                         'rationale': 'منع النقل خارج النطاق المسموح وفق NCA DCC مع سجل أدلة إقامة البيانات',
                         'timeframe': '6 أشهر',
@@ -653,7 +667,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 vision_context = prompt.split('<source_vision>\n', 1)[1].split('\n</source_vision>', 1)[0]
                 original_rows = re.findall(r'^\| \d+ \|.*$', sections['vision'], re.MULTILINE)
                 assert len(original_rows) == (9 if case == 'expanded_objective_coverage' else 8)
-                if case == JOINT_VISION_CASE:
+                if case in JOINT_VISION_CASES:
                     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
                     assert calls == ['initial', 'objective-scope'], calls
                     assert all(row in vision_context for row in original_rows
@@ -828,8 +842,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
     view=c.get(f'/api/document/strategy/{sid}').get_json()
     assert view['success'] and view['content']
     preview=view['content']
-    if case == JOINT_VISION_CASE:
+    if case in JOINT_VISION_CASES:
         assert calls.count('objective-scope') == 1
+        assert calls.count('dcc-slot-retry') == int(case == DCC_SLOT_CASE)
+        if case == DCC_SLOT_CASE:
+            assert calls.index('objective-scope') < calls.index('dcc-slot-retry') < calls.index('staged-pillars')
         assert '≤ 12 دقيقة (متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات)' in preview
         assert '90% من عقود الخدمات ضمن سجل المراجعة' in preview
     if case == 'expanded_objective_coverage':
@@ -945,7 +962,7 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         text=(extract_docx_visible_text if fmt=='docx' else extract_pdf_visible_text)(binary)
         assert 'NCA' in text and 'CCC' in text,(fmt, text[:300])
         samples = ['عدد حالات التسرب التجريبية المحجوبة / إجمالي حالات التسرب التجريبية']
-        if case == JOINT_VISION_CASE:
+        if case in JOINT_VISION_CASES:
             assert_coverage_delta_export_cells(
                 preview, binary, fmt, include_kpi=False,
                 objective_prefix='حماية البيانات وتصنيف النسخ وإقامة البيانات السحابية')

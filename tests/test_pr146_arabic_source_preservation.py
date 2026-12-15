@@ -4124,8 +4124,10 @@ def test_objective_words_inside_data_rows_do_not_reset_the_header():
     assert provider_section_contract_defects('vision', changed) == []
 
 
-@pytest.mark.parametrize('declined', [False, True])
-def test_joint_vision_defects_use_one_bounded_repair(contract_application, monkeypatch, declined):
+@pytest.mark.parametrize('scenario', ['first_valid', 'dcc_slot_recovers', 'dcc_slot_invalid',
+                                      'scope_invalid', 'dcc_budget_already_spent'])
+def test_joint_vision_preserves_valid_parts_and_repairs_one_rejected_slot(
+        contract_application, monkeypatch, scenario):
     from release_engine_v3.pr146_objective_scope import objective_scope_prompt
     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
 
@@ -4145,6 +4147,11 @@ def test_joint_vision_defects_use_one_bounded_repair(contract_application, monke
         'so_target_without_scope', 'so_duplicate_family:framework_compliance',
     }
     calls = []
+    slot_calls = []
+    input_fact = 'سجل الاختبار DR-01 يحصر خمس خدمات في العينة، ولا توجد نتائج خارجها.'
+    context = _contract_context(challenges=input_fact)
+    if scenario == 'dcc_budget_already_spent':
+        context['_pr146_dcc_objective_slot_retry_used'] = True
 
     def fake_model(**kwargs):
         plan = kwargs['objective_scope']
@@ -4153,27 +4160,45 @@ def test_joint_vision_defects_use_one_bounded_repair(contract_application, monke
         assert (plan.awareness_id, plan.dcc_id) == ('9', '10')
         assert '"data_protection"' in objective_scope_prompt(plan, 'غيم-73', 'joint')
         return json.dumps({
-            'scopes': [{'id': '3', 'scope': 'متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات',
+            'scopes': [{'id': '3', 'scope': ('غير محدد' if scenario == 'scope_invalid' else
+                                 'متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات'),
                         'proposed_measure': None}],
             'awareness': {'id': '9', 'objective': 'رفع فاعلية التدريب والتوعية الأمنية',
                           'target': '90% من موظفي الخدمات الحرجة يجتازون تقييم التوعية في سجل التدريب',
                           'rationale': 'معالجة ضعف توثيق التدريب لدى مشغلي الخدمات',
                           'timeframe': '12 شهراً'},
             'data_protection': {'id': '10',
-                                'objective': ('رفع امتثال NCA DCC' if declined else
+                                'objective': ('رفع امتثال NCA DCC' if scenario != 'first_valid' else
                                               'رفع تغطية تصنيف البيانات الحساسة'),
                                 'target': '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
                                 'rationale': 'ربط سجلات التصنيف بمالكي البيانات الحساسة',
                                 'timeframe': '6 أشهر'},
         }, ensure_ascii=False)
 
+    def retry_dcc(prompt, **kwargs):
+        slot_calls.append(prompt)
+        assert prompt.startswith('PR146_OBJECTIVE_DCC_SLOT_RETRY\n')
+        assert kwargs.get('structured_dcc_objective') is True
+        assert input_fact in prompt and 'استخدم رقم الصف 10' in prompt
+        assert 'رفع فاعلية التدريب والتوعية الأمنية' not in prompt
+        row = {'row_num': 10, 'objective': 'رفع تغطية تصنيف البيانات الحساسة',
+               'target': '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
+               'rationale': 'ربط سجلات التصنيف بمالكي البيانات الحساسة', 'timeframe': '6 أشهر'}
+        if scenario == 'dcc_slot_invalid':
+            row['row_num'] = 8
+        return json.dumps(row, ensure_ascii=False)
+
     monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', fake_model)
-    if declined:
-        with pytest.raises(contract_application.RepairError, match='objective_scope_data_protection_invalid'):
-            _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+    monkeypatch.setattr(contract_application, 'generate_ai_content', retry_dcc)
+    rejected = {'dcc_slot_invalid': 'objective_scope_dcc_slot_identity',
+                'scope_invalid': 'objective_scope_row_invalid:scope_arabic_word_floor',
+                'dcc_budget_already_spent': 'objective_scope_data_protection_invalid'}
+    if scenario in rejected:
+        with pytest.raises(contract_application.RepairError, match=rejected[scenario]):
+            _run_contract_synth(contract_application, 'vision', sections, context)
         assert sections['vision'] == source
     else:
-        result = _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+        result = _run_contract_synth(contract_application, 'vision', sections, context)
         assert result['rebuilt'] and result['total_after'] == 9
         updated = sections['vision']
         assert provider_section_contract_defects('vision', updated) == []
@@ -4182,6 +4207,7 @@ def test_joint_vision_defects_use_one_bounded_repair(contract_application, monke
         assert '≤ 12 دقيقة (متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات)' in updated
         assert '95% من الضوابط المختارة' in updated and '85% من ضوابط NCA DCC' in updated
     assert len(calls) == 1
+    assert len(slot_calls) == int(scenario in ('dcc_slot_recovers', 'dcc_slot_invalid'))
 
 
 @pytest.mark.parametrize(('title','description','status','controls','repairable'), [

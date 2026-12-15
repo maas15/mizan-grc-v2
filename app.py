@@ -26075,9 +26075,38 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         **({'objective_scope': objective_scope} if objective_scope else {}),
     )
     if objective_scope:
-        from release_engine_v3.pr146_objective_scope import merge_objective_scope
+        from release_engine_v3.pr146_objective_scope import (
+            dcc_objective_slot_prompt, merge_objective_scope, recover_dcc_objective_slot,
+        )
         try:
-            repaired = merge_objective_scope(objective_scope, repaired)
+            try:
+                repaired = merge_objective_scope(objective_scope, repaired)
+            except ValueError as exc:
+                retry_key = '_pr146_dcc_objective_slot_retry_used'
+                if (not objective_scope.dcc_id
+                        or not str(exc).startswith('objective_scope_data_protection_invalid:')
+                        or contract_context.get(retry_key)):
+                    raise
+                contract_context[retry_key] = True
+                if isinstance(request_context, dict):
+                    request_context[retry_key] = True
+                print('[VISION-SOURCE-REPAIR] stage=dcc_slot_retry code=' + str(exc), flush=True)
+                from release_engine_v3.pr146_gap_sources import gap_source_prompt
+                request_sources = gap_source_prompt(contract_context).split(
+                    'GAP_SOURCE_INPUTS_JSON:\n', 1)[1]
+                try:
+                    corrected = generate_ai_content(dcc_objective_slot_prompt(objective_scope, {
+                        'organization': org_name,
+                        'selected_frameworks': domain_context.get('selected_frameworks', []),
+                        'case_evidence': json.loads(request_sources),
+                    }), language=lang, task_type='generate', content_type='strategy',
+                        structured_dcc_objective=True)
+                except TokenQuotaExceededError:
+                    raise
+                except (ProviderTimeoutError, RuntimeError) as provider_error:
+                    raise ValueError('objective_scope_dcc_slot_provider_failed') from provider_error
+                repaired = recover_dcc_objective_slot(objective_scope, repaired, corrected)
+                print('[VISION-SOURCE-REPAIR] stage=dcc_slot_recovered', flush=True)
         except ValueError as exc:
             reason = str(exc)
             if re.fullmatch(r'objective_scope_[a-z_]+(?::[a-z_]+)?', reason):
@@ -63166,10 +63195,14 @@ def ai_repair_strategy_section(
 
     if canonical_contract and section_key == 'vision' and objective_scope:
         from release_engine_v3.pr146_objective_scope import objective_scope_prompt
+        from release_engine_v3.pr146_gap_sources import gap_source_prompt
+        case_evidence = json.loads(gap_source_prompt(contract_context).split(
+            'GAP_SOURCE_INPUTS_JSON:\n', 1)[1])
         prompt = objective_scope_prompt(objective_scope, json.dumps({
             'organization': org_name, 'sector': sector, 'maturity': maturity,
             'frameworks': fws, 'forbidden_terms': forbidden,
             'environment': sections.get('environment', ''),
+            'case_evidence': case_evidence,
         }, ensure_ascii=False, default=str), validation_error)
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
