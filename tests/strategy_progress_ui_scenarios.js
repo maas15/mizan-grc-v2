@@ -11,6 +11,8 @@ const progressStart = main.indexOf('const Progress = {');
 const progressCode = main.slice(progressStart, main.indexOf('\n};', progressStart) + 3);
 const helperCode = template.slice(template.indexOf('// Strategy progress is owned'), template.indexOf('var fileArea='));
 const formCode = template.slice(template.indexOf('/* Strategy Form */'), template.indexOf('/* Policy Form */'));
+const clarificationCode = template.slice(template.indexOf('function showStrategyClarification('),
+    template.indexOf('async function checkDrafts('));
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -54,6 +56,13 @@ function setup(rtl = false) {
     'progress-subtitle','strategy-form','strategy-output','strategy-enhancement-banner','strategy-content']) {
     elements.set(id, element(id));
   }
+  for (const id of ['strategy-clarification','strategy-clarification-question',
+    'strategy-clarification-state','strategy-clarification-resume']) {
+    const el = element(id);el.hidden=true;elements.set(id,el);
+  }
+  const challenge = {value:'', focus(){this.focused=true;}};
+  elements.get('strategy-form').querySelector = selector =>
+    selector === 'textarea[name="challenges"]' ? challenge : null;
   const body = element('body');
   const document = {body, getElementById: id => elements.get(id) || null,
     createElement: () => element(''),
@@ -88,6 +97,7 @@ function setup(rtl = false) {
   vm.createContext(context);
   vm.runInContext(progressCode + '\nwindow.Progress=Progress;', context);
   vm.runInContext(helperCode, context);
+  vm.runInContext(clarificationCode, context);
   vm.runInContext(formCode, context);
   async function flush() {for(let i=0;i<24;i++) await Promise.resolve();}
   async function advance(ms) {
@@ -113,7 +123,7 @@ function setup(rtl = false) {
     await elements.get('strategy-form').events.submit({preventDefault() {}, target: elements.get('strategy-form')});
     await flush();
   }
-  return {context, elements, timers, calls, queue, errors, successes, add, hold, submit, advance, flush,
+  return {context, elements, challenge, timers, calls, queue, errors, successes, add, hold, submit, advance, flush,
     percent: () => elements.get('progress-percent').textContent,
     subtitle: () => elements.get('progress-subtitle').textContent,
     active: () => elements.get('loading').classList.contains('active')};
@@ -197,6 +207,49 @@ const cases = {
     const e=setup();e.add({success:false,error:'invalid frameworks'},422);await e.submit();
     assert.equal(e.calls.length,1);assert.deepEqual(e.errors,['invalid frameworks']);
     assert.notEqual(e.percent(),'100%');assert.equal(e.context._strategyProgressTimer,null);
+  },
+  async strategy_clarification_is_not_error_or_automatic_retry() {
+    for(const rtl of [true,false]) {
+      const e=setup(rtl);const question=rtl?'ما أول قرار ترغب في اتخاذه؟':'What decision should this support?';
+      e.add({success:false,status:'needs_clarification',question,field:'challenges',draft_saved:true},422);
+      await e.submit();
+      assert.equal(e.elements.get('strategy-clarification').hidden,false);
+      assert.equal(e.elements.get('strategy-clarification-question').textContent,question);
+      assert.equal(e.elements.get('strategy-clarification-resume').hidden,false);
+      assert.ok(e.challenge.focused);
+      assert.equal(e.active(),false);
+      assert.deepEqual(e.errors,[]);
+      await e.advance(15000);
+      assert.equal(e.calls.length,1);
+      assert.notEqual(e.percent(),'100%');
+    }
+  },
+  async reopen_advisory_inputs_without_starting_work() {
+    const e=setup(false);
+    const f=e.elements.get('strategy-form');
+    const mode={value:'consulting'};
+    const org={value:'default'}, challenge={value:'',focus(){this.focused=true;}};
+    const frameworks=[{value:'NCA CCC',checked:false},{value:'NCA DCC',checked:true}];
+    const opts=[{value:'board',checked:false,dispatchEvent(){}},
+                {value:'technical',checked:true,dispatchEvent(){}}];
+    f.elements={namedItem: name => ({org_name:org,challenges:challenge})[name]};
+    f.querySelector=selector => selector.startsWith('.mode-btn')?mode:challenge;
+    f.querySelectorAll=selector => selector.includes('frameworks')?frameworks:
+      selector.includes('doc_subtype')?opts:[];
+    e.context.Event=class {};
+    let selectedMode='';
+    e.context.setAdvisoryMode=(m, b) => {selectedMode=m;assert.equal(b,mode);};
+    e.add({success:true,draft:{org_name:'Synthetic case',doc_subtype:'board',
+        generation_mode:'consulting',frameworks:['NCA CCC']}});
+    await e.context.resumeStrategyClarification();
+    assert.equal(e.calls.length,1);
+    assert.ok(e.calls[0].url.includes('form_type=strategy_clarification'));
+    assert.equal(org.value,'Synthetic case');
+    assert.equal(selectedMode,'consulting');
+    assert.ok(frameworks[0].checked&&!frameworks[1].checked);
+    assert.ok(opts[0].checked&&!opts[1].checked);
+    assert.ok(challenge.focused);
+    assert.equal(e.elements.get('strategy-clarification').hidden,false);
   },
   async start_session_expired() {
     const e=setup();e.add({},401);await e.submit();

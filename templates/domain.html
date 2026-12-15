@@ -115,6 +115,14 @@
                     </div>
                 </div>
                 <div class="form-group"><label>{{ txt.challenges }}</label><textarea name="challenges" rows="3" placeholder="{% if is_rtl %}صف التحديات الرئيسية...{% else %}Describe key challenges...{% endif %}"></textarea></div>
+                <section id="strategy-clarification" hidden aria-labelledby="strategy-clarification-label" class="form-section">
+                    <strong id="strategy-clarification-label">{% if is_rtl %}سؤال واحد قبل إعداد الاستراتيجية{% else %}One question before drafting{% endif %}</strong>
+                    <p id="strategy-clarification-question" role="status" aria-live="polite"></p>
+                    <small id="strategy-clarification-state"></small>
+                </section>
+                <button type="button" class="btn btn-outline btn-sm" id="strategy-clarification-resume" hidden style="display:none;" onclick="resumeStrategyClarification()">
+                    {% if is_rtl %}استئناف طلب استشارة محفوظ{% else %}Resume saved advisory request{% endif %}
+                </button>
                 <!-- Document type selector -->
                 <div class="form-group" style="margin-bottom:0.75rem;">
                     <label style="font-weight:600;margin-bottom:0.4rem;display:block;">{% if is_rtl %}نوع الوثيقة{% else %}Document Type{% endif %}</label>
@@ -1476,7 +1484,16 @@ e.preventDefault();
 showProgress('strategy');
 var _strategySubmission = _strategyUiGeneration;
 var _strategyPollFinished = false;
+var _strategyClarificationPanel = document.getElementById('strategy-clarification');
+if(_strategyClarificationPanel){_strategyClarificationPanel.hidden=true;}
 function _isCurrentStrategy(){return _strategySubmission === _strategyUiGeneration;}
+function _showStrategyClarification(result){
+  if(!result || result.status!=='needs_clarification' || result.field!=='challenges'){return false;}
+  _strategyPollFinished=true;
+  hideLoading();
+  showStrategyClarification(result.question, result.draft_saved===true);
+  return true;
+}
 var fd=new FormData(e.target);
 var data={domain:fd.get('domain'),language:fd.get('language'),org_name:fd.get('org_name'),sector:fd.get('sector'),size:fd.get('size'),budget:fd.get('budget'),frameworks:fd.getAll('frameworks'),org_structure:fd.get('org_structure'),technologies:fd.getAll('technologies'),additional_tech:fd.get('additional_tech'),maturity_level:fd.get('maturity_level'),challenges:fd.get('challenges'),doc_subtype:fd.get('doc_subtype')||'technical',
   generation_mode: _advisoryMode,
@@ -1841,6 +1858,7 @@ try{
     throw error;
   });
   if(!_isCurrentStrategy()){return;}
+  if(_showStrategyClarification(startData)){return;}
   if(startData.limit_reached){Toast.error(startData.error||'Limit reached');hideLoading();return;}
   if(!asyncUnavailable && (startRes.ok === false || startData.success === false || startData.error)){
     Toast.error(startData.error || (isRtl?'تعذّر بدء إنشاء الاستراتيجية':'Could not start strategy generation'));
@@ -1853,6 +1871,7 @@ try{
     if(!checkSession(res)){hideLoading();return;}
     var result=await res.json();
     if(!_isCurrentStrategy()){return;}
+    if(_showStrategyClarification(result)){return;}
     _onStrategyResult(result);
     return;
   }
@@ -2994,6 +3013,73 @@ async function loadDraft(formType){
     }catch(e){Toast.error(isRtl?'خطأ في تحميل المسودة':'Error loading draft')}
 }
 
+function showStrategyClarification(question, saved){
+    var panel=document.getElementById('strategy-clarification');
+    var prompt=document.getElementById('strategy-clarification-question');
+    var state=document.getElementById('strategy-clarification-state');
+    var restore=document.getElementById('strategy-clarification-resume');
+    if(!panel||!prompt||!state)return;
+    prompt.textContent=question|| (isRtl
+        ?'ما القرار أو النتيجة الأولى التي تريد من هذه الاستراتيجية دعمها؟'
+        :'What decision or first outcome should this strategy support?');
+    state.textContent=saved
+        ?(isRtl?'حُفظت مدخلات الطلب فقط. أضف إجابتك في خانة التحديات ثم اضغط إنشاء الاستراتيجية.'
+                :'Only your request inputs were saved. Add your answer under Key challenges, then select Generate Strategy.')
+        :(isRtl?'المدخلات ما زالت في هذا النموذج. أضف إجابتك في خانة التحديات ثم اضغط إنشاء الاستراتيجية.'
+                :'Your inputs remain in this form. Answer under Key challenges, then select Generate Strategy.');
+    panel.hidden=false;
+    if(saved&&restore){restore.hidden=false;restore.style.display='inline-flex';}
+    var form=document.getElementById('strategy-form');
+    var field=form&&form.querySelector('textarea[name="challenges"]');
+    if(field&&typeof field.focus==='function'){field.focus();}
+}
+
+async function readStrategyClarificationDraft(){
+    var r=await fetch('/api/drafts?domain='+encodeURIComponent(currentDomain)
+        +'&form_type=strategy_clarification', {cache:'no-store'});
+    if(!checkSession(r)||!r.ok)return null;
+    var payload=await r.json();
+    return payload.success&&payload.draft&&typeof payload.draft==='object'?payload.draft:null;
+}
+
+async function checkStrategyClarificationDraft(){
+    try{
+        var draft=await readStrategyClarificationDraft();
+        var button=document.getElementById('strategy-clarification-resume');
+        if(button){button.hidden=!draft;button.style.display=draft?'inline-flex':'none';}
+    }catch(e){/* Do not claim a draft is available without a response. */}
+}
+
+async function resumeStrategyClarification(){
+    try{
+        var draft=await readStrategyClarificationDraft();
+        var form=document.getElementById('strategy-form');
+        if(!draft||!form)return;
+        ['org_name','sector','size','budget','org_structure','additional_tech',
+         'maturity_level','challenges'].forEach(function(key){
+            var field=form.elements.namedItem(key);
+            if(field&&typeof draft[key]==='string'){field.value=draft[key];}
+        });
+        ['frameworks','technologies'].forEach(function(key){
+            var values=Array.isArray(draft[key])?draft[key]:[];
+            form.querySelectorAll('input[name="'+key+'"]').forEach(function(field){
+                field.checked=values.indexOf(field.value)!==-1;
+            });
+        });
+        form.querySelectorAll('[name="doc_subtype"]').forEach(function(field){
+            field.checked=field.value===(draft.doc_subtype==='board'?'board':'technical');
+            if(field.checked){field.dispatchEvent(new Event('change'));}
+        });
+        var mode=draft.generation_mode==='assurance'?'assurance':'consulting';
+        setAdvisoryMode(mode,form.querySelector('.mode-btn[data-mode="'+mode+'"]'));
+        // A prior diagnostic belongs to its prior request and is not restored
+        // from browser state or unvalidated draft input.
+        _diagnosticId=null;
+        _diagnosticAnswers={};
+        showStrategyClarification('',true);
+    }catch(e){Toast.error(isRtl?'تعذّر فتح مدخلات الطلب المحفوظة':'Could not open the saved advisory request.');}
+}
+
 async function checkDrafts(){
     var types=['strategy','risk'];
     for(var i=0;i<types.length;i++){
@@ -3030,6 +3116,7 @@ async function refreshFrameworks(){
 /* On page load: check for saved drafts + refresh frameworks from DB */
 document.addEventListener('DOMContentLoaded',function(){
     checkDrafts();
+    checkStrategyClarificationDraft();
     refreshFrameworks();
     // ── Advisory: auto-load org memory and pre-fill form on page open ──
     _loadOrgMemory();

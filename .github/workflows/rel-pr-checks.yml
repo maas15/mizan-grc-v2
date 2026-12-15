@@ -202,6 +202,7 @@ jobs:
             tests/test_cyber_ccc_generation_repair.py \
             tests/test_cyber_dcc_convergence_coverage_prcy3.py \
             tests/test_strategy_progress_ui_behavior.py \
+            tests/test_strategy_advisory_clarification.py \
             tests/test_strategy_progress_eta_prcy48.py \
             tests/test_strategy_task_progress_pr5b8b.py \
             tests/test_strategy_polling_and_cyber_vision_persistence_prcy12.py \

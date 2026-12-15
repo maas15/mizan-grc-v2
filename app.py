@@ -19373,6 +19373,55 @@ def _run_strategy_generation_task(task_id, user_id, data):
                   f"task={task_id[:8]} err={_tse}", flush=True)
 
 
+def _strategy_clarification_response(data, user_id, domain):
+    from release_engine_v3.strategy_clarification import (
+        STRATEGY_CLARIFICATION_FORM, advisory_strategy_request, clarification_message,
+        input_draft, is_substantive_case_text, submitted_case_priority,
+    )
+    if not advisory_strategy_request(data):
+        return None
+    priority = submitted_case_priority(data)
+    if priority:
+        if not is_substantive_case_text(data.get('challenges')):
+            # Keep the user's own facts on the existing strategy prompt path.
+            data['challenges'] = priority
+        return None
+
+    raw_diagnostic_id = data.get('diagnostic_id')
+    diagnostic_id = str(raw_diagnostic_id) if type(raw_diagnostic_id) is int else raw_diagnostic_id
+    if (isinstance(diagnostic_id, str) and diagnostic_id.isascii()
+            and diagnostic_id.isdecimal() and len(diagnostic_id) <= 12 and int(diagnostic_id) > 0):
+        try:
+            record = get_db().execute(
+                'SELECT domain, diagnostic_data FROM diagnostic_sessions WHERE id = ? AND user_id = ?',
+                (int(diagnostic_id), user_id)).fetchone()
+            if record and normalize_domain_strict(record['domain']) == normalize_domain_strict(domain):
+                answers = json.loads(record['diagnostic_data'] or '{}')
+                if isinstance(answers, dict) and any(is_substantive_case_text(x) for x in answers.values()):
+                    return None
+        except (ValueError, TypeError, sqlite3.Error):
+            pass  # Missing/unavailable diagnostics are not evidence.
+    draft_saved = False
+    try:
+        db = get_db()
+        db.execute('''
+            INSERT INTO form_drafts (user_id, domain, form_type, draft_data, updated_at)
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, domain, form_type)
+            DO UPDATE SET draft_data = excluded.draft_data, updated_at = CURRENT_TIMESTAMP
+        ''', (user_id, domain, STRATEGY_CLARIFICATION_FORM,
+              json.dumps(input_draft(data), ensure_ascii=False)))
+        db.commit()
+        draft_saved = True
+    except sqlite3.Error:
+        print('[STRATEGY-CLARIFICATION] draft_write_unavailable', flush=True)
+    return jsonify({
+        'success': False, 'status': 'needs_clarification',
+        'question': clarification_message(data.get('language')),
+        'field': 'challenges', 'draft_saved': draft_saved,
+    }), 422
+
+
 @app.route('/api/generate-strategy-async', methods=['POST'])
 @login_required
 def api_generate_strategy_async():
@@ -19442,6 +19491,10 @@ def api_generate_strategy_async():
         print(f"[STRATEGY-ASYNC] active_task_reused user={user_id} "
               f"domain={domain!r} task={_existing_tid[:8]}", flush=True)
         return jsonify({'task_id': _existing_tid, 'reused': True})
+
+    clarification = _strategy_clarification_response(data, user_id, domain)
+    if clarification is not None:
+        return clarification
 
     # Preserve an already-active task above; a new task must have account
     # quota before any thread is queued. The provider rechecks during work.
@@ -65231,6 +65284,9 @@ def api_generate_strategy():
                 'error': 'Missing or unsupported strategy domain. '
                          'Please select a valid domain.',
             }), 400
+        clarification = _strategy_clarification_response(data, session['user_id'], domain)
+        if clarification is not None:
+            return clarification
         print(f"DEBUG: Domain = {domain}", flush=True)
 
         # Board Summary mode — skips per-gap/per-KPI guide injection

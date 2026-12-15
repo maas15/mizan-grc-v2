@@ -1,0 +1,74 @@
+"""Pre-generation clarification for an explicitly requested advisory strategy.
+
+A stored input draft is not a strategy, does not unlock export, and must never
+be sent to generation until the user submits the completed request.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+
+STRATEGY_CLARIFICATION_FORM = 'strategy_clarification'
+_CASE_FIELDS = ('challenges', 'purpose', 'requirements')
+_GENERIC = frozenset({
+    'none', 'not specified', 'n a', 'unknown', 'not available', 'no challenge',
+    'no challenges', 'no specific goal', 'i don t know', 'لا اعلم', 'لا يوجد',
+    'لا توجد تحديات', 'لا شيء', 'غير محدد', 'غير معروف', 'غير متاح',
+})
+_TEXT_FIELDS = {
+    'org_name': 250, 'sector': 250, 'size': 250, 'budget': 250,
+    'org_structure': 250, 'additional_tech': 3000, 'maturity_level': 250,
+    'challenges': 8000, 'purpose': 3000, 'requirements': 5000, 'scope': 3000,
+    'doc_subtype': 40, 'generation_mode': 40,
+}
+
+
+def advisory_strategy_request(data):
+    # Preserve legacy/default API calls and dedicated non-strategy documents.
+    kind = str(data.get('document_type') or data.get('doc_type') or 'strategy').strip().lower()
+    return (kind in ('strategy', 'strategy document')
+            and data.get('generation_mode') in ('consulting', 'assurance'))
+
+
+def is_substantive_case_text(value):
+    if not isinstance(value, str):
+        return False
+    normalized = unicodedata.normalize('NFKC', value).casefold()
+    normalized = ''.join(c for c in normalized if unicodedata.category(c) != 'Mn')
+    normalized = normalized.translate(str.maketrans('أإآىـ', 'اااي '))
+    words = re.findall(r'[^\W\d_]+', normalized)
+    return len(words) >= 2 and ' '.join(words) not in _GENERIC
+
+
+def submitted_case_priority(data):
+    for field in _CASE_FIELDS:
+        value = data.get(field)
+        if is_substantive_case_text(value):
+            return value.strip()
+        if field == 'requirements' and isinstance(value, (tuple, list)):
+            clean = [item.strip() for item in value[:16] if is_substantive_case_text(item)]
+            if clean:
+                return '\n'.join(clean)
+    return ''
+
+
+def input_draft(data):
+    """Keep form inputs only, never internal state, claims, or uploaded bytes."""
+    cleaned = {key: data[key].strip()[:limit] for key, limit in _TEXT_FIELDS.items()
+               if isinstance(data.get(key), str)}
+    for key in ('frameworks', 'technologies'):
+        value = data.get(key) or ()
+        if isinstance(value, str):
+            value = (value,)
+        cleaned[key] = list(dict.fromkeys(item.strip()[:300] for item in value[:64]
+                                 if isinstance(item, str) and item.strip())) if isinstance(value, (list, tuple)) else []
+    return cleaned
+
+
+def clarification_message(lang):
+    if lang == 'ar':
+        return ('ما القرار أو النتيجة التي تريد أن تساعدك الاستراتيجية على تحقيقها أولًا؟ '
+                'اذكر الخدمة أو العملية المعنية في جملة واحدة.')
+    return ('What decision or outcome should this strategy help you achieve first? '
+            'Name the affected service or process in one sentence.')

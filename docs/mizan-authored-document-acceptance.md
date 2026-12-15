@@ -60,6 +60,18 @@ not adjust the independent framework, roadmap, KPI, risk or governance rules
 or qualify other routes. Validate a four-row scoped case and the ten-row
 broader regression through freeze and reopening.
 
+## Advisory intake clarification
+
+For an explicitly selected consulting or assurance strategy with no substantive
+priority in the request or the owner's same-domain diagnostic, require one
+question about the first decision or outcome before queuing generation. Save only
+the allowed form inputs into the owner's dedicated clarification draft, never
+overwrite a manual draft, and provide an explicit resume control. The answer
+re-enters ordinary admission and quota checks; neither opening the draft nor
+displaying the question may initiate generation. The draft is not a generated
+document and cannot enter History as one or become export-eligible. This initial
+flow does not checkpoint model-written sections after a paid run has begun.
+
 ## Per-type acceptance, in Arabic and English
 
 For each offered route/domain, test fresh authoring on two distinct synthetic

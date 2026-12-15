@@ -13,7 +13,8 @@ HARNESS = Path(__file__).with_name('strategy_progress_ui_scenarios.js')
 CASES = (
     'manual_progress', 'elapsed_eta', 'phase_telemetry', 'invalid_telemetry', 'done_success',
     'backend_error', 'done_unsuccessful', 'done_empty', 'preview_failure',
-    'start_error', 'start_session_expired', 'sync_fallback', 'html_async_unavailable', 'render_metadata_error',
+    'start_error', 'strategy_clarification_is_not_error_or_automatic_retry',
+    'reopen_advisory_inputs_without_starting_work', 'start_session_expired', 'sync_fallback', 'html_async_unavailable', 'render_metadata_error',
     'stale_start_response', 'stale_poll_response', 'stale_network_failure',
     'stale_poll_timer', 'recovery_pending', 'recovery_terminal_error',
     'recovery_completed_task', 'recovery_active_task', 'stale_recovery_response', 'stale_manual_refresh', 'idle_probe_success',
