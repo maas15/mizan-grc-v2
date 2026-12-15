@@ -34,6 +34,24 @@ English separately when approved. Do not report a task ID as a document ID.
    dates, direction signs and Arabic ordering. Record checked pages/rows and
    what was not verified. Keep technical and editorial verdicts separate.
 
+## Completeness and relevance are separate checks
+
+Before authoring, derive a short coverage plan from the request: the required
+sections for the selected mode and document type, each explicit user objective
+or deliverable, applicable evidence, and the decision or action each optional
+part would support. A board summary must not inherit implementation-only
+sections from a detailed strategy. An omitted optional section is not a defect
+when the request supplies no reason to include it.
+
+At review, map every required item to a concrete location in the document and
+map every optional heading or material row back to a user need, applicable
+obligation, or decision. Fail on missing required content, duplicate substance,
+unrelated sections and generic padding, even if a row or word floor passes.
+If a necessary decision depends on missing information, ask for the precise
+input before presenting a final conclusion; if it can be handled as an
+assessment step, name the needed evidence rather than inventing a finding.
+Measure coverage against this plan, not against document length.
+
 ## Per-type acceptance, in Arabic and English
 
 For each offered route/domain, test fresh authoring on two distinct synthetic

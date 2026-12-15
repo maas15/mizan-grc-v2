@@ -4170,3 +4170,54 @@ def test_joint_vision_defects_use_one_bounded_repair(contract_application, monke
         assert '≤ 12 دقيقة (متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات)' in updated
         assert '95% من الضوابط المختارة' in updated and '85% من ضوابط NCA DCC' in updated
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('title','description','status','controls','repairable'), [
+    ('التحقق من فعالية النسخ الاحتياطي والاستعادة',
+     'فعالية النسخ الاحتياطي والاستعادة غير محددة.', 'بحاجة إلى تحقق',
+     ['النسخ الاحتياطي والاستعادة'], True),
+    ('التحقق من تغطية التشفير',
+     'تغطية التشفير غير محددة.', 'بحاجة إلى تحقق', ['التشفير'], True),
+    ('التحقق من تغطية النسخ الاحتياطي والاستعادة',
+     'فعالية النسخ الاحتياطي والاستعادة غير محددة.', 'بحاجة إلى تحقق',
+     ['النسخ الاحتياطي والاستعادة'], False),
+    ('التحقق من فعالية النسخ الاحتياطي والاستعادة',
+     'فعالية النسخ الاحتياطي والاستعادة غير محددة.', 'مفتوح - مؤكد',
+     ['النسخ الاحتياطي والاستعادة'], False),
+    ('التحقق من فعالية النسخ الاحتياطي والاستعادة',
+     'فعالية النسخ الاحتياطي والاستعادة غير محددة.', 'بحاجة إلى تحقق', ['التشفير'], False),
+    ('التحقق من فعالية النسخ الاحتياطي والاستعادة',
+     'فعالية النسخ الاحتياطي والاستعادة غير محددة؛ المتابعة مع مالك الخدمة.',
+     'بحاجة إلى تحقق', ['النسخ الاحتياطي والاستعادة'], False),
+])
+def test_reported_control_unknown_requires_exact_subject_and_dimension(
+        title, description, status, controls, repairable):
+    import json
+    from release_engine_v3.pr146_gap_placeholders import (
+        apply_gap_actions, bind_reported_coverage_questions, gap_markers,
+    )
+    source = (
+        '## 4. تحليل الفجوات\r\n\r\n'
+        '| # | الفجوة | الوصف | الأولوية | الحالة |\r\n'
+        '|---|---|---|---|---|\r\n'
+        '| 1 | حماية البيانات | فحص نتائج العينة وفق السجل المعتمد. | متوسطة | مفتوح - مؤكد |\r\n'
+        f'| 2 | {title} | {description} | عالية | {status} |\r\n'
+    )
+    slot, = bind_reported_coverage_questions(source, gap_markers(source), controls)
+    assert slot['editable'] is repairable
+    if not repairable:
+        return
+
+    def reply(action):
+        return json.dumps({'repairs': [{'id': slot['id'], 'verification_action': action}]})
+
+    if 'فعالية' in title:
+        with pytest.raises(ValueError, match='gap_placeholder_action_not_bound_to_dimension'):
+            apply_gap_actions(source, [slot], reply(
+                'مراجعة سجل النسخ الاحتياطي والاستعادة وتوثيق نتيجة التحقق'))
+        action = 'فحص سجل اختبار فعالية النسخ الاحتياطي والاستعادة وتوثيق نتيجة التحقق'
+    else:
+        action = 'مراجعة سجل تغطية التشفير وتوثيق نتيجة التحقق'
+    result = apply_gap_actions(source, [slot], reply(action))
+    assert result == source.replace(description.removesuffix('.'), 'إجراء تحقق مقترح: ' + action)
+    assert not gap_markers(result)

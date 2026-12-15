@@ -205,7 +205,7 @@ def gap_markers(source):
 def bind_reported_coverage_questions(source, slots, reported_controls):
     """Permit one narrow intake recovery; never convert a finding into a question.
 
-    Only a whole description saying that coverage is unspecified is replaceable,
+    Only a whole description saying that coverage or effectiveness is unspecified is replaceable,
     and only on a uniquely identified row already marked for that exact check.
     The chosen control must be directly reported; guide text and model prose are
     not evidence. Other markers still fail the independent placeholder gate.
@@ -243,17 +243,23 @@ def bind_reported_coverage_questions(source, slots, reported_controls):
             description, start = row['description']
             status = normalized(row.get('status', ('', 0))[0].strip())
             phrase = description.strip().removesuffix('.').rstrip()
-            match = re.fullmatch(r'(?:نطاق )?تغطية (.{2,80}) غير محدد(?:ة)?', normalized(phrase))
-            if match:
+            dimensions = {'نطاق التغطية': r'(?:نطاق )?تغطية', 'الفعالية': r'فعالية'}
+            for dimension, pattern in dimensions.items():
+                match = re.fullmatch(pattern + r' (.{2,80}) غير محدد(?:ة)?', normalized(phrase))
+                if not match:
+                    continue
                 topic = match[1]
+                # Existing compound coverage titles are retained, but an
+                # effectiveness question must not drift to a different measure.
+                tail = r'(?: (?:و|في |ل).+)?' if dimension == 'نطاق التغطية' else ''
                 name_match = re.fullmatch(
-                    r'التحقق من (?:نطاق )?تغطية ' + re.escape(topic) + r'(?: (?:و|في |ل).+)?',
-                    normalized(name))
+                    r'التحقق من ' + pattern + ' ' + re.escape(topic) + tail, normalized(name))
                 if topic in controls and name_match and status == 'بحاجة الي تحقق':
                     begin = start + len(description) - len(description.lstrip())
                     replacement = dict(slot, start=begin, end=begin + len(phrase), editable=True,
                                        kind='reported_coverage_question', refusal_reason=None,
-                                       reported_control=controls[topic])
+                                       reported_control=controls[topic], verification_dimension=dimension)
+                break
         result.append(replacement)
     return result
 
@@ -262,7 +268,8 @@ def gaps_verification_prompt(slots):
     return verification_prompt(slots).replace(
         '\nENVIRONMENT_PLACEHOLDERS_JSON:\n',
         ' اربط الإجراء بفجوة الصف نفسه واقتبس مصطلحاً مميزاً من اسم الفجوة. '
-        'قدّم خطوة تحقق مقترحة فقط.\nGAP_PLACEHOLDERS_JSON:\n', 1)
+        'قدّم خطوة تحقق مقترحة فقط؛ إذا كان موضوع الصف فعالية ضابط فاذكر فعاليته صراحةً '
+        'ولا تستبدلها بالتغطية.\nGAP_PLACEHOLDERS_JSON:\n', 1)
 
 
 def log_gap_markers(slots, *, stage='final_gate'):
@@ -292,6 +299,9 @@ def apply_gap_actions(source, slots, raw):
         if slot.get('kind') == 'reported_coverage_question':
             if not terms(slot['reported_control']) <= terms(action):
                 raise ValueError('gap_placeholder_action_not_bound_to_reported_control')
+            if (slot.get('verification_dimension') == 'الفعالية'
+                    and not {'فعالية', 'فاعلية'} & terms(action)):
+                raise ValueError('gap_placeholder_action_not_bound_to_dimension')
             # The existing row status already conveys uncertainty. Supply a
             # proposed evidence check, not a new current-state assertion.
             value = 'إجراء تحقق مقترح: ' + action

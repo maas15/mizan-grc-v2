@@ -208,3 +208,14 @@ The case-specific verification is to match timestamped records and compare outco
         assert status['result']['risk_id'] == 1 and status['result']['analysis'] == saved
     else:
         assert 'error' in status and db.execute('select count(*) from risks').fetchone() == (0,)
+
+
+@pytest.mark.parametrize('kind', sorted(DOCUMENT_TYPES))
+def test_authoring_requires_complete_but_case_scoped_output(kind):
+    ar, en = [authoring_instruction(lang, kind) for lang in ('ar', 'en')]
+    assert 'جميع الأجزاء اللازمة' in ar
+    assert 'خدم قرارًا أو إجراءً داخل نطاق المستخدم' in ar
+    assert 'تضف محتوى لبلوغ عدد' in ar
+    assert 'every part required' in en
+    assert 'decision or action within the user’s scope' in en
+    assert 'pad to a count' in en
