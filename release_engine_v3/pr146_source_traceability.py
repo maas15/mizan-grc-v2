@@ -108,9 +108,9 @@ def _guide_digest(raw):
 
 def _accepted_source(gaps_text):
     from release_engine_v3.pr146_gap_guides import inspect_gap_guides
-    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    from release_engine_v3.rel32_compiler import SCOPED_PROVIDER_MIN_GAP_ROWS
     coverage = inspect_gap_guides(str(gaps_text or ''), lang='ar', min_steps=1)
-    if not coverage.complete or coverage.row_count < PROVIDER_SECTION_MIN_ROWS['gaps']:
+    if not coverage.complete or coverage.row_count < SCOPED_PROVIDER_MIN_GAP_ROWS:
         raise SourceTraceabilityError(_PREFIX + 'accepted_gap_source_invalid')
     rows = [{'id': row.gap_id, 'name': row.gap_name,
              'description': row.cells[2], 'cells': list(row.cells)}
@@ -148,8 +148,8 @@ def _reference_errors(reference):
         if _scope(**scope) != scope:
             return [_PREFIX + 'scope_invalid']
         rows = reference['accepted_rows']
-        from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
-        if (not isinstance(rows, list) or len(rows) < PROVIDER_SECTION_MIN_ROWS['gaps']
+        from release_engine_v3.rel32_compiler import SCOPED_PROVIDER_MIN_GAP_ROWS
+        if (not isinstance(rows, list) or len(rows) < SCOPED_PROVIDER_MIN_GAP_ROWS
                 or reference['accepted_rows_sha256'] != _digest(rows)):
             return [_PREFIX + 'accepted_rows_invalid']
         ids, names = set(), set()

@@ -165,14 +165,14 @@ class CanonicalStrategyDocument:
     def canonical_headings(self) -> Dict[str, str]:
         return dict(REL32_CANONICAL_HEADINGS)
 
-    def validate_schema(self) -> List[str]:
+    def validate_schema(self, *, min_gap_rows: int = 5) -> List[str]:
         """Return schema blockers (empty list = valid)."""
         blockers: List[str] = []
         if len(self.strategic_objectives) < 6:
             blockers.append('rel32_schema:insufficient_objectives')
         if len(self.pillar_initiatives) < 8:
             blockers.append('rel32_schema:insufficient_pillar_initiatives')
-        if len(self.gaps) < 5:
+        if len(self.gaps) < min_gap_rows:
             blockers.append('rel32_schema:insufficient_gaps')
         if len(self.roadmap) < 10:
             blockers.append('rel32_schema:insufficient_roadmap_rows')

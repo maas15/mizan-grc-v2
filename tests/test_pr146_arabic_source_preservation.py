@@ -621,7 +621,11 @@ def test_absent_section_first_batch_keeps_full_main_schema(section):
     full = provider_section_contract(section, 'ar')
     for prompt in (initial, full):
         assert provider_section_header(section) in prompt
-        assert f"الحد الأدنى: {PROVIDER_SECTION_MIN_ROWS[section]}" in prompt
+        if section == 'gaps':
+            assert 'الحد الأدنى: 10' not in prompt
+            assert 'يتحدد عدد الصفوف بالمسائل الجوهرية' in prompt
+        else:
+            assert f"الحد الأدنى: {PROVIDER_SECTION_MIN_ROWS[section]}" in prompt
         assert '4 خطوات' in prompt
     assert 'أول 4 صفوف فقط' in initial and 'أول 4 صفوف فقط' not in full
     if section == 'kpis':
@@ -1369,13 +1373,21 @@ def _structural_deficient_source(key):
                           and 'المبادرة | الوصف' not in line)
         del lines[first_data]
         sections[key] = '\n'.join(lines)
+    elif key == 'gaps':
+        # A one-row fixture exercises the malformed/incomplete repair path
+        # without treating a complete nine-row analysis as defective.
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        cov = inspect_gap_guides(complete)
+        heading, _, body = complete.partition('\n')
+        headers = [line for line in body.splitlines() if line.strip().startswith('|')][:2]
+        def subset(n):
+            rows = [row.raw.rstrip() for row in cov.rows[:n]]
+            guides = [cov.valid_guide_blocks[row.gap_id].strip() for row in cov.rows[:n]]
+            return heading + '\n\n' + '\n'.join(headers + rows) + '\n\n' + '\n\n'.join(guides)
+        sections[key], complete = subset(1), subset(2)
     else:
-        removed_ids = r'(?:10|11|12)' if key == 'kpis' else '10'
-        sections[key] = re.sub(r'^\|\s*' + removed_ids + r'\s*\|[^\n]*\n?',
+        sections[key] = re.sub(r'^\|\s*(?:10|11|12)\s*\|[^\n]*\n?',
                                '', complete, flags=re.M)
-        if key == 'gaps':
-            sections[key] = re.sub(r'^#### دليل تطبيق الفجوة 10:.*\Z', '', sections[key],
-                                   flags=re.M | re.S)
     return sections, complete
 
 
@@ -1442,7 +1454,8 @@ def _structural_api_prompt(application, monkeypatch, context, key='pillars', sou
         if not captured:
             captured.append(('initial', prompt))
             return seed
-        if headings[key] in prompt or (key == 'kpis' and 'REQUESTED_KPI_GUIDES_JSON' in prompt):
+        if headings[key] in prompt or (key == 'kpis' and 'REQUESTED_KPI_GUIDES_JSON' in prompt) \
+                or (key == 'gaps' and 'REQUESTED_GAPS_JSON' in prompt):
             captured.append((key, prompt))
             raise _PromptBoundaryReached()
         # On the baseline, another canonical section can be falsely classified
@@ -1619,6 +1632,8 @@ def test_structural_repair_can_correct_unaccepted_main_ids(
         sections[key] = re.sub(r'^(\|\s*)1(\s*\|)', r'\g<1>' + invalid_id + r'\2',
                                sections[key], count=1, flags=re.M)
     else:
+        if key == 'gaps':
+            sections[key] = candidate
         sections[key] = re.sub(r'^(\|\s*)2(\s*\|)', r'\g<1>1\2',
                                sections[key], count=1, flags=re.M)
     monkeypatch.setattr(structural_application, 'generate_ai_content', lambda *a, **k: candidate)
@@ -2079,21 +2094,18 @@ def test_missing_risk_control_family_identifies_only_affected_row_without_source
 
 
 @pytest.mark.parametrize('mutation', [None, 'reuse-id', 'wrong-name', 'missing-guide', 'short-guide'])
-def test_structural_extends_four_gap_rows_without_regenerating_source(
+def test_structural_completes_only_necessary_guides_for_four_gap_rows(
         structural_application, monkeypatch, mutation):
     from release_engine_v3.pr146_gap_guides import inspect_gap_guides
     from tests.test_pr146_gap_guides import _main, _guide
 
-    source, _ = _main(4)
-    source += '\n\nملاحظة مصدرية تخص الجهة.\n\n' + _guide('1', 'فجوة سحابية مستقلة 1', steps=1)
-    full, names = _main(10)
-    table_lines = full.splitlines()
-    additions = '\n'.join(table_lines[:4] + table_lines[8:])
+    source, names = _main(4)
+    source += '\n\nملاحظة مصدرية تخص الجهة.\n\n' + _guide('1', names['1'], steps=1)
     guides = [_guide(key, name) for key, name in names.items() if key != '1']
     if mutation == 'reuse-id':
-        additions = additions.replace('| 5 |', '| 4 |', 1)
+        guides[0] = _guide('1', names['2'])
     if mutation == 'wrong-name':
-        guides[0] = guides[0].replace('فجوة سحابية مستقلة 2', 'اسم مختلف')
+        guides[0] = _guide('2', 'اسم مختلف')
     if mutation == 'missing-guide':
         guides = guides[1:]
     if mutation == 'short-guide':
@@ -2101,21 +2113,20 @@ def test_structural_extends_four_gap_rows_without_regenerating_source(
     sections = {'gaps': source}
     calls = []
     monkeypatch.setattr(structural_application, 'generate_ai_content',
-                        lambda prompt, **kwargs: calls.append(prompt) or additions + '\n\n' + '\n\n'.join(guides))
+                        lambda prompt, **kwargs: calls.append(prompt) or '\n\n'.join(guides))
     if mutation:
         with pytest.raises(structural_application.RepairError):
             _run_structural_repair(structural_application, sections, 'gaps', _contract_context())
         assert sections['gaps'] == source
     else:
         assert _run_structural_repair(structural_application, sections, 'gaps', _contract_context())
-        result = inspect_gap_guides(sections['gaps'])
-        assert result.complete and result.row_count == 10
-        accepted = inspect_gap_guides(source)
-        assert tuple(row.raw for row in result.rows[:4]) == tuple(row.raw for row in accepted.rows)
+        result, accepted = inspect_gap_guides(sections['gaps']), inspect_gap_guides(source)
+        assert result.complete and result.row_count == 4
+        assert tuple(row.raw for row in result.rows) == tuple(row.raw for row in accepted.rows)
         assert result.valid_guide_blocks['1'] == accepted.valid_guide_blocks['1']
         assert 'ملاحظة مصدرية تخص الجهة.' in sections['gaps']
-    assert len(calls) == 1 and 'أرجع الإضافات فقط' in calls[0]
-    assert source in calls[0]
+    assert calls and all('REQUESTED_GAPS_JSON' in prompt for prompt in calls)
+    assert all('أرجع الإضافات فقط' not in prompt for prompt in calls)
 
 
 def test_structural_kpi_repairs_missing_guides_when_all_main_rows_are_valid(
@@ -2273,13 +2284,14 @@ def test_scoped_api_does_not_insert_template_guides_before_structural_repair(
         _, rows, _ = _canonicalize_provider_tables(source, 'kpi_main', lang='ar', preserve_row_numbers=True)
         assert json.loads(prompt.split('REQUESTED_KPI_GUIDES_JSON:\n')[1]) == [row for _, row in rows[:4]]
         return
-    included = prompt.split('<existing_section>')[-1].split('</existing_section>')[0]
-    assert not re.search(r'^#### دليل (?:تقييم|تنفيذ|تطبيق|معالجة)', included, re.M)
-    source_rows = [line for line in source.splitlines() if line.startswith('|')]
-    included_rows = [line for line in included.splitlines() if line.startswith('|')]
-    assert included_rows == source_rows
-    if key == 'gaps':
-        assert 'أرجع الإضافات فقط' in prompt
+    import json
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    fields = json.loads(prompt.split('REQUESTED_GAPS_JSON:\n', 1)[1])
+    rows = inspect_gap_guides(source).rows
+    assert [str(field['gap_id']) for field in fields] == [row.gap_id for row in rows]
+    assert [field['description'] for field in fields] == [row.cells[2] for row in rows]
+    assert not re.search(r'^#### دليل (?:تقييم|تنفيذ|تطبيق|معالجة)', prompt, re.M)
+    assert 'أرجع الإضافات فقط' not in prompt
 
 @pytest.mark.parametrize('prose,missing', [
     ('تتابع الجهة NCA ECC وNCA DCC وNCA CCC.', []),

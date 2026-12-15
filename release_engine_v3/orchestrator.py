@@ -179,7 +179,8 @@ def rel3_export_with_evidence(
                 artifact.domain, {'selected_frameworks': artifact.selected_frameworks}):
             provider_source = dict(artifact.legacy_sections or {})
             source_errors = validate_provider_strategy_sections(
-                provider_source, lang=artifact.language)
+                provider_source, lang=artifact.language,
+                scoped_gaps=source_trace_reference is not None)
             final_errors.extend(error for errors in source_errors.values() for error in errors)
     bound = backend.get('_rel32_export_artifact_dict') or {}
     if isinstance(bound, dict):

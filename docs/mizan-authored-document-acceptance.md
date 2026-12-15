@@ -52,6 +52,14 @@ input before presenting a final conclusion; if it can be handled as an
 assessment step, name the needed evidence rather than inventing a finding.
 Measure coverage against this plan, not against document length.
 
+For the source-bound Arabic technical Cyber/CCC strategy, gap guides and
+framework-gap links follow the admitted source rows instead of requiring ten
+rows in every assessment. The current table still requires two substantive
+rows; a zero- or one-row assessment is not yet qualified. This change does
+not adjust the independent framework, roadmap, KPI, risk or governance rules
+or qualify other routes. Validate a four-row scoped case and the ten-row
+broader regression through freeze and reopening.
+
 ## Per-type acceptance, in Arabic and English
 
 For each offered route/domain, test fresh authoring on two distinct synthetic

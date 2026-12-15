@@ -863,7 +863,8 @@ def test_non_ccc_convergence_keeps_existing_path_and_final_failure_gate():
     assert any(d[0] == "gaps" and d[1] == "synth_failed:gaps" for d in defects)
 
 
-def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatch, tmp_path):
+@pytest.mark.parametrize('scope', ['broad', 'narrow'])
+def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatch, tmp_path, scope):
     from release_engine_v3.canonical_document import clear_artifact_registry
     from release_engine_v3.orchestrator import clear_rel3_caches
     from release_engine_v3.rel31_authority import clear_rel3_route_artifact_hashes
@@ -882,12 +883,13 @@ def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatc
         clear_rel32_db_load_diag()
 
     clear()
-    sections = provider_sections()
-    # This accepted fixture has three-step guides. Keep eight of them exactly
-    # and regenerate only the last two; the existing 609-cell baseline stays
-    # untouched in its own fixture and suite.
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from tests.test_pr146_provider_compiler_preservation import _scoped_gap_provider_fixture
+    sections = provider_sections() if scope == 'broad' else _scoped_gap_provider_fixture()
+    expected = inspect_gap_guides(sections["gaps"]).gap_ids
+    # Preserve all supplied guides except the two deliberately withheld.
     fragments = re.split(r"(?m)(?=^####\s)", sections["gaps"])
-    original = "".join(fragments[:9]).rstrip()
+    original = "".join(fragments[:-2]).rstrip()
     sections["gaps"] = original
     before_other = {key: value for key, value in sections.items() if key != "gaps"}
     calls = []
@@ -895,7 +897,7 @@ def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatc
     def provider(prompt, **kwargs):
         batch = _requested(prompt)
         calls.append(batch)
-        assert [row["gap_id"] for row in batch] == ["9", "10"]
+        assert tuple(row["gap_id"] for row in batch) == expected[-2:]
         return "\n\n".join(_guide(row) for row in batch)
 
     monkeypatch.setattr(application, "generate_ai_content", provider)
@@ -945,6 +947,15 @@ def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatc
     assert reopened["_rel32_artifact_loaded_from"] == "db_complete_artifact"
     assert reopened["contract_meta"]["requested_frameworks"] == CANONICAL_FRAMEWORKS
     assert reopened["final_markdown"] == artifact["final_markdown"]
+    if scope == 'narrow':
+        import release_engine_v3.pr146_source_traceability as trace
+        from release_engine_v3.rel32_frozen_artifact_persist import final_document_artifact_from_dict
+        from release_engine_v3.orchestrator import rel3_build_render_tree
+        restored = final_document_artifact_from_dict(blob["artifact"])
+        preview = rel3_build_render_tree(restored).markdown_view
+        reference = trace.source_traceability_from_artifact(restored)
+        assert trace.evaluate_rendered_source_traceability(reference, preview) == []
+        assert len(reference['accepted_rows']) == 4
     for schema in ("gap_main", "gap_action"):
         _, wanted, source_errors = _canonicalize_provider_tables(accepted_gaps, schema, lang="ar")
         _, actual, actual_errors = _canonicalize_provider_tables(reopened["sections"]["gaps"], schema, lang="ar")
@@ -952,6 +963,7 @@ def test_repaired_guides_survive_real_freeze_database_save_and_reopen(monkeypatc
         # Include heading association as well as every semantic cell, rather
         # than a bag of words that could conceal reassigned action guides.
         assert actual == wanted
+    assert inspect_gap_guides(reopened["sections"]["gaps"]).gap_ids == expected
     assert len(calls) == 1
     clear()
 

@@ -31,7 +31,7 @@ from release_engine_v3.document_quality_spec import (
     check_strategic_objectives_positive_model,
 )
 from release_engine_v3.rel32_compiler import (
-    PROVIDER_SECTION_MIN_ROWS,
+    PROVIDER_SECTION_MIN_ROWS, SCOPED_PROVIDER_MIN_GAP_ROWS,
     PROVIDER_SECTION_SCHEMAS,
     _canonicalize_provider_tables,
     _provider_table_authority_enabled,
@@ -249,6 +249,9 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
                      'مع وحدتها (أيام، أسابيع، أشهر أو سنوات)، محسوبة من بدء التنفيذ '
                      'أو من مرحلة لها موعد معلوم. لا تكتفِ باسم مرحلة أو ربع سنة '
                      'بلا تاريخ مرجعي، ولا تضع موعداً فعلياً غير مؤكد.')
+    elif section_key == 'gaps':
+        lines.append('يتحدد عدد الصفوف بالمسائل الجوهرية المثبتة أو المطلوب التحقق منها في نطاق الطلب. '
+                     'ادمج التكرار، واربط كل صف بمدخل محدد أو التزام منطبق؛ لا تخترع فجوات.')
     else:
         lines.append(f'الحد الأدنى: {minimum} {_ROW_UNITS_AR[section_key]}.')
     if section_key == 'kpis':
@@ -312,7 +315,7 @@ def provider_section_contract(section_key, lang='ar', *, first_guide_batch=False
     elif section_key == 'gaps':
         labels = schema_header_labels('gap_action', lang=lang)
         lines.extend([
-            ('لهذا الرد الأول، اكتب جدول الفجوات كاملاً ثم أدلة أول 4 صفوف فقط. '
+            ('لهذا الرد الأول، اكتب جدول الفجوات كاملاً ثم أدلة أول 4 صفوف فقط (أو جميع الصفوف إذا كان عددها أقل). '
              'ستُطلب أدلة الصفوف الباقية على دفعات بأرقامها وأسمائها من الجدول.'
              if first_guide_batch else 'لكل صف تحليل، أدرج دليلاً واحداً برقمه واسمه الأصليين:'),
             'انسخ رقم الصف واسم الفجوة من الجدول حرفياً إلى كل عنوان. استخدم صيغة العنوان التالية:',
@@ -598,7 +601,7 @@ def provider_section_contract_defects(section_key, text, lang='ar'):
         diagnostics = provider_pillar_contract_defects(text, lang)
     else:
         diagnostics = list(validate_provider_strategy_sections(
-            {section_key: text}, lang=lang).get(section_key, []))
+            {section_key: text}, lang=lang, scoped_gaps=lang == 'ar').get(section_key, []))
     # Compiler codes contain schema identifiers and optional numeric counts,
     # not headings or cells. Reject any future unrecognized diagnostic shape.
     safe = [code for code in diagnostics if re.fullmatch(
@@ -621,7 +624,7 @@ def section_meets_provider_contract(section_key, text, lang='ar'):
     if section_key not in PROVIDER_SECTION_SCHEMAS:
         return False
     if section_key in validate_provider_strategy_sections(
-            {section_key: text}, lang=lang):
+            {section_key: text}, lang=lang, scoped_gaps=lang == 'ar'):
         return False
     if section_key == 'vision':
         return not _provider_vision_defects(text, lang)
@@ -629,6 +632,10 @@ def section_meets_provider_contract(section_key, text, lang='ar'):
         if (missing_cyber_pillar_numbers(text)
                 or check_pillar_positive_model(text, domain='cyber')):
             return False
+    elif section_key == 'gaps' and lang == 'ar':
+        from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+        coverage = inspect_gap_guides(text, lang=lang, min_steps=1)
+        return coverage.complete and coverage.row_count >= SCOPED_PROVIDER_MIN_GAP_ROWS
     elif section_key == 'roadmap':
         _, rows, _ = _canonicalize_provider_tables(
             text, PROVIDER_SECTION_SCHEMAS[section_key], lang=lang)

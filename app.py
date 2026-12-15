@@ -25339,7 +25339,7 @@ def _compute_missing_framework_references_in_env(
 def validate_arabic_strategy_semantic_richness(sections, lang, doc_subtype=None,
                                                generation_mode='consulting',
                                                domain=None,
-                                               org_structure_is_none=False):
+                                               org_structure_is_none=False, *, scoped_gaps=False):
     """Orchestrator for semantic richness of the final Technical Strategy
     payload. Runs per-section richness validators and aggregates defects.
 
@@ -25629,8 +25629,12 @@ def validate_arabic_strategy_semantic_richness(sections, lang, doc_subtype=None,
                     'before the initiative table: ' + ', '.join(_narrative_missing),
                 ))
     n_gap = count_substantive_gaps(sections.get('gaps', '') or '')
-    # Gap rows: 2 base; 5 for consulting/assurance (Big 4 gap analyses have ≥5)
-    _min_gaps = _RICHNESS_MIN_GAP_ROWS if not _is_consulting_grade else max(_RICHNESS_MIN_GAP_ROWS, 5)
+    # Legacy modes retain their thresholds. The source-scoped path checks
+    # relevance, exact guide identity and framework coverage separately.
+    from release_engine_v3.rel32_compiler import SCOPED_PROVIDER_MIN_GAP_ROWS
+    _min_gaps = (SCOPED_PROVIDER_MIN_GAP_ROWS if scoped_gaps and lang == 'ar'
+                 else max(_RICHNESS_MIN_GAP_ROWS, 5) if _is_consulting_grade
+                 else _RICHNESS_MIN_GAP_ROWS)
     if n_gap < _min_gaps:
         defects.append((
             'gap_rows_insufficient_for_richness',
@@ -27013,6 +27017,12 @@ def synthesize_gaps_depth(sections, lang, domain='Cyber Security',
         from release_engine_v3.pr146_gap_guides import (
             GapGuideError, complete_missing_gap_guides, inspect_gap_guides,
         )
+        from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+        from release_engine_v3.rel32_compiler import SCOPED_PROVIDER_MIN_GAP_ROWS
+        if provider_contract_enabled(domain, lang, selected, {
+                **(request_context if isinstance(request_context, dict) else {}),
+                'generation_mode': generation_mode}):
+            _effective_min_gaps = SCOPED_PROVIDER_MIN_GAP_ROWS
         coverage = inspect_gap_guides(gaps, lang=lang, min_steps=1)
         # A valid accepted main table is immutable. Ask only for missing
         # guides instead of repeatedly rewriting all rows and all guides.
@@ -44193,7 +44203,9 @@ def _pr146_repair_structural_provider_section(
         provider_contract_enabled, provider_section_contract_defects,
         section_meets_provider_contract,
     )
-    from release_engine_v3.rel32_compiler import PROVIDER_SECTION_MIN_ROWS
+    from release_engine_v3.rel32_compiler import (
+        PROVIDER_SECTION_MIN_ROWS, SCOPED_PROVIDER_MIN_GAP_ROWS,
+    )
     requested = _pr146_requested_framework_snapshot(context)
     selected = requested if requested is not None else context.get('frameworks')
     domain = context.get('domain')
@@ -44213,17 +44225,15 @@ def _pr146_repair_structural_provider_section(
     if confidence_defects == [] or (not is_confidence and complete(before)):
         return False
     domain_context = get_strategy_domain_context(domain, lang, selected_frameworks=selected)
-    gap_extension = None
     guide_state = None
     if section_key == 'gaps':
         from release_engine_v3.pr146_gap_guides import (
-            gap_table_extension_source, merge_gap_table_extension, inspect_gap_guides,
+            inspect_gap_guides,
         )
-        gap_extension = gap_table_extension_source(before, PROVIDER_SECTION_MIN_ROWS['gaps'])
         # The structural slot owns a valid main table's missing guides. Share
         # the later richness repair's request budget and exact source proof.
         coverage = inspect_gap_guides(before, lang=lang)
-        if (coverage.main_rows_valid and coverage.row_count >= PROVIDER_SECTION_MIN_ROWS['gaps']
+        if (coverage.main_rows_valid and coverage.row_count >= SCOPED_PROVIDER_MIN_GAP_ROWS
                 and coverage.missing_guide_ids):
             shared = context.setdefault('_pr146_gap_guide_state', {'calls_used': 0})
             guide_state = dict(shared)
@@ -44250,8 +44260,9 @@ def _pr146_repair_structural_provider_section(
             maturity=context.get('maturity_level') or context.get('maturity') or '',
             generation_mode=context['generation_mode'], request_context=context,
             min_rows=(max(_RICHNESS_MIN_CSF_ROWS, _RICHNESS_MIN_RISK_ROWS, 5)
-                      if is_confidence else PROVIDER_SECTION_MIN_ROWS[section_key]),
-            gap_table_extension=gap_extension, augment_pillar_blocks=(section_key == 'pillars'), **options,
+                      if is_confidence else SCOPED_PROVIDER_MIN_GAP_ROWS if section_key == 'gaps'
+                      else PROVIDER_SECTION_MIN_ROWS[section_key]),
+            augment_pillar_blocks=(section_key == 'pillars'), **options,
             org_structure_is_none=bool(context.get('org_structure_is_none')),
             validation_error=(str(validation_error) + '\nPreserve every accepted row and its '
                               'substantive values, original gap/KPI identities and valid guides. '
@@ -44266,8 +44277,6 @@ def _pr146_repair_structural_provider_section(
         candidate = _pr146_structural_kpi_candidate(before, lang, request_candidate)
     elif guide_state is None:
         candidate = request_candidate()
-        if gap_extension:
-            candidate = merge_gap_table_extension(before, candidate, gap_extension)
     trial = dict(sections)
     trial[section_key] = candidate
     scalar_defect = (_pr146_confidence_scalar_preservation_defect(before, candidate)
@@ -44336,7 +44345,7 @@ def _pr146_repair_provider_source_sections(sections, lang, context):
         context.get('domain') or 'cyber', lang,
         selected_frameworks=context.get('frameworks'),
         request_context=repair_context)
-    initial = validate_provider_strategy_sections(sections, lang=lang)
+    initial = validate_provider_strategy_sections(sections, lang=lang, scoped_gaps=canonical_contract)
     if not initial and not canonical_contract:
         return proof
     domain_context = dict(get_strategy_domain_context('Cyber Security'))
@@ -44431,7 +44440,8 @@ def _pr146_repair_provider_source_sections(sections, lang, context):
                 request_context=repair_context)
             trial = dict(sections)
             trial[key] = candidate
-            unresolved = validate_provider_strategy_sections(trial, lang=lang).get(key)
+            unresolved = validate_provider_strategy_sections(
+                trial, lang=lang, scoped_gaps=canonical_contract).get(key)
             trace_errors = (validate_source_traceability(trace_reference, candidate)
                             if trace_reference is not None else [])
             rows_preserved = _pr146_provider_rows_preserved(before, candidate, key, lang)
@@ -44460,7 +44470,8 @@ def _pr146_repair_provider_source_sections(sections, lang, context):
             proof['blocking_errors'].append(
                 f'final_quality_gate_failed:provider_source_repair_failed:{key}:'
                 + type(exc).__name__)
-    for key, errors in validate_provider_strategy_sections(sections, lang=lang).items():
+    for key, errors in validate_provider_strategy_sections(
+            sections, lang=lang, scoped_gaps=canonical_contract).items():
         for error in errors:
             proof['blocking_errors'].append('final_quality_gate_failed:' + error)
     proof['blocking_errors'] = list(dict.fromkeys(proof['blocking_errors']))
@@ -70929,6 +70940,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 _wb_rich = validate_arabic_strategy_semantic_richness(
                                     sections, lang, doc_subtype=doc_subtype,
                                     generation_mode=_generation_mode,
+                                    scoped_gaps=_canonical_provider_contract,
                                     domain=domain)
                                 if _wb_rich:
                                     for _rtag, _rdetail in _wb_rich:
@@ -78461,6 +78473,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     lang=lang,
                                     domain=str(_dcode or ''),
                                     generation_mode=_generation_mode,
+                                    scoped_gaps=_canonical_provider_contract,
                                     stale_issues_before=list(
                                         _quality_issues_post or []),
                                 ))
@@ -78512,6 +78525,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                 sections, lang, doc_subtype=doc_subtype,
                                 generation_mode=_final_ctx.get(
                                     'generation_mode', 'consulting'),
+                                scoped_gaps=_canonical_provider_contract,
                                 domain=domain,
                                 org_structure_is_none=bool(_final_ctx.get(
                                     'org_structure_is_none', False)))
@@ -78644,6 +78658,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                             generation_mode=_final_ctx.get(
                                                 'generation_mode',
                                                 'consulting'),
+                                            scoped_gaps=_canonical_provider_contract,
                                             domain=domain,
                                             org_structure_is_none=bool(
                                                 _final_ctx.get(
@@ -78793,6 +78808,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                             generation_mode=_final_ctx.get(
                                                 'generation_mode',
                                                 'consulting'),
+                                            scoped_gaps=_canonical_provider_contract,
                                             domain=domain,
                                             org_structure_is_none=True))
                                 except Exception as _rdeD:
@@ -79156,6 +79172,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                             generation_mode=_final_ctx.get(
                                                 'generation_mode',
                                                 'consulting'),
+                                            scoped_gaps=_canonical_provider_contract,
                                             domain=domain,
                                             org_structure_is_none=True))
                                 except Exception as _rdeSF:
@@ -79342,6 +79359,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         generation_mode=_final_ctx.get(
                                             'generation_mode',
                                             'consulting'),
+                                        scoped_gaps=_canonical_provider_contract,
                                         domain=domain,
                                         org_structure_is_none=bool(
                                             _final_ctx.get(
@@ -79429,6 +79447,7 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     generation_mode=_final_ctx.get(
                                         'generation_mode',
                                         'consulting'),
+                                    scoped_gaps=_canonical_provider_contract,
                                     domain=domain,
                                     org_structure_is_none=bool(
                                         _final_ctx.get(

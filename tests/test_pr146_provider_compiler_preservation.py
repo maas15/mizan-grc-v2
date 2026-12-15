@@ -1596,3 +1596,88 @@ def test_existing_third_pillar_heading_alone_cannot_create_unsupported_content(s
     assert 'PILLAR_3_SOURCE_TARGET:' not in third_pillar_prompt(source, {})
     with pytest.raises(ValueError, match='pillar_3_'):
         merge_third_pillar(source, bounds, _THIRD_HEAD)
+
+
+def _scoped_gap_provider_fixture(kept=(1, 2, 7, 9)):
+    """Keep the material gaps for a narrower assessment, not synthetic padding."""
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.rel32_table_schema_binding import schema_header_labels, schema_keys
+
+    sections = provider_sections()
+    original = inspect_gap_guides(sections['gaps'])
+    picked = [row for row in original.rows if int(row.gap_id) in kept]
+    names = {row.gap_name for row in picked}
+    sections['gaps'] = (
+        '## تحليل الفجوات\n\n| # | الفجوة | الوصف | الأولوية | الحالة |\n|---|---|---|---|---|\n'
+        + '\n'.join(row.raw.rstrip() for row in picked)
+        + '\n\n' + '\n\n'.join(original.valid_guide_blocks[row.gap_id] for row in picked)
+    )
+
+    def table(schema, filter_gap=False):
+        _, rows, errors = _canonicalize_provider_tables(sections['traceability'], schema, lang='ar')
+        assert not errors
+        return '\n'.join([
+            '| ' + ' | '.join(schema_header_labels(schema, 'ar')) + ' |',
+            '| ' + ' | '.join('---' for _ in schema_header_labels(schema, 'ar')) + ' |',
+            *('| ' + ' | '.join(row[key] for key in schema_keys(schema)) + ' |' for _, row in rows
+              if not filter_gap or row['gap'] in names)])
+    sections['traceability'] = ('## مصفوفة تتبع الأطر المرجعية\n\n'
+                               + table('trace_fw_init') + '\n\n' + table('trace_fw_gap', True))
+    return sections
+
+
+@pytest.mark.parametrize('kept', [(1, 2, 7, 9), tuple(range(1, 11))])
+def test_scoped_gap_counts_stay_bound_through_completeness_and_freeze(kept):
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.pr146_source_traceability import (
+        REFERENCE_KEY, create_source_traceability_reference, validate_source_reference,
+        validate_source_traceability,
+    )
+    from release_engine_v3.rel32_compiler import validate_provider_strategy_sections
+    from release_engine_v3.rel32_complete_strategy_compiler import (
+        compile_complete_cyber_ar_technical_strategy, evaluate_rel32_final_strategy_completeness,
+    )
+
+    sections = _scoped_gap_provider_fixture(kept)
+    before = deepcopy(sections)
+    reference = create_source_traceability_reference(
+        sections['gaps'], domain='cyber', lang='ar', document_type='strategy',
+        doc_subtype='technical', generation_mode='consulting', requested_frameworks=SELECTED_FRAMEWORKS)
+    assert validate_source_traceability(reference, sections['traceability']) == []
+    assert not validate_provider_strategy_sections(sections, lang='ar', scoped_gaps=True)
+    if len(kept) < 10:
+        assert 'gaps' in validate_provider_strategy_sections(sections, lang='ar')
+    compiled = compile_complete_cyber_ar_technical_strategy(sections, request_context={
+        'domain': 'cyber', 'lang': 'ar', 'generation_mode': 'consulting', 'flags': {'rel32': True},
+        'backend': {'provider_strategy_sections': sections, REFERENCE_KEY: reference,
+                    'selected_frameworks': SELECTED_FRAMEWORKS},
+    })
+    assert not any('provider_schema:gaps' in error or 'gap_table' in error
+                   or 'provider_source_traceability:' in error
+                   for error in compiled.blocking_errors), compiled.blocking_errors
+    restored = compiled.document.metadata[REFERENCE_KEY]
+    frozen = compiled.legacy_sections
+    assert validate_source_reference(restored, frozen, require_bound=True) == []
+    assert tuple(int(row.gap_id) for row in inspect_gap_guides(frozen['gaps']).rows) == kept
+    assert 'gaps:gap_table' in evaluate_rel32_final_strategy_completeness(
+        frozen, scoped_gaps=True)['sections_present_after']
+    assert sections == before
+
+
+def test_scoped_gap_count_does_not_pass_missing_guide_or_trace_link():
+    from release_engine_v3.pr146_gap_guides import inspect_gap_guides
+    from release_engine_v3.pr146_provider_contract import section_meets_provider_contract
+    from release_engine_v3.pr146_source_traceability import (
+        create_source_traceability_reference, validate_source_traceability,
+    )
+    sections = _scoped_gap_provider_fixture()
+    coverage = inspect_gap_guides(sections['gaps'])
+    truncated = sections['gaps'].replace(coverage.valid_guide_blocks['9'], '')
+    assert not section_meets_provider_contract('gaps', truncated)
+    reference = create_source_traceability_reference(
+        sections['gaps'], domain='cyber', lang='ar', document_type='strategy',
+        doc_subtype='technical', generation_mode='consulting', requested_frameworks=SELECTED_FRAMEWORKS)
+    trace = '\n'.join(line for line in sections['traceability'].splitlines()
+                      if coverage.rows[-1].gap_name not in line)
+    assert validate_source_traceability(reference, trace)

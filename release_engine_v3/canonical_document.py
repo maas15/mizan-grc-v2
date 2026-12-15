@@ -708,7 +708,9 @@ def _legacy_to_canonical_sections(
     if provider_evidence_sections:
         # The legacy canonical table parser retains only the first schema per
         # section. A source section can own multiple guide, factor, or threat tables.
-        evidence_keys = {'kpi_guides': 'kpis', 'confidence': 'confidence', 'environment': 'environment'}
+        evidence_keys = {'kpi_guides': 'kpis', 'confidence': 'confidence', 'environment': 'environment',
+                         'scoped_gap_rows': 'gaps', 'scoped_gap_trace': 'traceability',
+                         'scoped_gap_kpis': 'kpis'}
         complete = {key: sections_src[key] for evidence, key in evidence_keys.items()
                     if evidence in provider_evidence_sections and key in sections_src}
         sections.update(saved_source_canonical_sections(complete))

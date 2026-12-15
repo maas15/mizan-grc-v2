@@ -1080,8 +1080,13 @@ PROVIDER_SECTION_MIN_ROWS = {
 }
 
 
+# The source-scoped Arabic consulting path proves coverage and traceability
+# separately; its table structure does not impose a ten-row evidence quota.
+SCOPED_PROVIDER_MIN_GAP_ROWS = 2
+
+
 def validate_provider_strategy_sections(
-        sections: Dict[str, str], *, lang: str = 'ar',
+        sections: Dict[str, str], *, lang: str = 'ar', scoped_gaps: bool = False,
 ) -> Dict[str, List[str]]:
     """Return source-section defects for one targeted provider repair attempt.
 
@@ -1092,9 +1097,11 @@ def validate_provider_strategy_sections(
     for key, schema in PROVIDER_SECTION_SCHEMAS.items():
         source = str((sections or {}).get(key) or '')
         _, rows, errors = _canonicalize_provider_tables(source, schema, lang=lang)
+        minimum = (SCOPED_PROVIDER_MIN_GAP_ROWS if scoped_gaps and key == 'gaps'
+                   else PROVIDER_SECTION_MIN_ROWS[key])
         if not rows:
             errors.append(f'rel32_provider_schema:{key}:missing_table')
-        elif len(rows) < PROVIDER_SECTION_MIN_ROWS[key]:
+        elif len(rows) < minimum:
             errors.append(f'rel32_provider_schema:{key}:insufficient_rows:{len(rows)}')
         if key == 'gaps':
             _, treatments, treatment_errors = _canonicalize_provider_tables(
@@ -1107,7 +1114,8 @@ def validate_provider_strategy_sections(
             _, gap_rows, gap_errors = _canonicalize_provider_tables(
                 source, 'trace_fw_gap', lang=lang)
             errors.extend(gap_errors)
-            if len(gap_rows) < PROVIDER_SECTION_MIN_ROWS[key]:
+            # The bound source reference checks every accepted gap identity.
+            if len(gap_rows) < (1 if scoped_gaps else PROVIDER_SECTION_MIN_ROWS[key]):
                 errors.append('rel32_provider_schema:traceability:missing_gap_matrix')
         if errors:
             defects[key] = list(dict.fromkeys(errors))
@@ -1131,7 +1139,8 @@ def _preserve_provider_structured_sections(
     evidence = evidence or {}
     evidence_sections = []
     blockers = [error for errors in validate_provider_strategy_sections(
-        provider_sections, lang=lang).values() for error in errors]
+        provider_sections, lang=lang, scoped_gaps=source_traceability_reference is not None
+    ).values() for error in errors]
     preserved: List[str] = []
     for key, schema in PROVIDER_SECTION_SCHEMAS.items():
         source = provider_sections.get(key, '')
@@ -1377,16 +1386,28 @@ def compile_canonical_strategy_document(
         doc.metadata['provider_table_authority'] = True
         doc.metadata['provider_preserved_sections'] = provider_preserved
         repairs.append('rel32:provider_structured_content_preserved')
+    scoped_gap_source_bound = False
     if source_trace_reference is not None:
         try:
             source_trace_reference = bind_source_traceability_reference(source_trace_reference, legacy)
             doc.metadata[REFERENCE_KEY] = source_trace_reference
+            scoped_gap_source_bound = lang == 'ar'
+            if (scoped_gap_source_bound and not provider_blockers
+                    and len(source_trace_reference['accepted_rows']) < PROVIDER_SECTION_MIN_ROWS['gaps']):
+                # Narrow scope may use separate trace matrices. The legacy
+                # single-table renderer discards one and relabels the other.
+                # Carry already bound native sections to Preview and export.
+                source_sections = doc.metadata.setdefault('provider_evidence_sections', [])
+                for key in ('scoped_gap_rows', 'scoped_gap_trace', 'scoped_gap_kpis'):
+                    if key not in source_sections:
+                        source_sections.append(key)
         except SourceTraceabilityError as exc:
             provider_blockers.extend(exc.errors)
 
     doc.metadata['_compiled_sections'] = legacy
     doc.roadmap = tuple(_parse_roadmap_rows(legacy.get('roadmap', '')))
-    schema_blockers = doc.validate_schema()
+    schema_blockers = doc.validate_schema(
+        min_gap_rows=SCOPED_PROVIDER_MIN_GAP_ROWS if scoped_gap_source_bound else 5)
     blockers: List[str] = list(schema_blockers) + provider_blockers
 
     if _has_placeholder_gaps(ai_sections.get('gaps', '')):
