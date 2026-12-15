@@ -4094,3 +4094,79 @@ def test_scope_repair_adds_missing_awareness_without_demoting_valid_eighth_goal(
     assert not provider_section_contract_defects('vision', output)
     assert lines[i] in output
     assert 'مقترح داعم للأهداف الاستراتيجية' not in output
+
+
+def test_objective_words_inside_data_rows_do_not_reset_the_header():
+    from release_engine_v3.document_quality_spec import _parse_so_table_rows
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    source = _contract_sections()['vision']
+    lines = source.splitlines()
+    i = next(i for i, line in enumerate(lines) if line.startswith('| 8 |'))
+    cells = lines[i].split('|')
+    assert len(cells) == 7
+    cells[4] = ' يتطلب إثبات الهدف في سجل نتائج الاختبار المعتمد '
+    lines[i] = '|'.join(cells)
+    changed = '\n'.join(lines)
+    assert len(_parse_so_table_rows(changed)) == 8
+    assert provider_section_contract_defects('vision', changed) == []
+
+
+@pytest.mark.parametrize('declined', [False, True])
+def test_joint_vision_defects_use_one_bounded_repair(contract_application, monkeypatch, declined):
+    from release_engine_v3.pr146_objective_scope import objective_scope_prompt
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    sections = _contract_sections()
+    source = sections['vision'].replace('متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', '≤ 12 دقيقة')
+    lines = source.splitlines()
+    for number, replacement in {
+        6: '| 6 | مراجعة العقود الحرجة لخدمات غيم-73 | 90% من عقود الخدمات ضمن سجل مراجعة الجهة | توثيق الأدلة التعاقدية والقرارات | 6 أشهر |',
+        8: '| 8 | رفع امتثال NCA DCC غيم-73 | 85% من ضوابط NCA DCC المنطبقة لها إثبات في سجل اختبارات حماية البيانات | ضبط نطاق الأدلة المنطبقة | 6 أشهر |',
+    }.items():
+        j = next(i for i, line in enumerate(lines) if line.startswith(f'| {number} |'))
+        lines[j] = replacement
+    sections['vision'] = source = '\n'.join(lines)
+    assert set(provider_section_contract_defects('vision', source)) == {
+        'so_required_family_missing:awareness_training',
+        'so_required_family_missing:data_protection_dcc',
+        'so_target_without_scope', 'so_duplicate_family:framework_compliance',
+    }
+    calls = []
+
+    def fake_model(**kwargs):
+        plan = kwargs['objective_scope']
+        calls.append(plan)
+        assert plan.scope_ids == ('3',) and plan.compliance_ids == ('2', '8')
+        assert (plan.awareness_id, plan.dcc_id) == ('9', '10')
+        assert '"data_protection"' in objective_scope_prompt(plan, 'غيم-73', 'joint')
+        return json.dumps({
+            'scopes': [{'id': '3', 'scope': 'متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات',
+                        'proposed_measure': None}],
+            'awareness': {'id': '9', 'objective': 'رفع فاعلية التدريب والتوعية الأمنية',
+                          'target': '90% من موظفي الخدمات الحرجة يجتازون تقييم التوعية في سجل التدريب',
+                          'rationale': 'معالجة ضعف توثيق التدريب لدى مشغلي الخدمات',
+                          'timeframe': '12 شهراً'},
+            'data_protection': {'id': '10',
+                                'objective': ('رفع امتثال NCA DCC' if declined else
+                                              'رفع تغطية تصنيف البيانات الحساسة'),
+                                'target': '95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
+                                'rationale': 'ربط سجلات التصنيف بمالكي البيانات الحساسة',
+                                'timeframe': '6 أشهر'},
+        }, ensure_ascii=False)
+
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', fake_model)
+    if declined:
+        with pytest.raises(contract_application.RepairError, match='objective_scope_data_protection_invalid'):
+            _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+        assert sections['vision'] == source
+    else:
+        result = _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+        assert result['rebuilt'] and result['total_after'] == 9
+        updated = sections['vision']
+        assert provider_section_contract_defects('vision', updated) == []
+        for n in (1, 4, 5, 6, 7):
+            assert next(l for l in lines if l.startswith(f'| {n} |')) in updated
+        assert '≤ 12 دقيقة (متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات)' in updated
+        assert '95% من الضوابط المختارة' in updated and '85% من ضوابط NCA DCC' in updated
+    assert len(calls) == 1

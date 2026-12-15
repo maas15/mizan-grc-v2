@@ -20,6 +20,8 @@ class ObjectiveScopePlan:
     scope_ids: tuple
     awareness_id: str | None
     proposal_ids: tuple = ()
+    dcc_id: str | None = None
+    compliance_ids: tuple = ()
 
 
 def _objective_rows(source):
@@ -36,6 +38,8 @@ def _objective_rows(source):
 
 def plan_objective_scope(source, codes, min_rows):
     allowed = {'so_required_family_missing:awareness_training',
+               'so_required_family_missing:data_protection_dcc',
+               'so_duplicate_family:framework_compliance',
                'so_target_without_scope', 'so_target_percent_only'}
     defects = set(codes)
     if not defects or defects - allowed or not defects & {
@@ -47,18 +51,28 @@ def plan_objective_scope(source, codes, min_rows):
         return None
     if len(rows) < min_rows:
         return None
-    awareness_id = None
+    awareness_id = dcc_id = None
+    next_id = max(int(row['row_num']) for row in rows) + 1
     if 'so_required_family_missing:awareness_training' in defects:
-        awareness_id = str(max(int(row['row_num']) for row in rows) + 1)
+        awareness_id = str(next_id)
+        next_id += 1
+    if 'so_required_family_missing:data_protection_dcc' in defects:
+        dcc_id = str(next_id)
+    compliance_ids = ()
+    if 'so_duplicate_family:framework_compliance' in defects:
+        compliance_ids = tuple(row['row_num'] for row in rows
+                               if _objective_family(row['objective']) == 'compliance_ecc_dcc')
+        if len(compliance_ids) != 2:
+            return None
     scopes = tuple(r['row_num'] for r in rows
                    if (not _so_target_has_scope(r['target'], r['timeframe'])
                        or (r['target'].endswith('%') and len(re.findall(
                            r'[\u0621-\u064a]+', r['target'])) < 3)))
-    if not scopes and not awareness_id:
+    if not scopes and not (awareness_id or dcc_id):
         return None
     proposals = tuple(r["row_num"] for r in rows if r["row_num"] in scopes
                       and not _THRESHOLD.search(r["target"]))
-    return ObjectiveScopePlan(source, scopes, awareness_id, proposals)
+    return ObjectiveScopePlan(source, scopes, awareness_id, proposals, dcc_id, compliance_ids)
 
 
 def objective_scope_prompt(plan, context, defects):
@@ -68,6 +82,18 @@ def objective_scope_prompt(plan, context, defects):
                            for i in plan.scope_ids],
                 'awareness': ({'id': plan.awareness_id, 'objective': '…', 'target': '…',
                               'rationale': '…', 'timeframe': '…'} if plan.awareness_id else None)}
+    dcc_instruction = ''
+    if plan.dcc_id:
+        response['data_protection'] = {
+            'id': plan.dcc_id, 'objective': '…', 'target': '…',
+            'rationale': '…', 'timeframe': '…',
+        }
+        dcc_instruction = (
+            'في data_protection، اكتب هدفاً مستقلاً عن الامتثال العام يقيس نتيجة على '
+            'البيانات الحساسة نفسها مثل تصنيفها أو حمايتها أو تشفيرها. '
+            'سمِّ ما يُقاس والمجموعة والدليل، وقدّم المستهدف كمقترح لا كإنجاز أو متطلب نظامي. '
+            'اكتب إطاراً زمنياً رقمياً بوحدته. لا تعِد أهداف الامتثال العامة.\n'
+        )
     return ('PR146_BOUNDED_OBJECTIVE_SCOPE\n'
             'أعد كائن JSON وحده بالمفاتيح المحددة. لكل مستهدف ناقص، اقترح نطاقاً قابلاً للقياس ومحدداً '
             'يصف مجموعة القياس أو الدليل المطلوب لهذا الهدف نفسه، استناداً إلى السياق والصف الأصلي. '
@@ -83,7 +109,8 @@ def objective_scope_prompt(plan, context, defects):
             'للمعرّفات المطلوبة أدناه وحدها، اكتب وصفاً عربياً قابلاً للتحقق يتضمن الرقم وما يُقاس '
             'ووحدته واتجاه حده عند الحاجة، وليس رقماً منفرداً أو ادعاء تنفيذ أو التزام تنظيمي. '
             'أبقِ حقل scope دون أرقام. لا تغيّر الإطار الزمني.\n'
-            'معرّفات مقياس القبول المطلوبة: ' + json.dumps(plan.proposal_ids) + '\n' +
+            + dcc_instruction
+            + 'معرّفات مقياس القبول المطلوبة: ' + json.dumps(plan.proposal_ids) + '\n' +
             'شكل الرد: ' + json.dumps(response, ensure_ascii=False)
             + '\nالصفوف الحالية للقراءة فقط: ' + json.dumps(rows, ensure_ascii=False)
             + '\nالسياق: ' + context + '\nسبب الاستكمال: ' + defects)
@@ -110,7 +137,10 @@ def merge_objective_scope(plan, response):
         reply = json.loads(fenced[1] if fenced else response, object_pairs_hook=_unique_object)
     except (ValueError, TypeError) as exc:
         raise ValueError('objective_scope_response_invalid') from exc
-    if not isinstance(reply, dict) or set(reply) != {'scopes', 'awareness'} or not isinstance(reply['scopes'], list):
+    fields = {'scopes', 'awareness'}
+    if plan.dcc_id:
+        fields.add('data_protection')
+    if not isinstance(reply, dict) or set(reply) != fields or not isinstance(reply['scopes'], list):
         raise ValueError('objective_scope_response_shape')
     scope_by_id = {}
     for item in reply['scopes']:
@@ -149,23 +179,29 @@ def merge_objective_scope(plan, response):
         scope_by_id[key] = (scope.strip(), measure.strip() if expects_proposal else None)
     if set(scope_by_id) != set(plan.scope_ids):
         raise ValueError('objective_scope_unresolved')
-    awareness = reply['awareness']
     keys = ('objective', 'target', 'rationale', 'timeframe')
-    if plan.awareness_id:
-        if (not isinstance(awareness, dict) or set(awareness) != {'id', *keys}
-                or awareness['id'] != plan.awareness_id
-                or not all(_plain(awareness[k]) for k in keys)
-                or _objective_family(awareness['objective']) != 'awareness_or_resilience'
-                or not _so_target_has_scope(awareness['target'], awareness['timeframe'])):
-            raise ValueError('objective_scope_awareness_invalid')
-    elif awareness is not None:
-        raise ValueError('objective_scope_awareness_unrequested')
+    additions = []
+    for slot, number, family in (
+            ('awareness', plan.awareness_id, 'awareness_or_resilience'),
+            ('data_protection', plan.dcc_id, 'data_protection_dcc')):
+        authored = reply.get(slot)
+        if number:
+            if (not isinstance(authored, dict) or set(authored) != {'id', *keys}
+                    or authored['id'] != number
+                    or not all(_plain(authored[k]) for k in keys)
+                    or _objective_family(authored['objective']) != family
+                    or not _so_target_has_scope(authored['target'], authored['timeframe'])):
+                raise ValueError('objective_scope_' + slot + '_invalid')
+            additions.append({'row_num': number, **{key: authored[key].strip() for key in keys}})
+        elif authored is not None:
+            raise ValueError('objective_scope_' + slot + '_unrequested')
 
     text = plan.source
     table, indices, rows, originals = _objective_rows(text)
     raw = text[table.start:table.end].splitlines(keepends=True)
     merged = raw[:2]
-    for row, line in zip(rows, raw[2:], strict=True):
+    changed = {}
+    for row in rows:
         number = row['row_num']
         if number in scope_by_id:
             scope, measure = scope_by_id[number]
@@ -174,10 +210,30 @@ def merge_objective_scope(plan, response):
                 row['target'] += '؛ مقياس قبول مقترح: ' + measure
             if not _so_target_has_scope(row['target'], row['timeframe']):
                 raise ValueError('objective_scope_row_invalid:target_still_unscoped')
-            line = _markdown_row({**row, 'row_num': originals[number]}, indices) + '\n'
+            changed[number] = row
+
+    skip = None
+    if plan.compliance_ids:
+        first, skip = plan.compliance_ids
+        a, b = (next(row for row in rows if row['row_num'] == key)
+                for key in (first, skip))
+        # Preserve original obligations and paired measures without inventing
+        # an aggregate target or averaging across dissimilar evidence.
+        consolidated = {'row_num': first}
+        for key in keys:
+            consolidated[key] = (a[key] if a[key] == b[key] else
+                                 a[key] + f' ({first})؛ ' + b[key] + f' ({skip})')
+        changed[first] = consolidated
+
+    for row, line in zip(rows, raw[2:], strict=True):
+        number = row['row_num']
+        if number == skip:
+            continue
+        if number in changed:
+            eol = line[len(line.rstrip('\r\n')):]
+            line = _markdown_row({**changed[number], 'row_num': originals[number]}, indices) + eol
         merged.append(line)
-    if plan.awareness_id:
-        new = {'row_num': plan.awareness_id, **{key: awareness[key].strip() for key in keys}}
+    for new in additions:
         if not merged[-1].endswith(('\r', '\n')):
             merged[-1] += '\n'
         merged.append(_markdown_row(new, indices) + '\n')

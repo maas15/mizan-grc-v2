@@ -569,9 +569,15 @@ def _parse_so_table_rows(vision: str) -> List[Dict[str, str]]:
     in_table = False
     col_map: Dict[str, int] = {}
     for ln in (vision or '').splitlines():
-        if '|' in ln and ('الهدف' in ln or 'objective' in ln.lower()):
+        # A data cell may say 'الهدف' (or 'objective'); it cannot
+        # introduce another header or cause us to discard the entire row.
+        headers = [c.strip().lower() for c in ln.strip().strip('|').split('|')]
+        if (ln.strip().startswith('|') and len(headers) >= 4
+                and not headers[0].isdigit()
+                and any(re.search(r'^(?:الهدف(?: الاستراتيجي)?|(?:strategic )?objective|goal)$', c)
+                        for c in headers)
+                and any(re.search(r'مستهد|target|metric', c) for c in headers)):
             in_table = True
-            headers = [c.strip().lower() for c in ln.strip('|').split('|')]
             col_map = {}
             for i, h in enumerate(headers):
                 if re.search(r'(?:^|\s)ال?هدف|objective', h) and 'مستهد' not in h:

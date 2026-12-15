@@ -16164,7 +16164,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         )
     elif structured_objective_scope:
         system_prompt += (
-            "\n\nReturn only the requested JSON object containing scopes and awareness. "
+            "\n\nReturn only the requested JSON object. Include data_protection only when requested. "
             "Use id, scope, and proposed_measure uniformly; proposed_measure is null for scope-only rows. "
             "For requested proposals, name a measure with a number and say what is measured. "
             "Preserve all original targets, evidence, timeframes, and row identities."
