@@ -3543,6 +3543,37 @@ def test_pr146_clears_only_proven_final_rebuild_failures(contract_application):
     assert status == {'vision': 'failed', 'synth_status': {'vision': 'failed', 'gaps': 'failed'}}
 
 
+@pytest.mark.parametrize('zero_base', ['١٢٣٤٥٦٧٨', '۱۲۳۴۵۶۷۸'])
+def test_scope_repair_preserves_localized_objective_ids_and_other_rows(
+        contract_application, monkeypatch, zero_base):
+    import json
+    import re
+    sections = _contract_sections()
+    source = sections['vision'].replace('| # |', '| الرقم |', 1)
+    source = source.replace('متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', '95%')
+    source = re.sub(r'(?m)^\| ([1-8]) \|',
+                    lambda match: '| ' + zero_base[int(match[1]) - 1] + ' |', source)
+    sections['vision'] = source
+    app = contract_application
+    assert app.count_valid_objective_rows(source) == 0
+    captured = []
+    def reply(**kwargs):
+        plan = kwargs['objective_scope']
+        captured.append(plan.scope_ids)
+        return json.dumps({'scopes': [{'id': '3',
+                          'scope': 'من إجمالي سجلات اختبار كشف الحوادث الحرجة',
+                          'proposed_measure': None}], 'awareness': None}, ensure_ascii=False)
+    monkeypatch.setattr(app, 'ai_repair_strategy_section', reply)
+    result = _run_contract_synth(app, 'vision', sections, _contract_context())
+    assert result['rebuilt'] and result['total_after'] == 8
+    assert captured == [('3',)]
+    repaired = sections['vision']
+    assert f'| {zero_base[2]} |' in repaired
+    for line in source.splitlines():
+        if line.startswith('| ') and not line.startswith(f'| {zero_base[2]} |'):
+            assert line in repaired
+
+
 def test_vision_rejection_retains_source_and_next_prompt_gets_precise_codes(
         contract_application, monkeypatch):
     from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
@@ -4036,3 +4067,30 @@ def test_structured_maturity_framework_citation_needs_local_zero_trust_action(co
     else:
         addition = _structured_projection(reply, facts, refs)
         assert 'المستوى 3 خلال 18 شهراً' in addition and condition in addition
+
+
+def test_scope_repair_adds_missing_awareness_without_demoting_valid_eighth_goal():
+    from release_engine_v3.pr146_objective_scope import merge_objective_scope, plan_objective_scope
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    lines = _contract_sections()['vision'].splitlines()
+    i = next(i for i, line in enumerate(lines) if line.startswith('| 6 |'))
+    lines[i] = ('| 6 | رفع تغطية مراجعة عقود غيم-73 الحرجة | '
+                '90% من عقود الخدمات الحرجة ضمن سجل مراجعة الجهة | '
+                'إثبات مراجعة شروط الضمان التعاقدية | 12 شهراً |')
+    source = '\n'.join(lines).replace('متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', '95%')
+    codes = provider_section_contract_defects('vision', source)
+    plan = plan_objective_scope(source, codes, 8)
+    assert plan and plan.scope_ids == ('3',) and plan.awareness_id == '9'
+    reply = {
+        'scopes': [{'id': '3', 'scope': 'من إجمالي سجلات اختبار كشف الحوادث الحرجة',
+                    'proposed_measure': None}],
+        'awareness': {'id': '9', 'objective': 'رفع تغطية التدريب والتوعية الأمنية',
+                      'target': '90% من موظفي الخدمات الحرجة يجتازون تقييم التوعية في سجل التدريب',
+                      'rationale': 'الحد من أخطاء التعامل مع رسائل التصيد في غيم-73',
+                      'timeframe': '12 شهراً'},
+    }
+    output = merge_objective_scope(plan, json.dumps(reply, ensure_ascii=False))
+    assert not provider_section_contract_defects('vision', output)
+    assert lines[i] in output
+    assert 'مقترح داعم للأهداف الاستراتيجية' not in output

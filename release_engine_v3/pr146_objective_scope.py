@@ -5,10 +5,10 @@ import json
 import re
 
 from release_engine_v3.document_quality_spec import (
-    MAX_SO_OBJECTIVES, _objective_family, _so_target_has_scope,
+    _objective_family, _so_target_has_scope,
 )
 from release_engine_v3.pr146_confidence_evidence import strategy_cell_is_placeholder
-from release_engine_v3.pr146_coverage_delta import _markdown_row, _read
+from release_engine_v3.pr146_coverage_delta import _ARABIC_ROW_DIGITS, _markdown_row, _read
 
 _MIN_SCOPE_ARABIC_WORDS = 4
 _THRESHOLD = re.compile(r"\d|%|≤|≥|<|>|sla", re.I)
@@ -19,8 +19,19 @@ class ObjectiveScopePlan:
     source: str
     scope_ids: tuple
     awareness_id: str | None
-    supporting_id: str | None
     proposal_ids: tuple = ()
+
+
+def _objective_rows(source):
+    table, indices, rows = _read(
+        source, 'strategic_objectives', allow_localized_objective_ids=True)
+    originals = {}
+    for row in rows:
+        original = row['row_num']
+        normalized = original.translate(_ARABIC_ROW_DIGITS)
+        originals[normalized] = original
+        row['row_num'] = normalized
+    return table, indices, rows, originals
 
 
 def plan_objective_scope(source, codes, min_rows):
@@ -31,35 +42,27 @@ def plan_objective_scope(source, codes, min_rows):
             'so_target_without_scope', 'so_target_percent_only'}:
         return None
     try:
-        _, _, rows = _read(source, 'strategic_objectives')
+        _, _, rows, _ = _objective_rows(source)
     except ValueError:
         return None
     if len(rows) < min_rows:
         return None
-    awareness_id = supporting_id = None
+    awareness_id = None
     if 'so_required_family_missing:awareness_training' in defects:
         awareness_id = str(max(int(row['row_num']) for row in rows) + 1)
-        if len(rows) == MAX_SO_OBJECTIVES:
-            # With the seven named outcomes already present, only one
-            # unclassified proposal can occupy the eighth slot. Preserve
-            # it verbatim as a supporting proposal, not as awareness.
-            unclassified = [r['row_num'] for r in rows if _objective_family(r['objective']) is None]
-            if len(unclassified) != 1:
-                return None
-            supporting_id = unclassified[0]
-    scopes = tuple(r['row_num'] for r in rows if r['row_num'] != supporting_id
-                   and (not _so_target_has_scope(r['target'], r['timeframe'])
-                        or (r['target'].endswith('%') and len(re.findall(
-                            r'[\u0621-\u064a]+', r['target'])) < 3)))
+    scopes = tuple(r['row_num'] for r in rows
+                   if (not _so_target_has_scope(r['target'], r['timeframe'])
+                       or (r['target'].endswith('%') and len(re.findall(
+                           r'[\u0621-\u064a]+', r['target'])) < 3)))
     if not scopes and not awareness_id:
         return None
     proposals = tuple(r["row_num"] for r in rows if r["row_num"] in scopes
                       and not _THRESHOLD.search(r["target"]))
-    return ObjectiveScopePlan(source, scopes, awareness_id, supporting_id, proposals)
+    return ObjectiveScopePlan(source, scopes, awareness_id, proposals)
 
 
 def objective_scope_prompt(plan, context, defects):
-    _, _, rows = _read(plan.source, 'strategic_objectives')
+    _, _, rows, _ = _objective_rows(plan.source)
     response = {'scopes': [{'id': i, 'scope': '…',
                             'proposed_measure': '…' if i in plan.proposal_ids else None}
                            for i in plan.scope_ids],
@@ -159,15 +162,11 @@ def merge_objective_scope(plan, response):
         raise ValueError('objective_scope_awareness_unrequested')
 
     text = plan.source
-    table, indices, rows = _read(text, 'strategic_objectives')
+    table, indices, rows, originals = _objective_rows(text)
     raw = text[table.start:table.end].splitlines(keepends=True)
     merged = raw[:2]
-    supporting = None
     for row, line in zip(rows, raw[2:], strict=True):
         number = row['row_num']
-        if number == plan.supporting_id:
-            supporting = row
-            continue
         if number in scope_by_id:
             scope, measure = scope_by_id[number]
             row['target'] += ' (' + scope + ')'
@@ -175,7 +174,7 @@ def merge_objective_scope(plan, response):
                 row['target'] += '؛ مقياس قبول مقترح: ' + measure
             if not _so_target_has_scope(row['target'], row['timeframe']):
                 raise ValueError('objective_scope_row_invalid:target_still_unscoped')
-            line = _markdown_row(row, indices) + '\n'
+            line = _markdown_row({**row, 'row_num': originals[number]}, indices) + '\n'
         merged.append(line)
     if plan.awareness_id:
         new = {'row_num': plan.awareness_id, **{key: awareness[key].strip() for key in keys}}
@@ -183,11 +182,4 @@ def merge_objective_scope(plan, response):
             merged[-1] += '\n'
         merged.append(_markdown_row(new, indices) + '\n')
     body = ''.join(merged).rstrip('\r\n')
-    if supporting:
-        # These labels are schema, not generated recommendations. Every
-        # original value survives, including the original proposal's target.
-        body += ('\n\n### مقترح داعم للأهداف الاستراتيجية\n\n'
-                 + '\n\n'.join(label + ': ' + supporting[key] for label, key in (
-                     ('المقترح', 'objective'), ('المستهدف الوارد', 'target'),
-                     ('المبرر', 'rationale'), ('الإطار الزمني', 'timeframe'))))
     return text[:table.start] + body + '\n' + text[table.end:]

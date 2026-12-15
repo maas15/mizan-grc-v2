@@ -25982,10 +25982,21 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
     if canonical_contract:
         eff_min = max(eff_min, PROVIDER_SECTION_MIN_ROWS['vision'])
 
+    def count_bound_vision_rows(text):
+        if canonical_contract:
+            # Inspect a normalized structural view using the same aliases as
+            # compiler admission. Do not rewrite provider text or relax the
+            # existing measurable-row and timeframe validation.
+            from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+            normalized, _rows, _errors = _canonicalize_provider_tables(
+                text, 'strategic_objectives', lang=lang)
+            return count_valid_objective_rows(normalized)
+        return count_valid_objective_rows(text)
+
     summary = {'rebuilt': False, 'preserved': 0, 'injected': [],
                'min_rows': eff_min}
     vision = sections.get('vision', '') or ''
-    n_so = count_valid_objective_rows(vision)
+    n_so = count_bound_vision_rows(vision)
     summary['preserved'] = n_so
 
     # Threshold: sufficient if the vision already meets the effective
@@ -26064,9 +26075,14 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
         try:
             repaired = merge_objective_scope(objective_scope, repaired)
         except ValueError as exc:
-            if isinstance(request_context, dict) and re.fullmatch(
-                    r'objective_scope_[a-z_]+(?::[a-z_]+)?', str(exc)):
-                request_context[previous_candidate_key] = (str(exc),)
+            reason = str(exc)
+            if re.fullmatch(r'objective_scope_[a-z_]+(?::[a-z_]+)?', reason):
+                if isinstance(request_context, dict):
+                    request_context[previous_candidate_key] = (reason,)
+            else:
+                reason = 'objective_scope_merge_invalid'
+            print(f'[VISION-SOURCE-REPAIR] stage=scope_merge_rejected code={reason}',
+                  flush=True)
             error = RepairError(f'synthesize_objectives_depth: {exc}')
             error.section = 'vision'
             raise error from exc
@@ -26079,7 +26095,7 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
             error.section = 'vision'
             raise error from exc
 
-    n_after = count_valid_objective_rows(repaired)
+    n_after = count_bound_vision_rows(repaired)
     if n_after < eff_min or (canonical_contract
             and not section_meets_provider_contract('vision', repaired, lang)):
         # PR-5B.9E — annotate with section='vision' so downstream
@@ -26091,6 +26107,9 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
                            if canonical_contract else [])
         if canonical_contract and isinstance(request_context, dict):
             request_context[previous_candidate_key] = tuple(candidate_codes)
+        if canonical_contract:
+            print(f'[VISION-SOURCE-REPAIR] stage=candidate_rejected rows={n_after} '
+                  f'expected={eff_min} codes={",".join(candidate_codes)}', flush=True)
         detail = ' codes=' + ','.join(candidate_codes) if candidate_codes else ''
         _err = RepairError(
             f'synthesize_objectives_depth: AI-repaired vision has '

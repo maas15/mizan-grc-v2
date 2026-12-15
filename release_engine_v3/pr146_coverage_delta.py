@@ -28,7 +28,10 @@ class CoverageDelta:
     objective_family: str = "awareness_or_resilience"
 
 
-def _read(text, schema):
+_ARABIC_ROW_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+
+
+def _read(text, schema, *, allow_localized_objective_ids=False):
     columns = REL32_TABLE_SCHEMAS[schema]['columns']
     matches = [(table, indices) for table in _tables(_lines(text))
                if (indices := _provider_column_indices(list(table.header), columns))
@@ -43,7 +46,11 @@ def _read(text, schema):
             for row in table.rows]
     if any(strategy_cell_is_placeholder(value) for row in rows for value in row.values()):
         raise ValueError('coverage_delta_empty_cell')
-    ids = [row['row_num'] for row in rows]
+    ids = [
+        row['row_num'].translate(_ARABIC_ROW_DIGITS)
+        if allow_localized_objective_ids and schema == 'strategic_objectives'
+        else row['row_num'] for row in rows
+    ]
     if not all(re.fullmatch(r'[1-9][0-9]{0,5}', key) for key in ids) or len(set(ids)) != len(ids):
         raise ValueError('coverage_delta_id_invalid')
     return table, indices, rows
