@@ -1,4 +1,5 @@
 """Focused checks for the contract used during staged strategy generation."""
+import re
 import json
 
 import pytest
@@ -596,3 +597,70 @@ def test_fresh_kpi_intake_and_guide_planner_share_capacity(
         assert app._pr146_kpi_guides_complete(completed, 'ar')
 
     assert len(calls) == int(has_duplicate)
+
+
+@pytest.mark.parametrize('reply_kind', ['valid', 'wrong_id', 'same_measure', 'extra_row', 'cloud_regression'])
+def test_failed_reproposal_repairs_only_overlapping_awareness_and_response_rows(
+        structural_application, monkeypatch, reply_kind):
+    from release_engine_v3.pr146_provider_contract import (
+        provider_section_contract_defects, section_meets_provider_contract,
+    )
+    from release_engine_v3.pr146_kpi_collision import repeated_measure_prompt
+    from tests.test_pr146_arabic_source_preservation import _structural_sections
+
+    app = structural_application
+    clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].strip()
+    lines = clean.splitlines()
+    by_id = {line.split('|')[1].strip(): line for line in lines if re.match(r'^\| \d+ \|', line)}
+    header = next(i for i, line in enumerate(lines) if line.startswith('| # |'))
+    awareness = next(line for line in by_id.values() if 'التصيد' in line and 'التوعية' in line)
+    mttr = next(line for line in by_id.values() if 'MTTR' in line)
+    copied = lambda row, n: re.sub(r'^\| \d+ \|', f'| {n} |', row)
+    candidate = '\n'.join([clean, copied(awareness, 13), copied(mttr, 14)])
+    duplicate_codes = set(provider_section_contract_defects('kpis', candidate, 'ar'))
+    assert duplicate_codes == {'kpi_duplicate_metric_labels', 'kpi_duplicate_family:awareness_phishing',
+                               'kpi_duplicate_family:incident_response_mttr'}
+    reproposal = '\n'.join([clean.replace('غيم-73', 'نسخة-ثانية'), copied(awareness, 13)])
+    row13 = ('| 13 | نسبة مراجعات الأصول الحرجة الموثقة | KPI | ≥ 90% | '
+             'عدد مراجعات الأصول الموقعة / إجمالي مراجعات الأصول المجدولة × 100 | '
+             'سجل مراجعات الأصول | شهري | مدير الخدمة الرقمية |')
+    row14 = ('| 14 | نسبة مراجعات صلاحيات الدعم الموثقة | KPI | ≥ 90% | '
+             'عدد مراجعات صلاحيات الدعم المعتمدة / إجمالي مراجعات صلاحيات الدعم المجدولة × 100 | '
+             'سجل صلاحيات الدعم | شهري | مدير الخدمة الرقمية |')
+    reply_rows = [row13, row14]
+    if reply_kind == 'wrong_id':
+        reply_rows[0] = row13.replace('| 13 |', '| 2 |', 1)
+    elif reply_kind == 'same_measure':
+        cells = row13.split('|')
+        cells[5] = awareness.split('|')[5]
+        reply_rows[0] = '|'.join(cells)
+    elif reply_kind == 'extra_row':
+        reply_rows.append(row14.replace('| 14 |', '| 15 |', 1))
+    reply = '\n'.join([*lines[header:header + 2], *reply_rows])
+    calls = []
+
+    if reply_kind == 'cloud_regression':
+        monkeypatch.setattr(app, '_pr146_ccc_executable_evidence',
+                            lambda sections: {'measurable_kpi': [] if row13 in sections['kpis'] else ['proof']})
+
+    def request(**kwargs):
+        calls.append(kwargs)
+        if 'kpi_main_defects' in kwargs:
+            return reproposal
+        plan = kwargs['kpi_collision_plan']
+        assert plan.replaceable == ('13', '14')
+        assert set(plan.protected) == set(by_id)
+        prompt = repeated_measure_prompt(plan, {'organization': 'جهة تجريبية'})
+        assert 'معرفات الصفوف المطلوبة: 13، 14' in prompt
+        assert 'جهة تجريبية' in prompt
+        return reply
+
+    if reply_kind == 'valid':
+        result = app._pr146_validate_missing_kpi_proposal('', candidate, 'ar', request)
+        assert section_meets_provider_contract('kpis', result)
+        assert all(line in result for line in by_id.values())
+        assert row13 in result and row14 in result and 'نسخة-ثانية' not in result
+    else:
+        with pytest.raises(app._Pr146FreshKpiProposalError, match='kpi_repeated_repair_'):
+            app._pr146_validate_missing_kpi_proposal('', candidate, 'ar', request)
+    assert len(calls) == 2

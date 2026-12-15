@@ -18,7 +18,8 @@ from tests.test_pr146_arabic_source_preservation import (
 
 CONVERGENCE_CASES = {'dcc_pillar_kpi_convergence', 'dcc_pillar_kpi_convergence_rejected'}
 COMBINED = CONVERGENCE_CASES | {'dcc_pillar_kpi', 'dcc_pillar_kpi_rejected', 'dcc_pillar_kpi_stale'}
-FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused'}
+REPEATED_KPI_CASE = 'fresh_kpi_conflict_repeated_measure_recovered'
+FRESH_KPI_CASES = {'fresh_kpi_conflict_corrected', 'fresh_kpi_conflict_refused', REPEATED_KPI_CASE}
 COMBINED_LATE_CASES = {'combined_late_pass', 'combined_late_bad_objective',
                        'combined_late_bad_risk', 'combined_late_bad_ccc'}
 LIVE_SHAPE_GAP_CASES = {'live_shape_gap_verification', 'live_shape_gap_recovered',
@@ -29,7 +30,7 @@ LIVE_SHAPE_POSITIVE_CASES = LIVE_SHAPE_GAP_CASES - {'live_shape_gap_unbound'}
 PENDING_ENCRYPTION_CHECK = ('ما الأنظمة التي يشملها التشفير المبلّغ عنه؟ قارن جرد الأنظمة '
                             'بإعدادات التشفير وسجلاته لتحديد الأنظمة المشمولة.')
 FRESH_GAP_CASES = {'fresh_gap_intake_repaired', 'fresh_gap_intake_refused'} | LIVE_SHAPE_GAP_CASES
-GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected'}
+GUIDE_CASES = COMBINED | {'kpi_guide_id_only', 'fresh_kpi_conflict_corrected', REPEATED_KPI_CASE}
 STAGED_MATURITY = {'fourth_pillar_and_maturity', 'fourth_pillar_maturity_unbound',
                    'fourth_pillar_maturity_corrected'}
 FOURTH_PILLAR_CASES = STAGED_MATURITY | {'fourth_pillar_refused'}
@@ -342,6 +343,7 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     ('coverage_delta',False,True),('coverage_delta_rejected',False,False),
     ('kpi_guide_id_only',False,True),
     ('fresh_kpi_conflict_corrected',False,True),('fresh_kpi_conflict_refused',False,False),
+    (REPEATED_KPI_CASE,False,True),
     ('fresh_gap_intake_repaired',False,True),('fresh_gap_intake_refused',False,False),
     ('live_shape_gap_verification',True,True),('live_shape_gap_recovered',True,True),
     ('live_shape_gap_unbound',True,False),
@@ -447,12 +449,27 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                     assert slot['kind'] == 'description_status_note' and slot['editable']
             calls.append('fresh-gap-table')
             return candidate
+        if prompt.startswith('PR146_KPI_REPEATED_MEASURE_REPAIR'):
+            assert case == REPEATED_KPI_CASE
+            assert 'معرفات الصفوف المطلوبة: 11، 12' in prompt
+            calls.append('scoped-kpi-row-retry')
+            clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
+            lines = clean.splitlines()
+            i = next(i for i, line in enumerate(lines) if line.startswith('| # |'))
+            return '\n'.join(lines[i:i+2] + [
+                line for line in lines if line.startswith(('| 11 |', '| 12 |'))])
         if case in FRESH_KPI_CASES and 'خطة الجدول الجديد' in prompt:
             from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
             clean = _structural_sections()['kpis'].split('### أدلة تقييم مؤشرات الأداء', 1)[0].rstrip()
             lines = clean.splitlines()
             by_row = {int(line.split('|')[1]): line for line in lines if re.match(r'^\| \d+ \|', line)}
-            conflicts = {11: 2, 12: 9}
+            if case == REPEATED_KPI_CASE:
+                awareness = next(n for n, line in by_row.items()
+                                 if 'التصيد' in line and 'التوعية' in line)
+                mttr = next(n for n, line in by_row.items() if 'MTTR' in line)
+                conflicts = {11: awareness, 12: mttr}
+            else:
+                conflicts = {11: 2, 12: 9}
             for bad, original in conflicts.items():
                 i = lines.index(by_row[bad])
                 # Unique row IDs and titles; the underlying measures still collide.
@@ -462,7 +479,9 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                 lines[i] = '|'.join(cells)
             duplicate = '\n'.join(lines)
             codes = provider_section_contract_defects('kpis', duplicate, 'ar')
-            assert {'kpi_duplicate_family:compliance', 'kpi_duplicate_family:data_classification'} <= set(codes), codes
+            expected_families = (('awareness_phishing', 'incident_response_mttr')
+                                 if case == REPEATED_KPI_CASE else ('compliance', 'data_classification'))
+            assert {'kpi_duplicate_family:' + family for family in expected_families} <= set(codes), codes
             corrected = 'KPI_MAIN_VALIDATION_CODES:' in prompt
             calls.append('corrected-kpi-table' if corrected else 'initial-kpi-table')
             if corrected:
@@ -867,6 +886,11 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
         assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
         assert calls.index('corrected-kpi-table') < next(i for i, call in enumerate(calls)
                                                          if isinstance(call, tuple))
+        assert 'للمتابعة الفصلية' not in preview
+    if case == REPEATED_KPI_CASE:
+        assert calls.count('initial-kpi-table') == calls.count('corrected-kpi-table') == 1
+        assert calls.count('scoped-kpi-row-retry') == 1
+        assert calls.index('corrected-kpi-table') < calls.index('scoped-kpi-row-retry')
         assert 'للمتابعة الفصلية' not in preview
     if case in GUIDE_CASES:
         assert [entry[1] for entry in calls if isinstance(entry, tuple)] == [

@@ -63168,7 +63168,10 @@ def ai_repair_strategy_section(
             mode = 'اكتب جدول مؤشرات الأداء الرئيسية فقط.'
             guide_rule = ('اختم الرد بعد آخر صف في الجدول. ستُطلب أدلة التقييم لاحقاً بأرقام المؤشرات وأسمائها وصيغها المعتمدة. '
                           f'لا تتجاوز {guide_capacity} مؤشراً مختلفاً كي يمكن إعداد أدلة القياس لكل صف. '
-                          'قدّم المؤشرات المرتبطة بالأهداف ذات الأولوية ولا تملأ العدد بمؤشرات مكررة. ')
+                          'حدّد قبل الكتابة لكل صف النتيجة ومجتمع القياس والصيغة ومصدر البيانات. '
+                          'إذا تطابقت هوية القياس فلا تكرر الصف باسم أو مستهدف آخر. '
+                          'لا تجمع إتمام التدريب والإبلاغ عن التصيّد إلا كقياسين مختلفين '
+                          'بدليل وصيغة ومجتمع صريح لكل منهما. لا تملأ العدد بمؤشرات مكررة. ')
         source_rule = (' استند إلى حقائق الجهة والأهداف الواردة أدناه. '
                        if new_table else
                        ' احتفظ بكل صف مقبول برقمه الأصلي وبكل قيمة مصدرية سليمة، وأكمل الحقول والصفوف الناقصة. ')
@@ -63208,8 +63211,13 @@ def ai_repair_strategy_section(
             prompt += '\nREQUESTED_MAIN_KPI_GUIDES_JSON:\n' + json.dumps(
                 kpi_main_guides, ensure_ascii=False)
     if canonical_contract and section_key == 'kpis' and kpi_collision_plan:
-        from release_engine_v3.pr146_kpi_collision import collision_prompt
-        prompt = collision_prompt(kpi_collision_plan, {
+        from release_engine_v3.pr146_kpi_collision import (
+            RepeatedMeasureRepair, collision_prompt, repeated_measure_prompt,
+        )
+        build_collision_prompt = (repeated_measure_prompt
+                                  if isinstance(kpi_collision_plan, RepeatedMeasureRepair)
+                                  else collision_prompt)
+        prompt = build_collision_prompt(kpi_collision_plan, {
             'organization': org_name, 'sector': sector, 'maturity': maturity,
             'frameworks': fws, 'objectives': sections.get('vision', ''),
             'roadmap': sections.get('roadmap', ''), 'diagnostic_context': diagnostic_context,
@@ -64055,7 +64063,8 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
         return (_pr146_fresh_kpi_guide_capacity(candidate, lang)
                 if section_meets_provider_contract('kpis', candidate, lang) else candidate)
     from release_engine_v3.pr146_kpi_collision import (
-        apply_classification_collision, plan_classification_collision,
+        apply_classification_collision, apply_repeated_measure_repair,
+        plan_classification_collision, plan_repeated_measure_repair,
     )
     plan = plan_classification_collision(candidate, duplicate_codes)
     if plan:
@@ -64071,6 +64080,7 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
             return _pr146_fresh_kpi_guide_capacity(corrected, lang)
         except ValueError as exc:
             raise _Pr146FreshKpiProposalError(str(exc)) from exc
+    original_candidate = candidate
     print(f'[KPI-SOURCE-INTAKE] stage=fresh_reproposal codes={",".join(duplicate_codes)}', flush=True)
     corrected = request_corrected(
         kpi_main_defects=duplicate_codes, validation_error='pr146_fresh_kpi_reproposal')
@@ -64080,6 +64090,25 @@ def _pr146_validate_missing_kpi_proposal(before, response, lang, request_correct
         raise _Pr146FreshKpiProposalError(str(exc)) from exc
     if not section_meets_provider_contract('kpis', candidate, lang):
         codes = provider_section_contract_defects('kpis', candidate, lang)
+        if codes and all(code.startswith('kpi_duplicate_') for code in codes):
+            # The second draft still collided. Patch the first draft, not
+            # the whole re-proposal, so we keep the unaffected authoring.
+            for anchor, anchor_codes in ((original_candidate, duplicate_codes), (candidate, codes)):
+                collision = plan_repeated_measure_repair(anchor, anchor_codes, lang)
+                if not collision:
+                    continue
+                print('[KPI-SOURCE-INTAKE] stage=repeated_measure_row_retry '
+                      f'rows={len(collision.replaceable)}', flush=True)
+                try:
+                    reply = request_corrected(kpi_collision_plan=collision)
+                    patched = apply_repeated_measure_repair(collision, reply, lang)
+                    before_ccc = _pr146_ccc_executable_evidence({'kpis': anchor})
+                    after_ccc = _pr146_ccc_executable_evidence({'kpis': patched})
+                    if any(before_ccc[k] and not after_ccc[k] for k in before_ccc):
+                        raise ValueError('kpi_repeated_repair_cloud_coverage_regressed')
+                    return _pr146_fresh_kpi_guide_capacity(patched, lang)
+                except ValueError as exc:
+                    raise _Pr146FreshKpiProposalError(str(exc)) from exc
         raise _Pr146FreshKpiProposalError(','.join(codes) or 'kpi_main_contract_incomplete')
     return _pr146_fresh_kpi_guide_capacity(candidate, lang)
 
