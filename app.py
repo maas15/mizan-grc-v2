@@ -85630,6 +85630,10 @@ def api_generate_docx():
                 )
                 if not (
                     _rel26_should_gate_export(domain, lang)
+                    # The REL2.6 byte-evidence gate checks strategy
+                    # structure (roadmap rows, pillars). A policy or audit
+                    # has none, so it blocked every Arabic cyber one.
+                    and not _is_generic_export_document_type(_docx_select_type)
                     and not (data.get('_rel26_internal')
                              or data.get('skip_rel26_gate'))
                 ):

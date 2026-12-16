@@ -360,6 +360,34 @@ class RouteExportTests(unittest.TestCase):
         self.assertNotIn('​', text)
         self.assertNotRegex(text, r'ECC 2-\S2-\S3')
 
+    def test_sync_routes_with_export_evidence_gate_enabled(self):
+        # CI sets REL2_SKIP_EXPORT_EVIDENCE; production does not. With the
+        # gate live, the strategy byte-evidence check must not be applied to
+        # an Arabic cyber policy on the synchronous routes either.
+        saved = os.environ.pop('REL2_SKIP_EXPORT_EVIDENCE', None)
+        try:
+            for kind, magic, reader in (('docx', b'PK', _docx_text),
+                                        ('pdf', b'%PDF', _pdf_text)):
+                for lang, src, label in (('ar', POLICY_AR, 'وثيقة سياسة'),
+                                         ('en', POLICY_EN, 'Policy Document')):
+                    with self.subTest(kind=kind, lang=lang):
+                        r = self.client.post(
+                            f'/api/generate-{kind}',
+                            json={'content': src, 'filename': 'p',
+                                  'language': lang, 'org_name': 'Test Org',
+                                  'doc_type': label,
+                                  'domain': 'Cyber Security',
+                                  'artifact_type': 'policy',
+                                  'selected_frameworks': ['NCA ECC']},
+                            headers=self.h)
+                        self.assertEqual(
+                            r.status_code, 200, r.data[:300])
+                        self.assertTrue(r.data.startswith(magic))
+                        self._assert_document(reader(r.data), src, lang, kind)
+        finally:
+            if saved is not None:
+                os.environ['REL2_SKIP_EXPORT_EVIDENCE'] = saved
+
     def test_ui_payload_with_stale_strategy_id_is_still_refused(self):
         # The server keeps refusing a strategy_id on a non-strategy export;
         # the fix is that the UI no longer sends one.
