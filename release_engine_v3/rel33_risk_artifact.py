@@ -95,10 +95,23 @@ def _split_risk_markdown(content: str) -> Dict[str, str]:
     sections: Dict[str, str] = {}
     current = '_body'
     buf: List[str] = []
+
+    def _flush() -> None:
+        # Several headings classify to the same key (every heading that
+        # mentions "risk"/"مخاطر" maps to ``register``). Assigning overwrote
+        # the earlier ones, so a document with "Risk Context", "Risk
+        # Register" and "Risk Summary" exported only the last of them and the
+        # register table was lost. Keep them all, in document order.
+        text = '\n'.join(buf).strip()
+        if not text:
+            return
+        prev = sections.get(current)
+        sections[current] = f'{prev}\n\n{text}' if prev else text
+
     for ln in (content or '').splitlines():
         if ln.strip().startswith('##'):
             if buf:
-                sections[current] = '\n'.join(buf).strip()
+                _flush()
             head = ln.strip().lstrip('#').strip().lower()
             if any(m in head for m in ('register', 'سجل', 'مخاطر', 'risk')):
                 current = 'register'
@@ -110,7 +123,7 @@ def _split_risk_markdown(content: str) -> Dict[str, str]:
         else:
             buf.append(ln)
     if buf:
-        sections[current] = '\n'.join(buf).strip()
+        _flush()
     return sections
 
 
