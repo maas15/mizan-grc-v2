@@ -9,7 +9,9 @@ from tests.test_pr146_arabic_source_preservation import (
 )
 
 
-@pytest.mark.parametrize('invalid_slot', [None, 'compliance', 'unscoped', 'wrong_id'])
+@pytest.mark.parametrize('invalid_slot', [None, 'compliance', 'unscoped', 'wrong_id', 'vague',
+                                          'inventory', 'inventory_with_mfa', 'not_enforced',
+                                          'no_evidence'])
 def test_access_objective_joint_repair_replays_live_defect_shape(
         contract_application, monkeypatch, invalid_slot):
     from release_engine_v3.pr146_objective_scope import objective_scope_prompt
@@ -37,6 +39,16 @@ def test_access_objective_joint_repair_replays_live_defect_shape(
         assert plan.compliance_ids == ('2', '4')
         assert plan.iam_id == '9' and plan.dcc_id is None and plan.awareness_id is None
         assert '"access_management": {"id": "9"' in objective_scope_prompt(plan, 'غيم-73', ','.join(codes))
+        prompt = objective_scope_prompt(plan, 'غيم-73', ','.join(codes))
+        assert 'البسط على الحسابات التي ثبت فرض المصادقة' in prompt
+        targets = {
+            'unscoped': '90%',
+            'vague': 'مقترح: 90% تحسن مستوى إدارة الوصول',
+            'inventory': 'مقترح: 90% من الحسابات المميزة مدرجة في سجل الجرد',
+            'inventory_with_mfa': 'مقترح: 90% من الحسابات المميزة مدرجة في سجل الجرد، لمن ثبت فرض المصادقة متعددة العوامل عليهم',
+            'not_enforced': 'مقترح: 90% من الحسابات المميزة لم تجتز اختبار فرض المصادقة متعددة العوامل في سجل التحقق',
+            'no_evidence': 'مقترح: 90% من الحسابات المميزة ثبت فرض المصادقة متعددة العوامل عليها',
+        }
         return json.dumps({
             'scopes': [{'id': '3', 'scope': 'متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات',
                         'proposed_measure': None}],
@@ -45,8 +57,8 @@ def test_access_objective_joint_repair_replays_live_defect_shape(
                 'id': '4' if invalid_slot == 'wrong_id' else '9',
                 'objective': ('رفع امتثال NCA CCC بأدلة IAM' if invalid_slot == 'compliance'
                               else 'ضبط IAM والمصادقة متعددة العوامل للحسابات المميزة'),
-                'target': ('90%' if invalid_slot == 'unscoped' else
-                           'مقترح: 90% من حسابات المستأجر السحابي المميزة تجتاز اختبار المصادقة في سجل الوصول'),
+                'target': targets.get(invalid_slot,
+                            'مقترح: 90% من حسابات المستأجر السحابي المميزة تجتاز اختبار فرض المصادقة متعددة العوامل في سجل التحقق'),
                 'rationale': 'التحقق من الوصول إلى خدمات غيم-73 قبل إزالة الاستثناءات',
                 'timeframe': '6 أشهر',
             },
@@ -68,3 +80,21 @@ def test_access_objective_joint_repair_replays_live_defect_shape(
         for n in (1, 5, 6, 7, 8):
             assert next(line for line in lines if line.startswith(f'| {n} |')) in output
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('objective','target','matches'), [
+    ('فرض MFA على الحسابات المميزة',
+     'مقترح: ٩٠٪ من الحسابات المميزة ثبت تطبيق المصادقة متعددة العوامل عليها وفق تقرير التحقق', True),
+    ('ضبط مراجعة IAM للحسابات المميزة',
+     'مقترح: 90% من الحسابات المميزة مدرجة في سجل المراجعة', True),
+    ('فرض MFA على الحسابات المميزة',
+     'مقترح: 90% من الحسابات المميزة مدرجة في الجرد؛ ثبت فرض المصادقة متعددة العوامل وفق تقرير التحقق', False),
+    ('فرض MFA على الحسابات المميزة',
+     'مقترح: 90% من الحسابات المميزة ثبت تطبيق MFA عليها؛ الدليل: تقرير التحقق', True),
+    ('فرض MFA على الحسابات المميزة',
+     'مقترح: 90% من الحسابات المميزة ثبت تطبيق سياسة IAM عليها وفق سجل التحقق', False),
+])
+def test_access_measure_uses_outcome_named_by_the_objective(objective, target, matches):
+    from release_engine_v3.pr146_objective_scope import _mfa_percentage_measures_enforcement
+
+    assert _mfa_percentage_measures_enforcement(objective, target) is matches

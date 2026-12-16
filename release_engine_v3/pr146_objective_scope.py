@@ -14,6 +14,49 @@ _MIN_SCOPE_ARABIC_WORDS = 4
 _THRESHOLD = re.compile(r"\d|%|≤|≥|<|>|sla", re.I)
 
 
+# Applied only to percentage targets for the explicitly stated MFA outcome
+# in the optional repaired access slot; other IAM outcomes use their own scope.
+_MFA_TERM = re.compile(
+    r'(?<!\w)MFA(?!\w)|المصادق[ةه]\s+متعدد[ةه]\s+العوامل|'
+    r'multi[ -]?factor authentication', re.I)
+_MFA_PERCENT = re.compile(r'(?:\d+(?:[.,٫]\d+)?\s*[%٪]|\d+\s*بالمئ[ةه])')
+_MFA_POPULATION = re.compile(
+    r'\d+(?:[.,٫]\d+)?\s*(?:[%٪]|بالمئ[ةه])\s+من\s+[^؛.!؟]{0,80}'
+    r'(?:حساب(?:ات)?|مستخدم(?:ين|ون)?)|'
+    r'(?:إجمالي|اجمالي|جميع|كافة|كل)\s+[^؛.!؟]{0,45}(?:حسابات|مستخدم)', re.I)
+_MFA_VERIFIED_EVENT = re.compile(
+    r'(?:تجتاز|اجتازت|نجحت في|ينجح في)\s+اختبار[^؛.!؟]{0,24}(?:فرض|إلزام|الزام|تطبيق)|'
+    r'(?:ثبت|يثبت|تحقق|تأكد|تاكد|موثق|وثق)[^؛.!؟]{0,24}(?:فرض|إلزام|الزام|تطبيق)|'
+    r'(?:مفروض[ةه]?|إلزامي[ةه]?|الزامي[ةه]?)[^؛.!؟]{0,32}(?:بدليل|وفق|حسب|في سجل|في تقرير)', re.I)
+_MFA_INVENTORY_EVENT = re.compile(
+    r'مدرج[ةهين]*|مسجل[ةهين]*|محصور[ةهين]*|تم جرد|تم حصر|يجري حصر|موثق[ةه]? في سجل الجرد|'
+    r'ملتحق[ةهين]*|مسجل[ةه]? في (?:خدمة|نظام) المصادقة', re.I)
+_MFA_NEGATED = re.compile(
+    r'(?:لم|لن|غير|دون|بدون|لا)\s+[^؛.!؟]{0,20}(?:تجتاز|اجتياز|فرض|إلزام|الزام|تطبيق|مفروض|إثبات|اثبات)', re.I)
+_MFA_EVIDENCE = re.compile(r'سجل|تقرير|نتائج اختبار|محضر|دليل التحقق', re.I)
+_AR_DIACRITICS = re.compile(r'[\u064b-\u065f\u0670\u0640]')
+
+
+def _mfa_percentage_measures_enforcement(objective, target):
+    normalized = _AR_DIACRITICS.sub('', target)
+    if not (_MFA_TERM.search(_AR_DIACRITICS.sub('', objective))
+            and _MFA_PERCENT.search(normalized)):
+        return True
+    # Evidence can follow in a separate clause; the percentage itself must
+    # count the verified enforcement event, not an adjacent preparatory task.
+    for clause in re.split(r'[؛;!?؟]|\.(?!\d)', normalized):
+        if not (_MFA_PERCENT.search(clause) and _MFA_POPULATION.search(clause)):
+            continue
+        event = _MFA_VERIFIED_EVENT.search(clause)
+        inventory = _MFA_INVENTORY_EVENT.search(clause)
+        if (event and _MFA_TERM.search(clause)
+                and (inventory is None or inventory.start() > event.start())
+                and not _MFA_NEGATED.search(clause)
+                and _MFA_EVIDENCE.search(normalized)):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class ObjectiveScopePlan:
     source: str
@@ -111,6 +154,11 @@ def objective_scope_prompt(plan, context, defects):
             'أو المصادقة متعددة العوامل أو الصلاحيات المميزة، مرتبطاً بنطاق الجهة. '
             'سمِّ في المستهدف المقترح فئة الحسابات أو الصلاحيات التي تُقاس، '
             'والرقم ووحدته وسجل التحقق، وأضف مدة رقمية بوحدتها. '
+            'إذا كان الهدف يتعلق بفرض المصادقة متعددة العوامل، فحدد حدث النجاح قبل الصياغة: '
+            'عند استخدام نسبة مئوية، اقصر البسط على الحسابات التي ثبت فرض المصادقة عليها '
+            'بنتيجة اختبار أو سجل تحقق، واجعل المقام جميع الحسابات المشمولة في الجرد المعتمد. '
+            'الحصر أو تسجيل الحسابات في النظام خطوة تمهيدية وليست دليلاً على فرض المصادقة. '
+            'أبقِ خط الأساس غير مقاس إذا لم يثبته المصدر. '
             'لا تعرض المقترح كإنجاز أو خط أساس مؤكد أو التزام نظامي، '
             'ولا تعِد صياغة هدف الامتثال العام.\n'
         )
@@ -266,6 +314,9 @@ def merge_objective_scope(plan, response):
                     not re.search(r'\d', authored['target'])
                     or len(re.findall(r'[\u0621-\u064a]+', authored['target'])) < 3):
                 raise ValueError(code + ':target_scope')
+            if (slot == 'access_management' and not _mfa_percentage_measures_enforcement(
+                    authored['objective'], authored['target'])):
+                raise ValueError(code + ':mfa_enforcement_measure')
             if not _so_target_has_scope(authored['target'], authored['timeframe']):
                 raise ValueError(code + ':target_scope')
             additions.append({'row_num': number, **{key: authored[key].strip() for key in keys}})
