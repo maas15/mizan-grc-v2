@@ -22,6 +22,7 @@ class ObjectiveScopePlan:
     proposal_ids: tuple = ()
     dcc_id: str | None = None
     compliance_ids: tuple = ()
+    iam_id: str | None = None
 
 
 def _objective_rows(source):
@@ -39,6 +40,7 @@ def _objective_rows(source):
 def plan_objective_scope(source, codes, min_rows):
     allowed = {'so_required_family_missing:awareness_training',
                'so_required_family_missing:data_protection_dcc',
+               'so_required_family_missing:iam_pam_mfa',
                'so_duplicate_family:framework_compliance',
                'so_target_without_scope', 'so_target_percent_only'}
     defects = set(codes)
@@ -51,13 +53,16 @@ def plan_objective_scope(source, codes, min_rows):
         return None
     if len(rows) < min_rows:
         return None
-    awareness_id = dcc_id = None
+    awareness_id = dcc_id = iam_id = None
     next_id = max(int(row['row_num']) for row in rows) + 1
     if 'so_required_family_missing:awareness_training' in defects:
         awareness_id = str(next_id)
         next_id += 1
     if 'so_required_family_missing:data_protection_dcc' in defects:
         dcc_id = str(next_id)
+        next_id += 1
+    if 'so_required_family_missing:iam_pam_mfa' in defects:
+        iam_id = str(next_id)
     compliance_ids = ()
     if 'so_duplicate_family:framework_compliance' in defects:
         compliance_ids = tuple(row['row_num'] for row in rows
@@ -68,11 +73,12 @@ def plan_objective_scope(source, codes, min_rows):
                    if (not _so_target_has_scope(r['target'], r['timeframe'])
                        or (r['target'].endswith('%') and len(re.findall(
                            r'[\u0621-\u064a]+', r['target'])) < 3)))
-    if not scopes and not (awareness_id or dcc_id):
+    if not scopes and not (awareness_id or dcc_id or iam_id):
         return None
     proposals = tuple(r["row_num"] for r in rows if r["row_num"] in scopes
                       and not _THRESHOLD.search(r["target"]))
-    return ObjectiveScopePlan(source, scopes, awareness_id, proposals, dcc_id, compliance_ids)
+    return ObjectiveScopePlan(source, scopes, awareness_id, proposals, dcc_id,
+                              compliance_ids, iam_id)
 
 
 def objective_scope_prompt(plan, context, defects):
@@ -94,6 +100,20 @@ def objective_scope_prompt(plan, context, defects):
             'سمِّ ما يُقاس والمجموعة والدليل، وقدّم المستهدف كمقترح لا كإنجاز أو متطلب نظامي. '
             'اكتب إطاراً زمنياً رقمياً بوحدته. لا تعِد أهداف الامتثال العامة.\n'
         )
+    iam_instruction = ''
+    if plan.iam_id:
+        response['access_management'] = {
+            'id': plan.iam_id, 'objective': '…', 'target': '…',
+            'rationale': '…', 'timeframe': '…',
+        }
+        iam_instruction = (
+            'في access_management، صغ هدفاً تشغيلياً مستقلاً لإدارة الهوية والوصول '
+            'أو المصادقة متعددة العوامل أو الصلاحيات المميزة، مرتبطاً بنطاق الجهة. '
+            'سمِّ في المستهدف المقترح فئة الحسابات أو الصلاحيات التي تُقاس، '
+            'والرقم ووحدته وسجل التحقق، وأضف مدة رقمية بوحدتها. '
+            'لا تعرض المقترح كإنجاز أو خط أساس مؤكد أو التزام نظامي، '
+            'ولا تعِد صياغة هدف الامتثال العام.\n'
+        )
     return ('PR146_BOUNDED_OBJECTIVE_SCOPE\n'
             'أعد كائن JSON وحده بالمفاتيح المحددة. لكل مستهدف ناقص، اقترح نطاقاً قابلاً للقياس ومحدداً '
             'يصف مجموعة القياس أو الدليل المطلوب لهذا الهدف نفسه، استناداً إلى السياق والصف الأصلي. '
@@ -109,7 +129,7 @@ def objective_scope_prompt(plan, context, defects):
             'للمعرّفات المطلوبة أدناه وحدها، اكتب وصفاً عربياً قابلاً للتحقق يتضمن الرقم وما يُقاس '
             'ووحدته واتجاه حده عند الحاجة، وليس رقماً منفرداً أو ادعاء تنفيذ أو التزام تنظيمي. '
             'أبقِ حقل scope دون أرقام. لا تغيّر الإطار الزمني.\n'
-            + dcc_instruction
+            + dcc_instruction + iam_instruction
             + 'معرّفات مقياس القبول المطلوبة: ' + json.dumps(plan.proposal_ids) + '\n' +
             'شكل الرد: ' + json.dumps(response, ensure_ascii=False)
             + '\nالصفوف الحالية للقراءة فقط: ' + json.dumps(rows, ensure_ascii=False)
@@ -184,6 +204,8 @@ def merge_objective_scope(plan, response):
     fields = {'scopes', 'awareness'}
     if plan.dcc_id:
         fields.add('data_protection')
+    if plan.iam_id:
+        fields.add('access_management')
     if not isinstance(reply, dict) or set(reply) != fields or not isinstance(reply['scopes'], list):
         raise ValueError('objective_scope_response_shape')
     scope_by_id = {}
@@ -227,7 +249,8 @@ def merge_objective_scope(plan, response):
     additions = []
     for slot, number, family in (
             ('awareness', plan.awareness_id, 'awareness_or_resilience'),
-            ('data_protection', plan.dcc_id, 'data_protection_dcc')):
+            ('data_protection', plan.dcc_id, 'data_protection_dcc'),
+            ('access_management', plan.iam_id, 'iam_pam_mfa')):
         authored = reply.get(slot)
         if number:
             code = 'objective_scope_' + slot + '_invalid'
@@ -239,6 +262,10 @@ def merge_objective_scope(plan, response):
                 raise ValueError(code + ':required_cell')
             if _objective_family(authored['objective']) != family:
                 raise ValueError(code + ':non_operational_family')
+            if slot == 'access_management' and (
+                    not re.search(r'\d', authored['target'])
+                    or len(re.findall(r'[\u0621-\u064a]+', authored['target'])) < 3):
+                raise ValueError(code + ':target_scope')
             if not _so_target_has_scope(authored['target'], authored['timeframe']):
                 raise ValueError(code + ':target_scope')
             additions.append({'row_num': number, **{key: authored[key].strip() for key in keys}})
