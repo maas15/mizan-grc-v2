@@ -110,7 +110,10 @@ def plan_objective_scope(source, codes, min_rows):
     if 'so_duplicate_family:framework_compliance' in defects:
         compliance_ids = tuple(row['row_num'] for row in rows
                                if _objective_family(row['objective']) == 'compliance_ecc_dcc')
-        if len(compliance_ids) != 2:
+        # Consolidate a bounded group from one admitted family, retaining each
+        # original sub-measure. Ten-row provider replies can contain three or
+        # more compliance restatements rather than exactly one duplicate.
+        if not 2 <= len(compliance_ids) <= 4:
             return None
     scopes = tuple(r['row_num'] for r in rows
                    if (not _so_target_has_scope(r['target'], r['timeframe'])
@@ -403,22 +406,23 @@ def merge_objective_scope(plan, response):
                 raise ValueError('objective_scope_row_invalid:target_still_unscoped')
             changed[number] = row
 
-    skip = None
+    skipped = set()
     if plan.compliance_ids:
-        first, skip = plan.compliance_ids
-        a, b = (next(row for row in rows if row['row_num'] == key)
-                for key in (first, skip))
-        # Preserve original obligations and paired measures without inventing
-        # an aggregate target or averaging across dissimilar evidence.
+        first, *duplicates = plan.compliance_ids
+        skipped.update(duplicates)
+        members = [row for row in rows if row['row_num'] in plan.compliance_ids]
+        # Keep the associated measure, rationale and timeframe of every
+        # obligation, rather than averaging them into an invented target.
         consolidated = {'row_num': first}
         for key in keys:
-            consolidated[key] = (a[key] if a[key] == b[key] else
-                                 a[key] + f' ({first})؛ ' + b[key] + f' ({skip})')
+            vals = [row[key] for row in members]
+            consolidated[key] = (vals[0] if len(set(vals)) == 1 else '؛ '.join(
+                value + f' ({row["row_num"]})' for row, value in zip(members, vals, strict=True)))
         changed[first] = consolidated
 
     for row, line in zip(rows, raw[2:], strict=True):
         number = row['row_num']
-        if number == skip:
+        if number in skipped:
             continue
         if number in changed:
             eol = line[len(line.rstrip('\r\n')):]

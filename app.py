@@ -19381,11 +19381,13 @@ def _strategy_clarification_response(data, user_id, domain):
     from release_engine_v3.strategy_clarification import (
         STRATEGY_CLARIFICATION_FORM, advisory_strategy_request, clarification_message,
         input_draft, is_substantive_case_text, submitted_case_priority,
+        target_clarification_message, unscoped_submitted_target,
     )
     if not advisory_strategy_request(data):
         return None
+    target = unscoped_submitted_target(data)
     priority = submitted_case_priority(data)
-    if priority:
+    if priority and not target:
         if not is_substantive_case_text(data.get('challenges')):
             # Keep the user's own facts on the existing strategy prompt path.
             data['challenges'] = priority
@@ -19393,7 +19395,7 @@ def _strategy_clarification_response(data, user_id, domain):
 
     raw_diagnostic_id = data.get('diagnostic_id')
     diagnostic_id = str(raw_diagnostic_id) if type(raw_diagnostic_id) is int else raw_diagnostic_id
-    if (isinstance(diagnostic_id, str) and diagnostic_id.isascii()
+    if (not target and isinstance(diagnostic_id, str) and diagnostic_id.isascii()
             and diagnostic_id.isdecimal() and len(diagnostic_id) <= 12 and int(diagnostic_id) > 0):
         try:
             record = get_db().execute(
@@ -19405,6 +19407,12 @@ def _strategy_clarification_response(data, user_id, domain):
                     return None
         except (ValueError, TypeError, sqlite3.Error):
             pass  # Missing/unavailable diagnostics are not evidence.
+    language = data.get('language')
+    question = (target_clarification_message(language, target) if target
+                else clarification_message(language))
+    reason = 'unscoped_user_target' if target else 'missing_decision'
+    draft = input_draft(data)
+    draft['_clarification'] = {'question': question, 'reason': reason, 'language': language}
     draft_saved = False
     try:
         db = get_db()
@@ -19414,14 +19422,14 @@ def _strategy_clarification_response(data, user_id, domain):
             ON CONFLICT(user_id, domain, form_type)
             DO UPDATE SET draft_data = excluded.draft_data, updated_at = CURRENT_TIMESTAMP
         ''', (user_id, domain, STRATEGY_CLARIFICATION_FORM,
-              json.dumps(input_draft(data), ensure_ascii=False)))
+              json.dumps(draft, ensure_ascii=False)))
         db.commit()
         draft_saved = True
     except sqlite3.Error:
         print('[STRATEGY-CLARIFICATION] draft_write_unavailable', flush=True)
     return jsonify({
         'success': False, 'status': 'needs_clarification',
-        'question': clarification_message(data.get('language')),
+        'question': question, 'reason': reason,
         'field': 'challenges', 'draft_saved': draft_saved,
     }), 422
 
@@ -26141,10 +26149,14 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
                 repaired = merge_objective_scope(objective_scope, repaired)
             except ValueError as exc:
                 # Repair the omitted measure without rewriting a complete returned section.
-                # Keep the first activation scoped to the DCC + measure defect observed live;
-                # the existing late/background repair for other section shapes is unchanged.
+                # One bounded correction for missing values in the known
+                # mixed-defect shapes; never draft a new vision section.
                 reason = str(exc)
-                measure_retry = objective_scope.dcc_id and reason in {
+                has_measure_retry_shape = (
+                    objective_scope.dcc_id or
+                    (objective_scope.iam_id and objective_scope.awareness_id
+                     and objective_scope.compliance_ids))
+                measure_retry = has_measure_retry_shape and reason in {
                     'objective_scope_row_invalid:measure_missing',
                     'objective_scope_row_invalid:measure_null',
                 }

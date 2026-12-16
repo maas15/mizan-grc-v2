@@ -140,3 +140,55 @@ def test_only_advisory_strategy_needs_this_priority():
     assert submitted_case_priority(payload(requirements=['Map encryption coverage of finance systems']))
     assert input_draft(payload(csrf_token='must not persist', diagnostic_id=41))['frameworks']
     assert 'csrf_token' not in input_draft(payload(csrf_token='must not persist'))
+
+
+@pytest.mark.parametrize(('lang', 'target_line', 'fixed', 'number'), [
+    ('ar', 'المستهدف: ٩٠٪', 'المستهدف: تشفير ٩٠٪ من الأنظمة الحساسة وتوثيقه في سجل التحقق.', '٩٠٪'),
+    ('en', 'Target: 90%', 'Target: 90% of in-scope systems have encryption verified in the asset register.', '90%'),
+])
+def test_only_unbound_user_target_questions_then_continues_once(
+        advisory_app, monkeypatch, lang, target_line, fixed, number):
+    import threading
+    app, db = advisory_app
+    queued = []
+    class Thread:
+        def __init__(self, *, args, target, daemon):
+            self.args = args
+        def start(self):
+            queued.append(self.args)
+    monkeypatch.setattr(threading, 'Thread', Thread)
+    monkeypatch.setattr(app, 'create_background_task', lambda *args: None)
+    priority = ('أريد قراراً يحدد أولويات حماية الأنظمة الحساسة.' if lang == 'ar'
+                else 'Prioritize protecting systems that hold sensitive records.')
+    brief = priority + '\n' + target_line
+    p = payload(lang, challenges=brief, diagnostic_id=41)
+    db.execute("INSERT INTO diagnostic_sessions VALUES (41,67,'Cyber Security',?)",
+               (json.dumps({'0': priority}),))
+    db.commit()
+    path = '/api/generate-strategy-async'
+    stopped = invoke(app, path, app.api_generate_strategy_async, data=p)
+    assert stopped.status_code == 422 and not queued
+    assert stopped.json['reason'] == 'unscoped_user_target'
+    assert number in stopped.json['question'] and stopped.json['field'] == 'challenges'
+    assert 'task_id' not in stopped.json and stopped.json['draft_saved']
+    saved = db.execute("SELECT draft_data FROM form_drafts WHERE user_id=67").fetchone()[0]
+    assert json.loads(saved)['challenges'] == brief
+    assert json.loads(saved)['_clarification'] == {
+        'question': stopped.json['question'], 'reason': 'unscoped_user_target', 'language': lang}
+    resumed = invoke(app, path, app.api_generate_strategy_async,
+                     data={**p, 'challenges': priority + '\n' + fixed})
+    assert resumed.status_code == 200 and len(queued) == 1
+    assert queued[0][2]['challenges'] == priority + '\n' + fixed
+    assert queued[0][2]['frameworks'] == p['frameworks']
+
+
+@pytest.mark.parametrize('brief', [
+    'Confirmed baseline: 90% of active accounts had MFA verified.',
+    'استناداً لسجل الجرد، بلغت نسبة الأنظمة المشفرة ٩٠٪.',
+    'المستهدف: تشفير ٩٠٪ من الأنظمة الحساسة.',
+    'Priority: recovery; evidence coverage: 90%',
+    'Prioritize securing financial records and document unknown evidence.',
+])
+def test_non_target_percentages_and_scoped_targets_do_not_trigger_question(brief):
+    from release_engine_v3.strategy_clarification import unscoped_submitted_target
+    assert unscoped_submitted_target(payload(challenges=brief)) == ''

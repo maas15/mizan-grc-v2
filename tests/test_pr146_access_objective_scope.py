@@ -203,3 +203,64 @@ def test_document_plan_varies_with_evidence_scope_and_audience_without_changing_
         plan, user_data = prompt.split('CASE_PLAN_JSON:\n')[1].split('\nINPUT_CONTEXT_JSON:\n')
         assert json.loads(plan)['checks'] == case_plan
         assert json.loads(user_data)['audience'] == base['audience']
+
+
+@pytest.mark.parametrize('compliance_rows', [2, 3])
+def test_ten_row_scope_and_two_missing_outcomes_repaired_without_rewriting(
+        contract_application, monkeypatch, compliance_rows):
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+    sections = _contract_sections()
+    lines = sections['vision'].replace(
+        'متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', '≤ 12 دقيقة').splitlines()
+    def row(n, title, target):
+        return f'| {n} | {title} | {target} | تحقق مستقل من نتيجة الضبط | 6 أشهر |'
+    alterations = {
+        4: row(4, 'رفع امتثال NCA CCC للخدمات السحابية',
+               '85% من ضوابط NCA CCC المنطبقة لها دليل اختبار سحابي'),
+        6: row(6, 'اختبار استعادة الخدمات الحرجة والنسخ الاحتياطي',
+               'اختبار استعادة 5 خدمات وفق سجل اختبارات الاستمرارية'),
+    }
+    lines = [next((new for n, new in alterations.items() if line.startswith(f'| {n} |')), line)
+             for line in lines]
+    lines.extend([
+        row(9, 'مراجعة أدلة استمرارية عقود الموردين',
+            '90% من عقود الموردين الحرجة لها دليل مراجعة مستقل في السجل'),
+        row(10, 'رفع امتثال NCA DCC للضوابط ذات الأولوية' if compliance_rows == 3
+            else 'التحقق من أمان تكامل التطبيقات الحرجة',
+            '82% من أنظمة النطاق لها دليل فحص موثق في سجل الاختبارات'),
+    ])
+    sections['vision'] = source = '\n'.join(lines)
+    codes = provider_section_contract_defects('vision', source)
+    assert set(codes) == {
+        'so_required_family_missing:iam_pam_mfa', 'so_required_family_missing:awareness_training',
+        'so_target_without_scope', 'so_duplicate_family:framework_compliance',
+    }
+    calls = []
+    def provider(**kwargs):
+        plan = kwargs['objective_scope']
+        calls.append(plan)
+        assert plan.scope_ids == ('3',)
+        assert plan.compliance_ids == (('2', '4', '10') if compliance_rows == 3 else ('2', '4'))
+        assert plan.awareness_id == '11' and plan.iam_id == '12'
+        return json.dumps({
+            'scopes': [{'id': '3', 'scope': 'متوسط زمن كشف الحوادث الحرجة في سجل التنبيهات',
+                        'proposed_measure': None}],
+            'awareness': {'id': '11', 'objective': 'رفع التوعية والتدريب ضد التصيد',
+                          'target': 'مقترح: 90% من الموظفين المشمولين يبلغون محاكاة التصيد حسب سجل البلاغات',
+                          'rationale': 'اختبار سرعة التعامل مع الرسائل المشتبه بها', 'timeframe': '6 أشهر'},
+            'access_management': {
+                'id': '12', 'objective': 'ضبط IAM والمصادقة متعددة العوامل للحسابات المميزة',
+                'target': 'مقترح: 90% من الحسابات المميزة تجتاز اختبار فرض المصادقة متعددة العوامل وفق سجل التحقق',
+                'rationale': 'التحقق من أثر ضوابط الوصول قبل إغلاق الاستثناءات',
+                'timeframe': '6 أشهر',
+            },
+        }, ensure_ascii=False)
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', provider)
+    result = _run_contract_synth(contract_application, 'vision', sections, _contract_context())
+    assert len(calls) == 1 and result['rebuilt'] and result['total_after'] == 13 - compliance_rows
+    output = sections['vision']
+    assert provider_section_contract_defects('vision', output) == []
+    for n in (1, 5, 6, 7, 8, 9):
+        assert next(line for line in lines if line.startswith(f'| {n} |')) in output
+    for n in ('95%', '85%', '82%', '≤ 12 دقيقة'):
+        assert n in output

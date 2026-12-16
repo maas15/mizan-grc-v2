@@ -10,6 +10,15 @@ import unicodedata
 
 
 STRATEGY_CLARIFICATION_FORM = 'strategy_clarification'
+# Only ask about a target explicitly supplied by the user, never about a
+# percentage introduced by the model, a reported baseline, or other evidence.
+_PERCENT_LITERAL = r'(?:[≤≥<>]=?\s*)?\d{1,3}(?:[.٫,]\d{1,2})?\s*[%٪]'
+_BARE_PERCENT = re.compile(r'^(' + _PERCENT_LITERAL + r')\s*[.!؟]?$')
+_EXPLICIT_TARGET = re.compile(
+    r'^(?:الهدف|المستهدف|القيمة المستهدفة|النسبة المستهدفة|المستهدف المطلوب|'
+    r'target|target value|desired target)\s*(?:[:：=]\s*|\s+)('
+    + _PERCENT_LITERAL + r')\s*[.!؟]?$', re.I)
+
 _CASE_FIELDS = ('challenges', 'purpose', 'requirements')
 _GENERIC = frozenset({
     'none', 'not specified', 'n a', 'unknown', 'not available', 'no challenge',
@@ -64,6 +73,33 @@ def input_draft(data):
         cleaned[key] = list(dict.fromkeys(item.strip()[:300] for item in value[:64]
                                  if isinstance(item, str) and item.strip())) if isinstance(value, (list, tuple)) else []
     return cleaned
+
+
+
+def unscoped_submitted_target(data):
+    """Detect an explicitly bare target; do not guess intent from any number."""
+    for key in _CASE_FIELDS:
+        raw = data.get(key)
+        values = raw[:16] if key == 'requirements' and isinstance(raw, (tuple, list)) else (raw,)
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            clean = unicodedata.normalize('NFKC', value).strip()
+            clean = ''.join(c for c in clean if unicodedata.category(c) != 'Cf')
+            bare = _BARE_PERCENT.fullmatch(clean)
+            if bare:
+                return bare.group(1).strip()
+            for line in re.split(r'[\n؛;]', clean):
+                match = _EXPLICIT_TARGET.fullmatch(line.strip())
+                if match:
+                    return match.group(1).strip()
+    return ''
+
+
+def target_clarification_message(lang, target):
+    if lang == 'ar':
+        return f'ما الذي تريد أن يقيسه المستهدف «{target}»، وعلى أي مجموعة يُطبّق؟'
+    return f'What should the target “{target}” measure, and which group does it apply to?'
 
 
 def clarification_message(lang):

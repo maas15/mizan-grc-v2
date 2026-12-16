@@ -210,13 +210,15 @@ const cases = {
   },
   async strategy_clarification_is_not_error_or_automatic_retry() {
     for(const rtl of [true,false]) {
-      const e=setup(rtl);const question=rtl?'ما أول قرار ترغب في اتخاذه؟':'What decision should this support?';
-      e.add({success:false,status:'needs_clarification',question,field:'challenges',draft_saved:true},422);
+      const e=setup(rtl);const question=rtl?'ما الذي تريد أن يقيسه المستهدف «٩٠٪»؟':'What should the target 90% measure?';
+      e.add({success:false,status:'needs_clarification',question,field:'challenges',draft_saved:true,reason:'unscoped_user_target'},422);
       await e.submit();
       assert.equal(e.elements.get('strategy-clarification').hidden,false);
       assert.equal(e.elements.get('strategy-clarification-question').textContent,question);
       assert.equal(e.elements.get('strategy-clarification-resume').hidden,false);
       assert.ok(e.challenge.focused);
+      assert.match(e.elements.get('strategy-clarification-state').textContent,
+                   rtl ? /ما تقيسه النسبة/ : /what the percentage measures/);
       assert.equal(e.active(),false);
       assert.deepEqual(e.errors,[]);
       await e.advance(15000);
@@ -240,7 +242,8 @@ const cases = {
     let selectedMode='';
     e.context.setAdvisoryMode=(m, b) => {selectedMode=m;assert.equal(b,mode);};
     e.add({success:true,draft:{org_name:'Synthetic case',doc_subtype:'board',
-        generation_mode:'consulting',frameworks:['NCA CCC']}});
+        generation_mode:'consulting',frameworks:['NCA CCC'],
+        _clarification:{question:'What should 90% measure?',reason:'unscoped_user_target',language:'en'}}});
     await e.context.resumeStrategyClarification();
     assert.equal(e.calls.length,1);
     assert.ok(e.calls[0].url.includes('form_type=strategy_clarification'));
@@ -250,6 +253,8 @@ const cases = {
     assert.ok(opts[0].checked&&!opts[1].checked);
     assert.ok(challenge.focused);
     assert.equal(e.elements.get('strategy-clarification').hidden,false);
+    assert.equal(e.elements.get('strategy-clarification-question').textContent,'What should 90% measure?');
+    assert.match(e.elements.get('strategy-clarification-state').textContent,/what the percentage measures/);
   },
   async start_session_expired() {
     const e=setup();e.add({},401);await e.submit();

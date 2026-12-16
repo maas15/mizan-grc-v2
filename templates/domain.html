@@ -1521,7 +1521,7 @@ function _showStrategyClarification(result){
   if(!result || result.status!=='needs_clarification' || result.field!=='challenges'){return false;}
   _strategyPollFinished=true;
   hideLoading();
-  showStrategyClarification(result.question, result.draft_saved===true);
+  showStrategyClarification(result.question, result.draft_saved===true, result.reason);
   return true;
 }
 var fd=new FormData(e.target);
@@ -3087,7 +3087,7 @@ async function loadDraft(formType){
     }catch(e){Toast.error(isRtl?'خطأ في تحميل المسودة':'Error loading draft')}
 }
 
-function showStrategyClarification(question, saved){
+function showStrategyClarification(question, saved, reason){
     var panel=document.getElementById('strategy-clarification');
     var prompt=document.getElementById('strategy-clarification-question');
     var state=document.getElementById('strategy-clarification-state');
@@ -3101,6 +3101,11 @@ function showStrategyClarification(question, saved){
                 :'Only your request inputs were saved. Add your answer under Key challenges, then select Generate Strategy.')
         :(isRtl?'المدخلات ما زالت في هذا النموذج. أضف إجابتك في خانة التحديات ثم اضغط إنشاء الاستراتيجية.'
                 :'Your inputs remain in this form. Answer under Key challenges, then select Generate Strategy.');
+    if(reason==='unscoped_user_target'){
+        state.textContent=isRtl
+            ?'حدّد في خانة التحديات ما تقيسه النسبة والمجموعة المعنية، ثم اضغط إنشاء الاستراتيجية. لا حاجة لإعادة إدخال بقية الطلب.'
+            :'In Key challenges, specify what the percentage measures and the group it applies to, then select Generate Strategy. Keep the rest of your request unchanged.';
+    }
     panel.hidden=false;
     if(saved&&restore){restore.hidden=false;restore.style.display='inline-flex';}
     var form=document.getElementById('strategy-form');
@@ -3150,7 +3155,21 @@ async function resumeStrategyClarification(){
         // from browser state or unvalidated draft input.
         _diagnosticId=null;
         _diagnosticAnswers={};
-        showStrategyClarification('',true);
+        var question=document.getElementById('strategy-clarification-question');
+        var panel=document.getElementById('strategy-clarification');
+        if(panel&&!panel.hidden&&question&&question.textContent){
+            var challenges=form.elements.namedItem('challenges');
+            if(challenges&&typeof challenges.focus==='function'){challenges.focus();}
+        }else{
+            var restoredQuestion=isRtl
+                ?'راجع المدخلات المحفوظة وأكمل المعلومة الناقصة، ثم اضغط إنشاء الاستراتيجية.'
+                :'Review your saved inputs and add the missing information, then select Generate Strategy.';
+            var savedQuestion=draft._clarification;
+            var matchesLanguage=savedQuestion&&savedQuestion.language===(isRtl?'ar':'en');
+            showStrategyClarification(matchesLanguage&&typeof savedQuestion.question==='string'
+                ?savedQuestion.question:restoredQuestion,true,
+                matchesLanguage?savedQuestion.reason:null);
+        }
     }catch(e){Toast.error(isRtl?'تعذّر فتح مدخلات الطلب المحفوظة':'Could not open the saved advisory request.');}
 }
 
