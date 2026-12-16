@@ -30,6 +30,17 @@ def validate_returned_export_bytes(
         getattr(artifact, 'document_type', None)
         or (artifact.metadata or {}).get('document_type')
         or 'strategy').strip().lower()
+    from release_engine_v3.pr146_source_traceability import (
+        source_traceability_from_artifact, validate_source_reference,
+        evaluate_rendered_source_traceability,
+    )
+    source_trace_reference = source_traceability_from_artifact(artifact)
+    source_trace_errors = []
+    if source_trace_reference is not None:
+        source_trace_errors = validate_source_reference(
+            source_trace_reference, artifact.legacy_sections, require_bound=True,
+            domain=artifact.domain, lang=artifact.language, document_type=dtype,
+            doc_subtype=artifact.strategy_type, selected_frameworks=artifact.selected_frameworks)
     preview_text = export.preview_text or ''
     docx_text = ''
     pdf_text = ''
@@ -186,8 +197,23 @@ def validate_returned_export_bytes(
         final_hash=artifact.canonical_hash,
         selected_frameworks=getattr(artifact, 'selected_frameworks', None),
         strategy_id=getattr(artifact, 'strategy_id', None),
+        source_traceability_reference=source_trace_reference,
     )
-    if dtype == 'strategy':
+    if source_trace_reference is not None:
+        active_text = {'preview': preview_text, 'docx': docx_text, 'pdf': pdf_text}.get(route_n, '')
+        if not source_trace_errors:
+            source_trace_errors = evaluate_rendered_source_traceability(
+                source_trace_reference, active_text,
+                docx_bytes=docx_bytes if docx_bytes.startswith(b'PK') else b'',
+                pdf_bytes=pdf_bytes if pdf_bytes.startswith(b'%PDF') else b'')
+        gate['source_traceability_evidence'] = {'passed': not source_trace_errors,
+                                               'blocking_errors': source_trace_errors}
+        gate['blocking_errors'] = list(dict.fromkeys(
+            (gate.get('blocking_errors') or []) + source_trace_errors))
+        if source_trace_errors:
+            gate['export_return_allowed'] = False
+            gate['route_evidence_passed'] = False
+    if dtype == 'strategy' and source_trace_reference is None:
         try:
             from release_engine_v3.rel32_traceability_immutability import (
                 evaluate_traceability_immutability,
@@ -334,9 +360,11 @@ def validate_returned_export_bytes(
                 evaluate_content_substance(
                     blob, route=route_n,
                     pdf_bytes=pdf_bytes if route_n == 'pdf' else b'',
+                    docx_bytes=docx_bytes if route_n == 'docx' else b'',
                     docx_reference=docx_text if route_n == 'pdf' else '',
                     canonical_kpis=_canon_kpis,
                     domain=str(getattr(artifact, 'domain', '') or ''),
+                    source_traceability_reference=source_trace_reference,
                 ))
     except Exception:  # noqa: BLE001
         pass

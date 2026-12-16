@@ -188,6 +188,42 @@ class GuardAllowTests(unittest.TestCase):
 class GuardBlockTests(unittest.TestCase):
 
     @_skip_if_no_app
+    def test_primary_content_failure_is_not_overridden_by_valid_seal(self):
+        error = 'final_quality_gate_failed:selected_framework_coverage_missing:CCC:cloud_iam:final_artifact'
+        for contract in (
+            {'blocking_errors': [error]},
+            {'final_contract_result': {'blocking_errors': [error], 'final_hash': 'valid-hash'}},
+            {'blocking_errors': [error], **_passing_contract('valid-hash')},
+        ):
+            with self.subTest(contract=contract), mock.patch.object(
+                    _APP, '_prcy43_verify_saved_sealed_artifact',
+                    return_value={'verified': True, 'contract_meta_hash': 'valid-hash'}) as fallback:
+                ok, blocker, proof = _APP._prcy43_task_completed_guard(
+                    contract, 'task-primary-failed', 146, 1, 'cyber')
+                self.assertFalse(ok)
+                self.assertEqual(blocker, error)
+                self.assertEqual(proof['fallback_source'], 'primary_contract_blocked')
+                fallback.assert_not_called()
+
+    @_skip_if_no_app
+    def test_valid_saved_hash_still_checks_original_ccc_selection(self):
+        import json
+        h = _APP._prcy25_compute_content_hash(_CYBER_CONTENT)
+        row = _mock_db_row(_CYBER_CONTENT, final_hash=h)
+        cj = json.loads(row['content_json'])
+        cj['_contract_meta']['requested_frameworks'] = ['ECC', 'DCC', 'CCC']
+        row['content_json'] = json.dumps(cj)
+        patcher = _patch_db_returning(row)
+        try:
+            ok, blocker, proof = _APP._prcy43_task_completed_guard(
+                None, 'task-fallback-missing-ccc', 146, 1, 'cyber')
+        finally:
+            patcher.stop()
+        self.assertFalse(ok)
+        self.assertTrue(any('selected_framework_coverage_missing:CCC:' in item
+                            for item in proof['blocking_errors']))
+
+    @_skip_if_no_app
     def test_blocks_when_no_strategy_id(self):
         ok, blocker, proof = _APP._prcy43_task_completed_guard(
             _passing_contract(), 'task-4', None, 1, 'cyber')
@@ -239,6 +275,69 @@ class GuardBlockTests(unittest.TestCase):
 
 
 class VerifyHelperTests(unittest.TestCase):
+
+    @_skip_if_no_app
+    def test_semantic_hash_and_exact_markdown_hash_remain_separate(self):
+        import json
+        raw_hash = _APP._prcy25_compute_content_hash(_CYBER_CONTENT)
+        row = _mock_db_row(_CYBER_CONTENT, final_hash='semantic-canonical-hash')
+        cj = json.loads(row['content_json'])
+        cj['_contract_meta']['saved_content_hash'] = raw_hash
+        row['content_json'] = json.dumps(cj)
+        patcher = _patch_db_returning(row)
+        try:
+            info = _APP._prcy43_verify_saved_sealed_artifact(146, 1)
+        finally:
+            patcher.stop()
+        self.assertTrue(info['verified'], info)
+        self.assertEqual(info['contract_meta_hash'], 'semantic-canonical-hash')
+        self.assertEqual(info['saved_content_hash'], raw_hash)
+        row['content'] += '\nUnsealed modification'
+        patcher = _patch_db_returning(row)
+        try:
+            changed = _APP._prcy43_verify_saved_sealed_artifact(146, 1)
+        finally:
+            patcher.stop()
+        self.assertFalse(changed['verified'])
+        self.assertEqual(changed['reason'], 'saved_hash_mismatch')
+
+    @_skip_if_no_app
+    def test_legacy_frozen_markdown_proves_identity_without_new_hash_field(self):
+        import json
+        from release_engine_v3.rel32_frozen_artifact_persist import REL32_FROZEN_DB_KEY
+        row = _mock_db_row(_CYBER_CONTENT, final_hash='legacy-canonical-hash')
+        cj = json.loads(row['content_json'])
+        cj[REL32_FROZEN_DB_KEY] = {'artifact': {
+            'canonical_hash': 'legacy-canonical-hash',
+            'final_markdown_view': _CYBER_CONTENT,
+        }}
+        row['content_json'] = json.dumps(cj)
+        patcher = _patch_db_returning(row)
+        try:
+            info = _APP._prcy43_verify_saved_sealed_artifact(146, 1)
+        finally:
+            patcher.stop()
+        self.assertTrue(info['verified'], info)
+        row['content'] += '\nChanged after freezing'
+        patcher = _patch_db_returning(row)
+        try:
+            info = _APP._prcy43_verify_saved_sealed_artifact(146, 1)
+        finally:
+            patcher.stop()
+        self.assertFalse(info['verified'])
+        self.assertEqual(info['reason'], 'saved_hash_mismatch')
+
+    @_skip_if_no_app
+    def test_read_only_recheck_cannot_clear_a_saved_byte_hash_failure(self):
+        metadata = {'domain': 'cyber', 'sealed': True,
+                    'final_hash': 'semantic-canonical-hash',
+                    'saved_content_hash': _APP._prcy25_compute_content_hash(_CYBER_CONTENT)}
+        artifact = _APP._build_cyber_final_strategy_artifact(
+            _CYBER_CONTENT + '\nUnsealed modification', metadata=metadata,
+            domain='cyber', lang='ar', read_only=True)
+        self.assertFalse(artifact['sealed'])
+        self.assertIn('final_quality_gate_failed:sealed_artifact_hash_mismatch',
+                      artifact['blocking_errors'])
 
     @_skip_if_no_app
     def test_verify_ok_for_sealed_matching_hash(self):
@@ -294,6 +393,47 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn("'pipeline_name': 'task_completed_success'", out)
         self.assertIn("'guard_passed': True", out)
         self.assertIn("'action_taken': 'allow_pipeline'", out)
+
+
+class WorkerFrameworkSnapshotTests(unittest.TestCase):
+
+    @_skip_if_no_app
+    def test_worker_revalidates_and_completes_with_original_frameworks(self):
+        import json
+        request_data = {'domain': 'cyber', 'language': 'ar',
+                        'frameworks': ['NCA ECC', 'NCA DCC', 'NCA CCC']}
+        row = _mock_db_row(_CYBER_CONTENT, final_hash='saved-hash')
+        saved = json.loads(row['content_json'])
+        saved['_contract_meta']['requested_frameworks'] = ['ECC', 'DCC', 'CCC']
+        row['content_json'] = json.dumps(saved)
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchone.return_value = row
+
+        def generated():
+            # A derived result dropping CCC must not replace the accepted request.
+            request_data['frameworks'].pop()
+            return _APP.jsonify({'success': True, 'strategy_id': 146,
+                                 'frameworks': ['ECC', 'DCC']})
+
+        with mock.patch.object(_APP, 'api_generate_strategy', generated), \
+             mock.patch.object(_APP, 'get_db_direct', return_value=conn), \
+             mock.patch.object(_APP, 'bump_background_task_progress'), \
+             mock.patch.object(_APP, '_bump_stage'), \
+             mock.patch.object(_APP, 'ensure_strategy_task_terminal_state'), \
+             mock.patch.object(_APP, 'complete_background_task') as complete, \
+             mock.patch.object(_APP, 'fail_background_task') as failed, \
+             mock.patch.object(_APP, '_prcy80_invoke_final_strategy_artifact',
+                               return_value=_passing_contract('saved-hash')) as verify:
+            _APP._run_strategy_generation_task('task-original-context', 1, request_data)
+        failed.assert_not_called()
+        original = ['nca_ecc', 'nca_dcc', 'nca_ccc']
+        self.assertEqual(verify.call_args.kwargs['selected_frameworks'], original)
+        self.assertEqual(verify.call_args.kwargs['metadata']['requested_frameworks'], original)
+        self.assertIn('content_json', conn.execute.call_args.args[0])
+        compact = json.loads(complete.call_args.args[1])
+        for key in ('requested_frameworks', 'selected_frameworks', 'frameworks'):
+            self.assertEqual(compact[key], original)
+        self.assertTrue(compact['contract_passed'])
 
 
 if __name__ == '__main__':

@@ -129,6 +129,8 @@ _GLUE_PROTECTED_WORDS = frozenset({
     'إضافية',
     'الكافية',
     'كافية',
+    # The stem also covers المستفيدة، المستفيدين، المستفيدات and prefixes.
+    'مستفيد',
 })
 
 # If a prior pass already split a protected word, restore it.
@@ -144,22 +146,22 @@ _GLUE_FALSE_POSITIVE_RESTORES: Tuple[Tuple[str, str], ...] = (
 )
 
 
+def _is_protected_glue_split(text: str, match: re.Match[str]) -> bool:
+    """Protect an internal word boundary, not neighboring genuine glue."""
+    split = match.start(2)
+    for word in _GLUE_PROTECTED_WORDS:
+        start = text.find(word, max(0, split - len(word) + 1), split + len(word))
+        if start >= 0 and start < split < start + len(word):
+            return True
+    return False
+
+
 def _apply_glue_split(text: str) -> str:
     """Split glued prepositions but keep valid tokens like لمنع (to prevent)."""
 
     def _repl(m: re.Match[str]) -> str:
         g1, g2 = m.group(1), m.group(2)
-        # Look ahead: do not split inside protected whole words (الشفافية).
-        # Extend match to the end of the Arabic token and check allowlist.
-        end = m.end()
-        while end < len(text) and '\u0600' <= text[end] <= '\u06FF':
-            end += 1
-        start = m.start()
-        while start > 0 and '\u0600' <= text[start - 1] <= '\u06FF':
-            start -= 1
-        whole = text[start:end]
-        if whole in _GLUE_PROTECTED_WORDS or any(
-                w in whole for w in _GLUE_PROTECTED_WORDS):
+        if _is_protected_glue_split(text, m):
             return m.group(0)
         if g2 == 'من' and m.end() < len(text) and text[m.end()] == 'ع':
             if g1 == 'ل' or (g1.endswith('ل') and len(g1) <= 2):
@@ -228,6 +230,8 @@ def _find_residues(text: str) -> List[str]:
     if _L_MIN_SPLIT_RE.search(blob):
         residues.append('ل منع')
     for m in _GLUE_RE.finditer(blob):
+        if _is_protected_glue_split(blob, m):
+            continue
         token = m.group(0)
         if token not in residues and len(token) > 4:
             residues.append(token)

@@ -308,7 +308,16 @@ def check_generic_risk_treatments(blob: str) -> List[str]:
 
 
 def check_traceability_bad_mappings(
-        blob: str, *, domain: str = '') -> List[str]:
+        blob: str, *, domain: str = '', source_traceability_reference=None,
+        docx_bytes: bytes = b'', pdf_bytes: bytes = b'') -> List[str]:
+    if source_traceability_reference is not None:
+        from release_engine_v3.pr146_source_traceability import (
+            evaluate_rendered_source_traceability, validate_source_reference,
+        )
+        errors = validate_source_reference(
+            source_traceability_reference, require_bound=True, domain=domain or None)
+        return errors or evaluate_rendered_source_traceability(
+            source_traceability_reference, blob, docx_bytes=docx_bytes, pdf_bytes=pdf_bytes)
     # REL3.3 — Cyber ECC/DCC gap-mapping evidence is cyber-only. Non-cyber
     # domains use their own registries; applying the Cyber catalog produces
     # false positives (e.g. حوكمة البيانات المؤسسية).
@@ -427,10 +436,12 @@ def evaluate_content_substance(
         *,
         route: str = 'docx',
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         peer_row_counts: Optional[Dict[str, int]] = None,
         docx_reference: str = '',
         canonical_kpis: str = '',
         domain: str = '',
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Full substance diagnostic for one export channel."""
     from release_engine_v3.document_quality_spec import (
@@ -459,7 +470,9 @@ def evaluate_content_substance(
     row_count, road_defects = check_roadmap_substance(blob, domain=domain)
     kpi_defects = check_kpi_semantic_defects(blob, route=route)
     risk_generic = check_generic_risk_treatments(blob)
-    trace_bad = check_traceability_bad_mappings(blob, domain=domain)
+    trace_bad = check_traceability_bad_mappings(
+        blob, domain=domain, source_traceability_reference=source_traceability_reference,
+        docx_bytes=docx_bytes, pdf_bytes=pdf_bytes)
     arabic = check_arabic_residues_substance(blob)
     pillar_dupes = check_pillar_duplicate_narratives(blob)
     pillar_generic = check_pillar_generic_outputs(blob)
@@ -541,18 +554,20 @@ def run_rel31_content_substance_checks(
         *,
         route: str = 'docx',
         pdf_bytes: bytes = b'',
+        docx_bytes: bytes = b'',
         peer_row_counts: Optional[Dict[str, int]] = None,
         canonical_kpis: str = '',
         docx_reference: str = '',
         domain: str = '',
+        source_traceability_reference=None,
 ) -> List[str]:
     """Return standardized substance defect codes."""
     diag = evaluate_content_substance(
-        blob, route=route, pdf_bytes=pdf_bytes,
+        blob, route=route, pdf_bytes=pdf_bytes, docx_bytes=docx_bytes,
         peer_row_counts=peer_row_counts,
         canonical_kpis=canonical_kpis,
         docx_reference=docx_reference,
-        domain=domain)
+        domain=domain, source_traceability_reference=source_traceability_reference)
     if diag.get('content_substance_passed'):
         return []
     return list(diag.get('blocking_errors') or [])

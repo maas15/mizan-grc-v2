@@ -229,10 +229,20 @@ def rehydrate_artifact_dict_from_persisted(
     cm.setdefault('domain', domain)
     cm['rel3_canonical_hash'] = canon_hash
     cm['rel3_render_tree_hash'] = tree_hash
-    md = '\n\n'.join(
-        str(v).strip()
-        for k, v in legacy.items()
-        if isinstance(v, str) and v.strip() and not str(k).startswith('_'))
+    from release_engine_v3.pr146_source_traceability import (
+        SourceTraceabilityError, validate_saved_source_traceability,
+    )
+    source_errors = validate_saved_source_traceability(art, cm)
+    if source_errors:
+        raise SourceTraceabilityError(source_errors[0], errors=source_errors)
+    md = str(art.get('final_markdown_view') or '')
+    if not md:
+        # Older blobs predate the complete frozen Markdown view. Preserve
+        # their established section-based fallback without recompilation.
+        md = '\n\n'.join(
+            str(v).strip()
+            for k, v in legacy.items()
+            if isinstance(v, str) and v.strip() and not str(k).startswith('_'))
     return {
         'rel3_artifact': art,
         '_rel32_persisted_frozen': True,
@@ -256,6 +266,12 @@ def rehydrate_frozen_from_persisted_dict(
     from release_engine_v3.canonical_document import store_artifact
 
     raw = dict(artifact_dict.get('rel3_artifact') or {})
+    from release_engine_v3.pr146_source_traceability import (
+        SourceTraceabilityError, validate_saved_source_traceability,
+    )
+    source_errors = validate_saved_source_traceability(raw, artifact_dict.get('contract_meta'))
+    if source_errors:
+        raise SourceTraceabilityError(source_errors[0], errors=source_errors)
     if artifact_dict.get('rel3_render_tree_hash') and not raw.get('render_tree_hash'):
         raw['render_tree_hash'] = artifact_dict['rel3_render_tree_hash']
     if artifact_dict.get('rel3_canonical_hash') and not raw.get('canonical_hash'):

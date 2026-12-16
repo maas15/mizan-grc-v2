@@ -19,7 +19,12 @@ ENV/
 
 # Database
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
+
+# Test-only browser regression dependencies
+tests/ui/node_modules/
 
 # IDE
 .idea/

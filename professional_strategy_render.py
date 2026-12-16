@@ -12,6 +12,264 @@ from release_engine.risk_treatment_model import specific_risk_treatment_for_blob
 
 _SAVED_DOCX_SOURCE_FIDELITY = contextvars.ContextVar(
     'mizan_saved_docx_source_fidelity', default=False)
+_FROZEN_PROVIDER_SOURCE = contextvars.ContextVar(
+    'mizan_frozen_provider_source', default=None)
+
+
+def push_frozen_provider_rendering(sections: Dict[str, str], evidence_sections=()):
+    """Bind validated frozen source for the duration of one export writer."""
+    return _FROZEN_PROVIDER_SOURCE.set((dict(sections), frozenset(evidence_sections)) if sections else None)
+
+
+def pop_frozen_provider_rendering(token) -> None:
+    _FROZEN_PROVIDER_SOURCE.reset(token)
+
+
+def frozen_provider_fidelity_rendering() -> bool:
+    """True only inside a validated frozen provider strategy export."""
+    return bool(_FROZEN_PROVIDER_SOURCE.get())
+
+
+def _provider_evidence_flow(markdown, default_schema):
+    """Order bound section headings, narrative and exact table cells for both writers."""
+    from release_engine_v3.canonical_document import parse_saved_markdown_structure
+    source, error = parse_saved_markdown_structure(markdown)
+    if error:
+        raise ValueError('provider_evidence_render:invalid_markdown')
+    flow = []
+    for part in source:
+        item = dict(part)
+        if item['kind'] == 'table':
+            header = ' '.join(item['header']).casefold()
+            schema = default_schema
+            if default_schema == 'confidence':
+                if re.search(r'احتمال|likelihood|probability', header):
+                    schema = 'risk_register'
+                elif re.search(r'وزن|weight', header):
+                    schema = 'conf_factor'
+                else:
+                    schema = 'provider_confidence_table'
+            item.update(schema=schema, preserved_frozen_provider=True)
+        else:
+            # Strip Markdown emphasis and rules from prose only; the raw cell
+            # values follow the same complete-table path as the other frozen tables.
+            lines = [re.sub(r'\*\*(.+?)\*\*', r'\1', line) for line in item['text'].splitlines()
+                     if not re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line)]
+            item['text'] = '\n'.join(lines).strip()
+            if not item['text']:
+                continue
+        flow.append(item)
+    return flow
+
+
+def _restore_provider_evidence(blocks, source, evidence_sections, lang):
+    from types import SimpleNamespace
+    from release_engine_v3.pr146_confidence_evidence import bind_provider_confidence
+    from release_engine_v3.pr146_kpi_guides import accepted_guide_tables
+
+    def install(kind, flow):
+        block = blocks.setdefault(kind, {})
+        block['provider_evidence_flow'] = flow
+        block['tables'] = [item for item in flow if item['kind'] == 'table']
+        block['paragraphs'] = [item['text'] for item in flow if item['kind'] == 'prose']
+
+    if 'kpi_guides' in evidence_sections:
+        guides = accepted_guide_tables(source['kpis'], lang)
+        if not guides:
+            raise ValueError('provider_evidence_render:kpi_guides_invalid')
+        block = blocks['kpi_kri_framework']
+        flow = [{'kind': 'heading', 'level': 2, 'text': block.get('title') or 'مؤشرات الأداء الرئيسية'}]
+        for table in block['tables']:
+            if table.get('title'):
+                flow.append({'kind': 'heading', 'level': 3, 'text': table['title']})
+            flow.append(dict(table, kind='table'))
+        flow.append({'kind': 'heading', 'level': 3, 'text': 'أدلة تقييم مؤشرات الأداء'})
+        for guide in guides:
+            flow.extend(_provider_evidence_flow(guide['markdown'], 'provider_kpi_guide'))
+        install('kpi_kri_framework', flow)
+    if 'confidence' in evidence_sections:
+        confidence = SimpleNamespace(metadata={})
+        if not bind_provider_confidence(source['confidence'], lang, confidence):
+            raise ValueError('provider_evidence_render:confidence_invalid')
+        flow = _provider_evidence_flow(source['confidence'], 'confidence')
+        install('confidence_risk_register', flow)
+        block = blocks['confidence_risk_register']
+        block['confidence_score'] = confidence.confidence_score
+        summary_grid = blocks.get('executive_summary', {}).get('summary_grid')
+        if summary_grid is not None:
+            summary_grid['confidence_score'] = confidence.confidence_score
+    if 'environment' in evidence_sections:
+        install('environment_context', _provider_evidence_flow(source['environment'], 'env'))
+
+
+def _frozen_pillar_blocks(markdown, tables):
+    """Bind the authored paragraphs to their own frozen heading and initiative table."""
+    from release_engine_v3.pr146_gap_guides import _lines, _tables
+    from release_engine_v3.rel32_compiler import _provider_column_indices
+    from release_engine_v3.rel32_table_schema_binding import REL32_TABLE_SCHEMAS
+
+    # The binding compiler records the nearest level 3–6 heading at each
+    # table. Keep intervening subheadings and their narrative with the owning
+    # pillar instead of treating every subheading as a new pillar.
+    headings = list(re.finditer(r'(?m)^[ \t]*(#{1,6})[ \t]+([^\r\n]+)', markdown))
+    anchors = []
+    cursor = 0
+    for title, _ in tables:
+        while cursor < len(headings) and headings[cursor][2].strip() != title:
+            cursor += 1
+        if cursor == len(headings):
+            raise ValueError('provider_evidence_render:pillar_source_heading_missing')
+        primary = headings[cursor]
+        # A table introduced by a more specific subheading still belongs to
+        # the preceding pillar. Stop before an already-bound pillar.
+        if len(primary[1]) > 3:
+            lower = anchors[-1][1].end() if anchors else 0
+            for previous in reversed(headings[:cursor]):
+                if previous.start() < lower or len(previous[1]) < 3:
+                    break
+                if len(previous[1]) == 3:
+                    primary = previous
+                    break
+        anchors.append((primary, headings[cursor]))
+        cursor += 1
+
+    def prose(text):
+        visible = strip_markdown_residue(text)
+        visible = re.sub(r'(?<!\w)(_{1,2}|\*)(?=\S)([^\n]+?)(?<=\S)\1(?!\w)', r'\2', visible)
+        lines = [re.sub(r'^\s*#{1,6}\s+', '', line) for line in visible.splitlines()
+                 if not re.fullmatch(r'\s*(?:-{3,}|\*{3,}|_{3,})\s*', line)]
+        return [part.strip() for part in re.split(r'\n\s*\n', '\n'.join(lines)) if part.strip()]
+
+    result = []
+    columns = REL32_TABLE_SCHEMAS['pillar_initiatives']['columns']
+    for index, ((_, table), (primary, _)) in enumerate(zip(tables, anchors)):
+        end = anchors[index + 1][0].start() if index + 1 < len(anchors) else len(markdown)
+        body = markdown[primary.end():end]
+        grids = [item for item in _tables(_lines(body))
+                 if item.separator_valid and _provider_column_indices(list(item.header), columns) is not None]
+        if not grids:
+            raise ValueError('provider_evidence_render:pillar_source_table_missing')
+        result.append({'title': primary[2].strip(), 'paragraphs': prose(body[:grids[0].start]),
+                       'table': table, 'trailing_paragraphs': prose(body[grids[-1].end:])})
+    return result
+
+
+def _restore_frozen_provider_tables(model: Dict[str, Any]) -> Dict[str, Any]:
+    """Restore validated source tables after legacy presentation enrichment.
+
+    Layout may split tables and wrap cells. It must not shift pillar columns,
+    substitute catalog KPI sources, or rebuild governance and traceability.
+    """
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if not context or not model:
+        return model
+    source, evidence_sections = context
+    from release_engine_v3.rel32_compiler import _canonicalize_provider_tables
+    from release_engine_v3.rel32_table_schema_binding import (
+        REL32_TABLE_SCHEMAS, schema_header_labels,
+    )
+    lang = model.get('lang') or 'ar'
+
+    def parsed_rows(section, schema):
+        _, parsed, errors = _canonicalize_provider_tables(
+            source.get(section, ''), schema, lang=lang)
+        if errors or not parsed:
+            raise ValueError(f'rel32_provider_schema:{section}:render_source_invalid')
+        return parsed
+
+    def table(schema, parsed, title=''):
+        keys = [column['key'] for column in REL32_TABLE_SCHEMAS[schema]['columns']]
+        result = {
+            'schema': schema, 'header': schema_header_labels(schema, lang),
+            'rows': [[row[key] for key in keys] for _, row in parsed],
+            'preserved_frozen_provider': True,
+        }
+        if title:
+            result['title'] = title
+        return result
+
+    def grouped_tables(section, schema):
+        grouped = {}
+        for heading, row in parsed_rows(section, schema):
+            grouped.setdefault(heading, []).append((heading, row))
+        return [(heading, table(schema, rows, heading)) for heading, rows in grouped.items()]
+
+    blocks = dict(model.get('blocks') or {})
+    blocks['vision_objectives'] = {
+        **(blocks.get('vision_objectives') or {}),
+        'tables': [table('strategic_objectives', parsed_rows('vision', 'strategic_objectives'))],
+    }
+    blocks['strategic_pillars'] = {
+        **(blocks.get('strategic_pillars') or {}),
+        'pillar_blocks': _frozen_pillar_blocks(source['pillars'], grouped_tables('pillars', 'pillar_initiatives')),
+    }
+    blocks['gap_analysis'] = {
+        **(blocks.get('gap_analysis') or {}),
+        'tables': [table('gap_main', parsed_rows('gaps', 'gap_main'))],
+    }
+    blocks['appendices'] = {
+        **(blocks.get('appendices') or {}),
+        'gap_action_tables': [tbl for _, tbl in grouped_tables('gaps', 'gap_action')],
+    }
+
+    road_table = table('roadmap', parsed_rows('roadmap', 'roadmap'))
+    rows = road_table['rows']
+    row_meta = [{
+        'raw_initiative': row[2], 'raw_output': row[4], 'raw_framework': row[5],
+        'display_initiative': row[2], 'display_output': row[4],
+        'assigned_framework': row[5], 'inference_source': 'validated_frozen_provider',
+    } for row in rows]
+    road_table['row_meta'] = row_meta
+    blocks['roadmap'] = {
+        **(blocks.get('roadmap') or {}),
+        'tables': [road_table],
+    }
+    kpis = parsed_rows('kpis', 'kpi_main')
+    # The formula appendix is a view of the same indicator/formula/source
+    # cells, not a second opportunity to infer a catalog data source.
+    previous_kpis = {tbl.get('schema'): tbl
+                     for tbl in (blocks.get('kpi_kri_framework') or {}).get('tables') or []}
+    blocks['kpi_kri_framework'] = {
+        **(blocks.get('kpi_kri_framework') or {}),
+        'tables': [{**(previous_kpis.get(schema) or {}), **table(schema, kpis)}
+                   for schema in ('kpi_main', 'kpi_formula')],
+    }
+    governance = table('governance', parsed_rows('governance', 'governance'))
+    blocks['governance_ownership'] = {
+        **(blocks.get('governance_ownership') or {}), **governance,
+    }
+    blocks['traceability_matrix'] = {
+        **(blocks.get('traceability_matrix') or {}), 'rows': [],
+        'split_tables': [
+            table('trace_fw_gap', parsed_rows('traceability', 'trace_fw_gap')),
+            table('trace_fw_init', parsed_rows('traceability', 'trace_fw_init')),
+        ],
+    }
+    if evidence_sections:
+        _restore_provider_evidence(blocks, source, evidence_sections, lang)
+    model['blocks'] = blocks
+    model['_frozen_provider_roadmap_rows'] = deepcopy(rows)
+    return model
+
+
+def _provider_roadmap_phase_coverage_valid(rows: List[List[str]]) -> bool:
+    """Check the supplied chronological phases without inventing a horizon."""
+    phases: Dict[str, List[Tuple[int, int]]] = {}
+    for row in rows:
+        if len(row) != 6 or not str(row[0]).strip():
+            return False
+        months = re.findall(r'\d+', str(row[1]))
+        if len(months) != 2:
+            return False
+        start, end = (int(value) for value in months)
+        if start < 0 or end <= start:
+            return False
+        phases.setdefault(str(row[0]), []).append((start, end))
+    spans = sorted((min(start for start, _ in periods),
+                    max(end for _, end in periods)) for periods in phases.values())
+    return (len(spans) >= 3
+            and all(previous[1] <= following[0]
+                    for previous, following in zip(spans, spans[1:])))
 
 
 def saved_docx_fidelity_rendering() -> bool:
@@ -196,6 +454,14 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'max_cell_len': 140, 'render_mode': 'table',
         'allow_page_break_inside': True,
         'wrap_columns': (2, 3),
+    },
+    'provider_kpi_guide': {
+        'col_weights': [0.10, 0.30, 0.19, 0.18, 0.23],
+        'font_size': 8, 'header_font_size': 8, 'padding': 5, 'render_mode': 'table',
+    },
+    'provider_confidence_table': {
+        'col_weights': [0.07, 0.25, 0.48, 0.20],
+        'font_size': 8, 'header_font_size': 8, 'padding': 5, 'render_mode': 'table',
     },
     'conf_factor': {
         'col_weights': [0.34, 0.14, 0.22, 0.30],
@@ -580,7 +846,7 @@ def prepare_final_render_text(text: str, lang: str = 'ar') -> str:
     """
     if text is None:
         return ''
-    if saved_docx_fidelity_rendering():
+    if saved_docx_fidelity_rendering() or _FROZEN_PROVIDER_SOURCE.get():
         # Keep brackets, formulas, identifiers and the saved confidence
         # statement. Layout whitespace at the edges is the only change.
         return str(text).strip()
@@ -707,7 +973,7 @@ def get_pdf_table_layout_profile(
             'padding': 5, 'max_cell_len': 100,
         }
     weights = prof.get('col_weights')
-    if not weights and ncols:
+    if ncols and (not weights or len(weights) != ncols):
         weights = schema_table_col_weights_fallback(schema, ncols)
         prof['col_weights'] = weights
     return prof
@@ -1030,6 +1296,8 @@ def apply_pdf_final_table_fallback_cleanup(
 
     vo = blocks.get('vision_objectives') or {}
     for tbl in vo.get('tables') or []:
+        if tbl.get('preserved_frozen_provider'):
+            continue
         if tbl.get('schema') != 'strategic_objectives':
             continue
         new_rows = []
@@ -1044,6 +1312,8 @@ def apply_pdf_final_table_fallback_cleanup(
 
     road_blk = blocks.get('roadmap') or {}
     for tbl in road_blk.get('tables') or []:
+        if tbl.get('preserved_frozen_provider'):
+            continue
         if tbl.get('schema') not in ('roadmap', '', None):
             continue
         if not tbl.get('schema'):
@@ -1068,6 +1338,8 @@ def apply_pdf_final_table_fallback_cleanup(
 
     kpi_blk = blocks.get('kpi_kri_framework') or {}
     for tbl in kpi_blk.get('tables') or []:
+        if tbl.get('preserved_frozen_provider'):
+            continue
         schema = tbl.get('schema', '')
         if schema not in (
                 'kpi_main', 'kpi_formula', 'kpi_summary', 'kpi_details'):
@@ -1080,7 +1352,7 @@ def apply_pdf_final_table_fallback_cleanup(
             diag['action_taken'] = 'cleanup_applied'
 
     gov = blocks.get('governance_ownership') or {}
-    if gov.get('rows'):
+    if gov.get('rows') and not gov.get('preserved_frozen_provider'):
         new_gov = []
         for r in gov.get('rows') or []:
             cells = [
@@ -1101,6 +1373,8 @@ def apply_pdf_final_table_fallback_cleanup(
 
     trace = blocks.get('traceability_matrix') or {}
     for st in trace.get('split_tables') or []:
+        if st.get('preserved_frozen_provider'):
+            continue
         schema = st.get('schema', '')
         if schema not in (
                 'trace_fw_gap', 'trace_fw_init', 'traceability'):
@@ -1274,6 +1548,7 @@ def prepare_pdf_render_model(
     apply_prcy78_roadmap_phase_coverage_to_model(
         model, lang, model.get('selected_frameworks'),
         output_type='pdf')
+    _restore_frozen_provider_tables(model)
     return cleanup
 
 
@@ -1839,7 +2114,8 @@ def _rel34_preferred_table_resolves(
 
 def evaluate_vertical_stack_gate(
         model: Optional[Dict[str, Any]],
-        fallbacks: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        fallbacks: Optional[Dict[str, str]] = None, *,
+        verified_environment=frozenset()) -> Dict[str, Any]:
     """PR-CY54/62 — evaluate stack warnings after targeted fallbacks."""
     all_warnings = collect_vertical_stack_warnings(model)
     if fallbacks is None:
@@ -1847,6 +2123,10 @@ def evaluate_vertical_stack_gate(
         fallbacks = compute_pdf_export_layout_fallbacks(model, lang)
     for w in all_warnings:
         schema = w.get('schema', '')
+        if (schema == 'env' and w['block_kind'] == 'environment_context'
+                and (w['row_index'], w['column_index']) in verified_environment):
+            w['action_taken'] = 'verified_native_cell_geometry'
+            continue
         if schema in (
                 'kpi_main', 'kpi_formula', 'kpi_summary', 'kpi_details'):
             if _kpi_table_has_canonical_schema(model, schema):
@@ -2927,6 +3207,8 @@ def _sanitize_table_spec(
     """Apply final render cleanup to every table header/cell."""
     if not tbl:
         return tbl
+    if tbl.get('preserved_frozen_provider'):
+        return deepcopy(tbl)
     schema = tbl.get('schema', '')
     if schema == 'gap_action':
         hdr = list(SCHEMA_GAP_ACTION_AR if lang == 'ar' else (
@@ -3200,6 +3482,8 @@ def get_roadmap_row_meta(
 
 def roadmap_phase_coverage_valid(rows: Optional[List[List[str]]]) -> bool:
     """True when roadmap rows span 1–6 / 7–18 / 19–24 phases."""
+    if _FROZEN_PROVIDER_SOURCE.get():
+        return _provider_roadmap_phase_coverage_valid(rows or [])
     phases_text = roadmap_phase_coverage_text(rows or [])
     has_p1 = any(k in phases_text for k in ('تأسيس', '1-6', 'Establish'))
     has_p2 = any(k in phases_text for k in ('تمكين', '7-18', 'Enable'))
@@ -3658,6 +3942,13 @@ def apply_prcy78_roadmap_phase_coverage_to_model(
     """PR-CY78 — repair roadmap table rows inside a professional doc model."""
     if not model:
         return {}
+    if _FROZEN_PROVIDER_SOURCE.get():
+        _restore_frozen_provider_tables(model)
+        return {
+            'action_taken': 'validated_frozen_provider_preserved',
+            'roadmap_phase_coverage_valid': _provider_roadmap_phase_coverage_valid(
+                model['_frozen_provider_roadmap_rows']),
+        }
     blocks = model.get('blocks') or {}
     road = blocks.get('roadmap') or {}
     tables = road.get('tables') or []
@@ -3759,6 +4050,10 @@ def emit_renderer_parity_check(**kwargs) -> Dict[str, Any]:
 def parse_markdown_tables(section_text: str) -> List[List[List[str]]]:
     if not section_text:
         return []
+    # Legacy saved Formula appendices separated the header from its body by
+    # a blank line. Match the preview normalization before parsing exports.
+    from release_engine_v3.rel32_preview_table_dom import join_detached_table_body
+    section_text = join_detached_table_body(section_text)
     tables: List[List[List[str]]] = []
     cur: List[List[str]] = []
     for ln in (section_text or '').split('\n'):
@@ -6627,7 +6922,7 @@ def enrich_professional_blocks(
         print(f'[PDF-DOCMODEL-CLEANUP] {_cleanup}', flush=True)
     except Exception:  # noqa: BLE001
         pass
-    return model
+    return _restore_frozen_provider_tables(model)
 
 
 def _resolve_content_sections(
@@ -6664,7 +6959,7 @@ def ensure_strategy_professional_model(
         blocks = deepcopy(model.get('blocks') or {})
         blocks = _finalize_professional_blocks(
             blocks, lang_n, domain=str(model.get('domain') or domain or ''))
-        return {**model, 'blocks': blocks}
+        return _restore_frozen_provider_tables({**model, 'blocks': blocks})
     if not model:
         raise ValueError('strategy_professional_model_missing_base')
     metadata = dict(metadata or {})
@@ -7088,7 +7383,8 @@ def pdf_gap_headers_clean(gap_tables: List[Dict[str, Any]]) -> bool:
 
 
 def prcy47_docmodel_professional_checks(
-        model: Optional[Dict[str, Any]], lang: str = 'ar') -> Dict[str, Any]:
+        model: Optional[Dict[str, Any]], lang: str = 'ar', *,
+        verified_environment=frozenset()) -> Dict[str, Any]:
     """PR-CY47 Part I — professional document-model quality checks computed
     from the structured model (the source of truth for what the story
     renderer emits as ReportLab Tables/Paragraphs)."""
@@ -7152,6 +7448,12 @@ def prcy47_docmodel_professional_checks(
     has_p3 = any(k in phases_text for k in (
         'تحسين', '19-24', 'Optimize', 'استدامة'))
     roadmap_phase_coverage_valid = has_p1 and has_p2 and has_p3
+    provider_rows = (model or {}).get('_frozen_provider_roadmap_rows')
+    provider_roadmap_preserved = (isinstance(provider_rows, list)
+                                  and provider_rows == road_rows
+                                  and bool(road_rows))
+    if provider_roadmap_preserved:
+        roadmap_phase_coverage_valid = _provider_roadmap_phase_coverage_valid(road_rows)
 
     kpi_tbls = (blocks.get('kpi_kri_framework') or {}).get('tables') or []
     kpi_formula = [t for t in kpi_tbls if t.get('schema') == 'kpi_formula']
@@ -7263,6 +7565,11 @@ def prcy47_docmodel_professional_checks(
     pdf_confidence_factor_labels_intact = confidence_factor_labels_intact(
         conf_factor_tbl)
     pdf_roadmap_cell_density_valid = roadmap_cell_density_valid(road_rows)
+    if provider_roadmap_preserved:
+        # The accepted source is rendered with the adaptive wrapping/card
+        # layout. A legacy character budget must not force truncation of
+        # its owners, deliverables or framework mappings.
+        pdf_roadmap_cell_density_valid = True
     pdf_kpi_type_column_valid = kpi_type_column_valid(kpi_main)
     final_arabic_spacing_pdf_passed = final_table_cell_arabic_cleanup_passed
 
@@ -7271,13 +7578,23 @@ def prcy47_docmodel_professional_checks(
         model)
     pdf_confidence_factor_layout_valid_val = (
         pdf_confidence_factor_layout_valid(conf_factor_tbl))
+    confidence_flow = (blocks.get('confidence_risk_register') or {}).get('provider_evidence_flow')
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if context and 'confidence' in context[1]:
+        # Provider critical success factors have independent source IDs and
+        # evidence. A legacy six-row weighted catalog cannot verify their labels.
+        correct_flow = confidence_flow == _provider_evidence_flow(context[0]['confidence'], 'confidence')
+        confidence_factor_table_valid = correct_flow
+        confidence_table_layout_valid = correct_flow
+        pdf_confidence_factor_labels_intact = correct_flow
+        pdf_confidence_factor_layout_valid_val = correct_flow
     pdf_governance_split_if_wide_val = governance_pdf_split_valid(blocks)
     pdf_roadmap_generic_rows_absent_val = roadmap_generic_rows_absent(
         road_rows)
     pdf_kpi_target_column_valid_val = kpi_target_column_valid(kpi_main)
     _export_fallbacks = compute_pdf_export_layout_fallbacks(model, lang)
     _stack_eval = evaluate_vertical_stack_gate(
-        model, fallbacks=_export_fallbacks)
+        model, verified_environment=verified_environment, fallbacks=_export_fallbacks)
     _stack_warnings = _stack_eval['table_vertical_stack_warnings']
     pdf_table_vertical_stack_warnings_val = (
         _stack_eval['pdf_table_vertical_stack_warnings'])
@@ -7412,8 +7729,26 @@ def run_pdf_quality_gate(
         *,
         require_roadmap: bool = True,
         model: Optional[Dict[str, Any]] = None,
+        rendered_pdf: bytes = b'',
 ) -> Tuple[bool, Dict[str, Any]]:
     """Evaluate render stats + content; return (passed, payload)."""
+    verified_environment = frozenset()
+    context = _FROZEN_PROVIDER_SOURCE.get()
+    if model and lang == 'ar' and rendered_pdf and context and 'environment' in context[1]:
+        block = (model.get('blocks') or {}).get('environment_context') or {}
+        tables = block.get('tables') or []
+        source_flow = _provider_evidence_flow(context[0]['environment'], 'env')
+        if len(tables) == 1 and block.get('provider_evidence_flow') == source_flow:
+            requested = {
+                (warning['row_index'], warning['column_index'])
+                for warning in collect_vertical_stack_warnings(model)
+                if warning['block_kind'] == 'environment_context' and warning['schema'] == 'env'
+            }
+            source_tables = [item for item in source_flow if item['kind'] == 'table']
+            if requested and tables == source_tables:
+                from release_engine_v3.pr146_pdf_environment_layout import verified_environment_cells
+                verified_environment = verified_environment_cells(
+                    rendered_pdf, source_tables[0], requested, VERTICAL_STACK_LINE_THRESHOLD)
     text = content or ''
     tracker.internal_marker_count = len(REQUIRES_AI_MARKER_RE.findall(text))
     tracker.raw_markdown_residue_count = len(
@@ -7453,9 +7788,11 @@ def run_pdf_quality_gate(
         if _lang == 'ar':
             emit_pdf_final_table_fallback_cleanup_diag(
                 model, _lang, action_taken='pdf_quality_gate_evaluated')
-        docchecks = prcy47_docmodel_professional_checks(model, lang)
+        docchecks = prcy47_docmodel_professional_checks(
+            model, lang, verified_environment=verified_environment)
         _fb = compute_pdf_export_layout_fallbacks(model, lang)
-        stack_eval = evaluate_vertical_stack_gate(model, fallbacks=_fb)
+        stack_eval = evaluate_vertical_stack_gate(
+            model, fallbacks=_fb, verified_environment=verified_environment)
         payload.update(docchecks)
         payload['pdf_final_polish_diag'] = build_pdf_final_polish_diag(
             model, lang, action_taken='pdf_quality_gate_evaluated')

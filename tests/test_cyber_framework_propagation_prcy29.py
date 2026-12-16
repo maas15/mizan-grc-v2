@@ -127,6 +127,78 @@ _CYBER_AR_WITH_FRAMEWORKS_AND_MARKERS = (
 class FrameworkInferenceTests(unittest.TestCase):
 
     @_skip_if_no_app
+    def test_actual_ui_labels_keep_cloud_and_critical_systems_distinct(self):
+        labels = [
+            'NCA ECC (Essential Cybersecurity Controls)',
+            'NCA DCC (Data Cybersecurity Controls)',
+            'NCA CCC (Cloud Cybersecurity Controls)',
+            'NCA CSCC (Critical Systems Cybersecurity Controls)',
+        ]
+        self.assertEqual(_APP._prcy29_collect_known_framework_ids(labels),
+                         ['nca_ecc', 'nca_dcc', 'nca_ccc', 'nca_cscc'])
+        self.assertEqual(_APP._prcy29_infer_frameworks_from_text(
+            'Cloud Cybersecurity Controls'), ['nca_ccc'])
+        self.assertEqual(_APP._prcy29_infer_frameworks_from_text(
+            'Critical Systems Cybersecurity Controls'), ['nca_cscc'])
+        self.assertEqual(_APP._resolve_selected_frameworks(['NCA CSCC'], 'cyber'),
+                         ['CSCC'])
+
+    @_skip_if_no_app
+    def test_requested_snapshot_cannot_be_narrowed_by_input_or_inference(self):
+        original = ['NCA ECC', 'NCA DCC', 'NCA CCC']
+        captured = _APP._pr146_capture_framework_request({'frameworks': original})
+        original.pop()
+        self.assertEqual(captured['requested_frameworks'],
+                         ('nca_ecc', 'nca_dcc', 'nca_ccc'))
+        final, context = _APP._prcy29_resolve_selected_frameworks(
+            'NCA ECC and NCA DCC', metadata=captured,
+            input_frameworks=['NCA ECC', 'NCA DCC'])
+        self.assertEqual(final, ['nca_ecc', 'nca_dcc', 'nca_ccc'])
+        self.assertEqual(context['inference_source'], 'requested_frameworks')
+
+    @_skip_if_no_app
+    def test_persisted_contract_snapshot_hydrates_every_reader(self):
+        import json
+        metadata = _APP._pr146_framework_metadata(json.dumps({
+            'selected_frameworks': ['ECC', 'DCC'],
+            '_contract_meta': {'requested_frameworks': ['ECC', 'DCC', 'CCC'],
+                               'sealed': True, 'final_hash': 'same-bytes'},
+        }))
+        self.assertEqual(metadata['requested_frameworks'],
+                         ['nca_ecc', 'nca_dcc', 'nca_ccc'])
+        self.assertEqual(metadata['selected_frameworks'], metadata['requested_frameworks'])
+        self.assertEqual(metadata['_contract_meta']['requested_frameworks'],
+                         metadata['requested_frameworks'])
+        self.assertTrue(metadata['sealed'])
+
+    @_skip_if_no_app
+    def test_null_snapshot_is_absent_but_explicit_empty_selection_is_preserved(self):
+        for stored in (
+            {'requested_frameworks': None, 'selected_frameworks': ['CCC']},
+            {'_contract_meta': {'requested_frameworks': None,
+                                'selected_frameworks': ['CCC']}},
+        ):
+            with self.subTest(stored=stored):
+                hydrated = _APP._pr146_framework_metadata(stored)
+                self.assertEqual(hydrated['requested_frameworks'], ['nca_ccc'])
+                resolved, _ = _APP._prcy29_resolve_selected_frameworks(
+                    'NCA CCC', metadata=hydrated, input_frameworks=[])
+                self.assertEqual(resolved, ['nca_ccc'])
+        resolved, _ = _APP._prcy29_resolve_selected_frameworks(
+            'NCA CCC', metadata={'requested_frameworks': []},
+            input_frameworks=['CCC'])
+        self.assertEqual(resolved, [])
+
+    @_skip_if_no_app
+    def test_frozen_selection_is_recovered_before_narrow_text_inference(self):
+        from release_engine_v3.rel32_frozen_artifact_persist import REL32_FROZEN_DB_KEY
+        hydrated = _APP._pr146_framework_metadata({REL32_FROZEN_DB_KEY: {
+            'artifact': {'selected_frameworks': ['ECC', 'DCC', 'CCC']}}})
+        resolved, _ = _APP._prcy29_resolve_selected_frameworks(
+            'Only NCA ECC and NCA DCC survived here', metadata=hydrated)
+        self.assertEqual(resolved, ['nca_ecc', 'nca_dcc', 'nca_ccc'])
+
+    @_skip_if_no_app
     def test_infers_nca_ecc_and_nca_dcc_from_text(self):
         text = (
             'الامتثال للضوابط الأساسية للأمن السيبراني (NCA ECC) '

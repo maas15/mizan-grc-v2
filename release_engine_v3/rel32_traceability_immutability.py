@@ -97,8 +97,24 @@ def evaluate_traceability_immutability(
         pdf_text: str = '',
         frozen_traceability: str = '',
         artifact_complete: bool = False,
+        source_traceability_reference=None,
 ) -> Dict[str, Any]:
     """Compare rendered route text against TRACE_CANONICAL_REGISTRY rows."""
+    if source_traceability_reference is not None:
+        from release_engine_v3.pr146_source_traceability import (
+            evaluate_rendered_source_traceability, validate_source_reference,
+        )
+        errors = validate_source_reference(source_traceability_reference, require_bound=True)
+        for route, text in (('preview', preview_text), ('docx', docx_text), ('pdf', pdf_text)):
+            if text.strip():
+                errors.extend(f'{route}:{error}' for error in
+                              evaluate_rendered_source_traceability(source_traceability_reference, text))
+        return {'canonical_traceability_rows': (source_traceability_reference.get('expected_rows', [])
+                                               if isinstance(source_traceability_reference, dict) else []),
+                'traceability_immutability_passed': not errors,
+                'post_render_mutation_detected': bool(errors),
+                'blocking_errors': list(dict.fromkeys(errors)),
+                'evidence_source': 'bound_accepted_source'}
     canonical_rows = expected_traceability_rows_from_registry()
     route_payloads = {
         'preview': preview_text or '',

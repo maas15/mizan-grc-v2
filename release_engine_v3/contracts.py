@@ -95,6 +95,7 @@ class FinalDocumentArtifact:
             'blocking_errors': list(self.blocking_errors),
             'release_ready_final_passed': self.release_ready_final_passed,
             'legacy_sections': dict(self.legacy_sections),
+            'final_markdown_view': self.final_markdown_view,
         }
 
 

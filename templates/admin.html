@@ -140,6 +140,24 @@
         }
         .action-btn.toggle { background: #3498db; color: white; }
         .action-btn.delete { background: #e74c3c; color: white; }
+
+        /* User token quota */
+        .quota-form { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+        .quota-form label { display: grid; gap: 8px; flex: 1 1 240px; }
+        .quota-form input, .quota-form select {
+            width: 100%; padding: 10px; border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.3); background: #16213e; color: #e4e4e4;
+        }
+        .quota-form input:focus-visible, .quota-form select:focus-visible {
+            outline: 2px solid #d4af37; outline-offset: 2px;
+        }
+        .quota-form :disabled { opacity: 0.55; cursor: not-allowed; }
+        .quota-form .btn:disabled { transform: none; }
+        .quota-help, .quota-target { margin-bottom: 16px; color: #bbb; }
+        .quota-target { margin-top: 16px; }
+        .quota-status, .quota-result { margin-top: 12px; overflow-wrap: anywhere; }
+        .quota-status.error { color: #ffb4ab; }
+        .quota-result { color: #9de3b4; }
         
         /* Logo */
         .logo { height: 50px; margin-right: 15px; }
@@ -290,6 +308,31 @@
             </div>
         </div>
         
+        <!-- User Token Quota -->
+        <section class="card" aria-labelledby="quota-heading">
+            <h2 id="quota-heading">🎟️ User Token Quota</h2>
+            <p class="quota-help">Select a user and enter a positive whole-number token limit. Saved usage and remaining tokens appear after the update.</p>
+            <form id="quota-form">
+                <div class="quota-form">
+                    <label for="quota-user">User
+                        <select id="quota-user" required aria-describedby="quota-target">
+                            <option value="">Select a user</option>
+                            {% for user in recent_users %}
+                            <option value="{{ user.id }}" data-username="{{ user.username }}" data-quota-url="{{ url_for('api_admin_user_quota', user_id=user.id) }}">{{ user.username }} — ID {{ user.id }} ({{ user.role or 'user' }})</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <label for="quota-limit">New token limit
+                        <input id="quota-limit" name="token_limit" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" required disabled>
+                    </label>
+                    <button id="quota-save" type="submit" class="btn btn-primary" disabled>Save token limit</button>
+                </div>
+            </form>
+            <p id="quota-target" class="quota-target">No user selected.</p>
+            <p id="quota-status" class="quota-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            <p id="quota-result" class="quota-result" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        </section>
+
         <!-- Recent Users -->
         <div class="card">
             <h2>👥 Recent Users</h2>
@@ -464,6 +507,114 @@
             .catch(err => alert('Error updating benchmark'));
         }
         
+        // Update a selected user's token limit through the existing admin endpoint.
+        (function() {
+            const form = document.getElementById('quota-form');
+            const userSelect = document.getElementById('quota-user');
+            const limitInput = document.getElementById('quota-limit');
+            const saveButton = document.getElementById('quota-save');
+            const target = document.getElementById('quota-target');
+            const status = document.getElementById('quota-status');
+            const result = document.getElementById('quota-result');
+            let pending = false;
+
+            function showStatus(message, isError) {
+                status.textContent = message;
+                status.className = 'quota-status' + (isError ? ' error' : '');
+            }
+
+            userSelect.addEventListener('change', function() {
+                const option = userSelect.options[userSelect.selectedIndex];
+                target.textContent = userSelect.value
+                    ? 'Selected user: ' + option.dataset.username + ' (ID ' + userSelect.value + ').'
+                    : 'No user selected.';
+                limitInput.value = '';
+                limitInput.disabled = !userSelect.value;
+                saveButton.disabled = !userSelect.value;
+                result.hidden = true;
+                result.textContent = '';
+                showStatus('', false);
+            });
+
+            form.addEventListener('submit', async function(event) {
+                event.preventDefault();
+                if (pending) return;
+                result.hidden = true;
+                result.textContent = '';
+                const option = userSelect.options[userSelect.selectedIndex];
+                const userId = Number(userSelect.value);
+                const rawLimit = limitInput.value.trim();
+                const tokenLimit = Number(rawLimit);
+                if (!userSelect.value || !Number.isSafeInteger(userId) || userId < 1 || !option.dataset.quotaUrl) {
+                    showStatus('Select a user before saving.', true);
+                    return;
+                }
+                if (!/^\d+$/.test(rawLimit) || !Number.isSafeInteger(tokenLimit) || tokenLimit < 1) {
+                    showStatus('Enter a whole-number token limit from 1 to 9,007,199,254,740,991.', true);
+                    return;
+                }
+                const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+                if (!csrfMeta || !csrfMeta.getAttribute('content')) {
+                    showStatus('The security token is missing. Reload this page before saving.', true);
+                    return;
+                }
+
+                pending = true;
+                form.setAttribute('aria-busy', 'true');
+                userSelect.disabled = limitInput.disabled = saveButton.disabled = true;
+                showStatus('Saving token limit for ' + option.dataset.username + ' (ID ' + userId + ')…', false);
+                try {
+                    const response = await fetch(option.dataset.quotaUrl, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                        body: JSON.stringify({ token_limit: tokenLimit })
+                    });
+                    if (response.status === 401 || response.redirected) {
+                        throw new Error('Your session has expired. Sign in as an administrator and reload this page.');
+                    }
+                    if (response.status === 403) {
+                        throw new Error('The request was rejected. Confirm administrator access and reload this page to refresh the security token.');
+                    }
+                    if (response.status === 404) {
+                        throw new Error('This user could not be found. Reload this page to refresh the user list.');
+                    }
+                    let saved;
+                    try {
+                        saved = await response.json();
+                    } catch (_) {
+                        throw new Error('The server response could not be read. Reload this page before retrying.');
+                    }
+                    if (!response.ok || !saved || saved.success !== true) {
+                        throw new Error(saved && typeof saved.error === 'string'
+                            ? 'Unable to save: ' + saved.error
+                            : 'The server could not confirm the save. Reload this page before retrying.');
+                    }
+                    if (saved.user_id !== userId || typeof saved.username !== 'string' || !saved.username ||
+                        !Number.isSafeInteger(saved.token_usage) || saved.token_usage < 0 ||
+                        !Number.isSafeInteger(saved.token_limit) || saved.token_limit !== tokenLimit) {
+                        throw new Error('The returned quota did not match this request. Reload this page to verify the user and limit.');
+                    }
+                    const remaining = Math.max(0, saved.token_limit - saved.token_usage);
+                    result.textContent = 'Saved for ' + saved.username + ' (ID ' + saved.user_id + '). Used: ' +
+                        saved.token_usage.toLocaleString('en-US') + ' tokens. Limit: ' + saved.token_limit.toLocaleString('en-US') +
+                        '. Available: ' + remaining.toLocaleString('en-US') + ' tokens.' +
+                        (remaining === 0 ? ' This quota is exhausted.' : '');
+                    result.hidden = false;
+                    showStatus('', false);
+                } catch (error) {
+                    showStatus(error instanceof TypeError
+                        ? 'The save could not be confirmed. Check your connection and reload this page before retrying.'
+                        : error.message, true);
+                } finally {
+                    pending = false;
+                    form.removeAttribute('aria-busy');
+                    userSelect.disabled = false;
+                    limitInput.disabled = saveButton.disabled = !userSelect.value;
+                }
+            });
+        })();
+
         // Auto-refresh stats every 60 seconds
         setInterval(() => {
             fetch('/admin/api/stats')
