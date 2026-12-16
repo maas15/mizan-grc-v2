@@ -81642,110 +81642,25 @@ Write a professional risk appetite statement aligned with COSO ERM and ISO 31000
 @app.route('/api/gap-remediation', methods=['POST'])
 @login_required
 def api_gap_remediation():
-    """Generate remediation plan for identified gaps."""
+    """Generate an actionable plan for the submitted gaps and their needs."""
+    from release_engine_v3.authored_document_contract import (
+        DocumentAuthoringError, gap_remediation_case_prompt,
+    )
+    data = request.get_json(silent=True)
+    lang = data.get('language', 'en') if isinstance(data, dict) else 'en'
     try:
-        data = request.json
-        gaps = data.get('gaps', [])  # List of gap descriptions
-        domain = data.get('domain', 'Cyber Security')
-        framework = data.get('framework', 'ISO 27001')
-        priority = data.get('priority', 'all')  # all, high, medium, low
-        lang = data.get('language', 'en')
-        
-        if not gaps:
-            return jsonify({'success': False, 'error': 'No gaps provided'}), 400
-        
-        gaps_text = '\n'.join([f"- {gap}" for gap in gaps])
-        
-        if lang == 'ar':
-            prompt = f"""أنت مستشار خبير في الحوكمة والمخاطر والامتثال.
-
-الفجوات المحددة في مجال {domain} وفقاً لإطار {framework}:
-{gaps_text}
-
-أنشئ خطة معالجة شاملة:
-
-## خطة المعالجة
-
-### ملخص تنفيذي
-(ملخص موجز للفجوات وخطة المعالجة)
-
-### خطة العمل التفصيلية
-| # | الفجوة | الإجراء | المسؤول | الموارد | الجدول الزمني | مؤشر النجاح |
-|---|--------|---------|---------|---------|--------------|-------------|
-| 1 | ... | ... | ... | ... | ... | ... |
-
-### الأولويات
-#### عالية (فورية)
-- ...
-
-#### متوسطة (3-6 أشهر)
-- ...
-
-#### منخفضة (6-12 شهر)
-- ...
-
-### الميزانية التقديرية
-| البند | التكلفة التقديرية |
-|-------|------------------|
-
-### مؤشرات الأداء
-| المؤشر | القيمة الحالية | القيمة المستهدفة |
-|--------|---------------|-----------------|
-
-### المخاطر والتحديات
-| المخاطرة | الأثر | خطة التخفيف |
-|----------|-------|------------|"""
-        else:
-            prompt = f"""You are an expert GRC consultant.
-
-Identified gaps in {domain} according to {framework}:
-{gaps_text}
-
-Create a comprehensive remediation plan:
-
-## Remediation Plan
-
-### Executive Summary
-(brief summary of gaps and remediation approach)
-
-### Detailed Action Plan
-| # | Gap | Action | Owner | Resources | Timeline | Success Metric |
-|---|-----|--------|-------|-----------|----------|----------------|
-| 1 | ... | ... | ... | ... | ... | ... |
-
-### Priorities
-#### High (Immediate)
-- ...
-
-#### Medium (3-6 months)
-- ...
-
-#### Low (6-12 months)
-- ...
-
-### Estimated Budget
-| Item | Estimated Cost |
-|------|----------------|
-
-### KPIs
-| KPI | Current Value | Target Value |
-|-----|---------------|--------------|
-
-### Risks & Challenges
-| Risk | Impact | Mitigation Plan |
-|------|--------|-----------------|"""
-        
+        prompt = gap_remediation_case_prompt(data, lang)
         remediation_plan = generate_ai_content(prompt, lang, content_type='gap_remediation')
-        
-        return jsonify({
-            'success': True,
-            'remediation_plan': remediation_plan
-        })
-        
-    except Exception as e:
-        print(f"Gap remediation error: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-    
+        return jsonify({'success': True, 'remediation_plan': remediation_plan})
+    except DocumentAuthoringError as exc:
+        status = 429 if exc.code == 'quota_exceeded' else (
+            503 if exc.code.startswith('provider_') else 422)
+        return jsonify({'success': False, 'error_code': exc.code, 'error': str(exc)}), status
+    except Exception as exc:
+        print(f"Gap remediation error: {exc}")
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
 def _procedure_steps_contract(lang):
     if lang == 'ar':
         return ('عقد الخطوات التنفيذية: أدرج جدولاً واحداً متسلسلاً بهذه الأعمدة: '

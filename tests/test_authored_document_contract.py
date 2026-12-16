@@ -219,3 +219,64 @@ def test_authoring_requires_complete_but_case_scoped_output(kind):
     assert 'every part required' in en
     assert 'decision or action within the user’s scope' in en
     assert 'pad to a count' in en
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_same_type_same_keys_preserve_different_decision_owner_and_proof(lang):
+    a = dict(org_name='Delta Lab', domain='Cyber Security', scope='Portal A',
+             purpose='Continuity', decision='Restore only after proof of data consistency',
+             operating_context='Recovery lead validates restored data', evidence='DR-01 restore log')
+    b = dict(a, purpose='Access governance', decision='Keep or revoke each privileged account',
+             operating_context='IAM lead removes unapproved access', evidence='IAM-02 access-review register')
+    def split(case):
+        prompt = bilingual_prompt(case, 'procedure', lang)
+        plan, data = prompt.split('CASE_PLAN_JSON:\n',1)[1].split('\nINPUT_CONTEXT_JSON:\n',1)
+        return json.loads(plan), json.loads(data)
+    plan_a, data_a = split(a)
+    plan_b, data_b = split(b)
+    assert plan_a == plan_b  # shared check labels are not evidence of tailored document content
+    assert set(data_a)==set(data_b) and data_a['scope']==data_b['scope']
+    assert {key for key in data_a if data_a[key] != data_b[key]} == {
+        'purpose','decision','operating_context','evidence'}
+    _, owner_changed = split(dict(a, operating_context='Backup operator validates restored data'))
+    assert {key for key in data_a if owner_changed[key] != data_a[key]} == {'operating_context'}
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_actual_remediation_route_optional_budget_follows_case(structural_application, monkeypatch, lang):
+    from flask import session
+    a=structural_application
+    seen=[]
+    def provider(prompt, code, **kw):
+        assert code==lang and kw=={'content_type':'gap_remediation'}
+        seen.append(prompt)
+        return 'Simulated authored plan for this case.'
+    monkeypatch.setattr(a,'generate_ai_content',provider)
+    first={'domain':'Cyber Security','language':lang,'framework':'NCA ECC',
+           'gaps':['DR-01 lacks the attested restore result'], 'include_budget':False,
+           'purpose':'Decide if the service can be restored'}
+    second=dict(first,gaps=['IAM-02 lacks revocation evidence'],include_budget=True,
+                purpose='Fund the prioritized privileged access remediation')
+    for data in [first,second]:
+        with a.app.test_request_context('/api/gap-remediation',method='POST',json=data):
+            session['user_id']=67
+            response=a.api_gap_remediation()
+            assert response.json['success'] is True
+    assert len(seen)==2
+    assert 'DR-01' in seen[0] and 'DR-01' not in seen[1]
+    assert 'IAM-02' in seen[1] and 'IAM-02' not in seen[0]
+    no=('لا تضف ميزانية تقديرية' if lang=='ar' else 'Do not add a budget estimate')
+    yes=('حدد الموارد وما يجب تسعيره دون اختلاق تكلفة' if lang=='ar' else
+         'identify what must be costed without inventing prices')
+    assert no in seen[0] and no not in seen[1]
+    assert yes in seen[1] and yes not in seen[0]
+
+
+def test_remediation_route_missing_scope_will_not_generate(structural_application, monkeypatch):
+    from flask import session
+    a=structural_application
+    monkeypatch.setattr(a,'generate_ai_content',lambda *a,**kw:pytest.fail('provider called'))
+    with a.app.test_request_context('/api/gap-remediation',method='POST',json={'gaps':[' ']}):
+        session['user_id']=67
+        response,code=a.api_gap_remediation()
+        assert code==422 and response.json['error_code']=='inputs_required'

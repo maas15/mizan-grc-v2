@@ -20,6 +20,7 @@ UI_CASES = (
     'draft_denial', 'reviewed_not_publishable', 'final_action_and_failure',
     'authoritative_state', 'invalid_review', 'sample_review', 'safe_findings', 'restored_state',
     'gate_network_error', 'structural_findings', 'allowed_export', 'generic_review',
+    'remediation_case_controls',
 )
 
 

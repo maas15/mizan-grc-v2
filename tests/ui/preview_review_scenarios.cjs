@@ -151,6 +151,56 @@ const cases = {
     assert.ok(!html.includes('Board-Ready') && !html.includes('99') && !html.includes('<script>'));
     assert.equal(e.finalVisible(),false);assert.equal(e.calls.length,0);
   },
+  async remediation_case_controls() {
+    for(const rtl of [false,true]){
+      const e=await setup(rtl);
+      const elements = {
+        'gaps-input':{value:'  DR-01 restore evidence missing  \n\n IAM-02 owner unknown '},
+        'remediation-generate':{disabled:false},
+        'remediation-error':{textContent:'',classList:{add(){},remove(){}}},
+        'remediation-output':{shown:false,classList:{
+          add(){elements['remediation-output'].shown=false;},
+          remove(){elements['remediation-output'].shown=true;},
+        }},
+        'remediation-content':{innerHTML:''},
+        'remediation-purpose':{value:'   '}, 'remediation-context':{value:''},
+        'remediation-framework':{value:''}, 'remediation-budget':{value:''},
+        'remediation-include-budget':{checked:false},
+      };
+      for(const [id,value] of Object.entries(elements)) e.elements.set(id,value);
+      e.context.showLoading=()=>{};
+      e.context.hideLoading=()=>{};
+      e.context.grcMarkdownToHTML=value=>value;
+      e.context.cleanAILeaks=value=>value;
+      const start=domain.indexOf('async function generateRemediationPlan(){');
+      const end=domain.indexOf('\n}',start)+2;
+      assert.ok(start>=0 && end>start);
+      vm.runInContext(domain.slice(start,end),e.context);
+      e.add({success:true,remediation_plan:'First plan'});
+      await e.context.generateRemediationPlan();
+      assert.deepEqual(JSON.parse(e.calls[0].options.body),{
+        gaps:['DR-01 restore evidence missing','IAM-02 owner unknown'],
+        domain:'Cyber Security',language:rtl?'ar':'en',
+      });
+      assert.equal(elements['remediation-output'].shown,true);
+      elements['remediation-purpose'].value=' Decide funding ';
+      elements['remediation-context'].value=' Restore team ';
+      elements['remediation-framework'].value=' NCA ECC ';
+      elements['remediation-budget'].value=' 2000 SAR ';
+      elements['remediation-include-budget'].checked=true;
+      e.add({success:false,error:'Case evidence required'},422);
+      await e.context.generateRemediationPlan();
+      const second=JSON.parse(e.calls[1].options.body);
+      assert.equal(second.purpose,'Decide funding');
+      assert.equal(second.operating_context,'Restore team');
+      assert.equal(second.framework,'NCA ECC');
+      assert.equal(second.budget,'2000 SAR');
+      assert.equal(second.include_budget,true);
+      assert.equal(elements['remediation-output'].shown,false);
+      assert.equal(elements['remediation-error'].textContent,'Case evidence required');
+      assert.equal(elements['remediation-generate'].disabled,false);
+    }
+  },
   async safe_findings() {
     const e=await setup();const d=review();d.summary='<img src=x onerror=alert(1)>';
     d.issues=[{issue:'<script>bad()</script>',suggestion:'<b>Keep evidence</b>'}];

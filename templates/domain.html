@@ -682,7 +682,37 @@
 </div></div></div>
 
 <!-- Gap Remediation Modal -->
-<div class="modal-overlay hidden" id="remediation-modal"><div class="modal-content template-modal"><div class="modal-header"><h3><i class="fas fa-tools"></i> {{ txt.gap_remediation }}</h3><button class="modal-close" onclick="closeRemediationModal()">&times;</button></div><div class="modal-body"><div class="form-group"><label>{{ txt.enter_gaps }}</label><textarea id="gaps-input" rows="5"></textarea></div><button class="btn btn-primary btn-block" onclick="generateRemediationPlan()"><i class="fas fa-cogs"></i> {{ txt.generate_plan }}</button><div id="remediation-output" class="remediation-output hidden"><h4>{% if is_rtl %}خطة المعالجة{% else %}Remediation Plan{% endif %}</h4><div id="remediation-content"></div></div></div></div></div>
+<div class="modal-overlay hidden" id="remediation-modal">
+  <div class="modal-content template-modal">
+    <div class="modal-header"><h3><i class="fas fa-tools"></i> {{ txt.gap_remediation }}</h3><button type="button" class="modal-close" onclick="closeRemediationModal()">&times;</button></div>
+    <div class="modal-body">
+      <div class="form-group"><label for="gaps-input">{{ txt.enter_gaps }}</label><textarea id="gaps-input" rows="5"></textarea></div>
+      <details>
+        <summary>{% if is_rtl %}سياق الخطة (اختياري){% else %}Plan context (optional){% endif %}</summary>
+        <div class="form-group">
+          <label for="remediation-purpose">{% if is_rtl %}القرار أو الهدف من الخطة{% else %}Decision or purpose{% endif %}</label>
+          <input id="remediation-purpose" type="text" maxlength="750">
+        </div>
+        <div class="form-group">
+          <label for="remediation-context">{% if is_rtl %}النطاق والأدوار والقيود التشغيلية{% else %}Scope, roles and operating constraints{% endif %}</label>
+          <textarea id="remediation-context" rows="2" maxlength="3000"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="remediation-framework">{% if is_rtl %}الإطار المنطبق، إن وُجد{% else %}Applicable framework, if any{% endif %}</label>
+          <input id="remediation-framework" type="text" maxlength="300">
+        </div>
+        <div class="form-group">
+          <label><input id="remediation-include-budget" type="checkbox"> {% if is_rtl %}أدرج الموارد والميزانية{% else %}Include resources and budget{% endif %}</label>
+          <label for="remediation-budget">{% if is_rtl %}الميزانية أو معلومات التسعير المتاحة{% else %}Budget or known pricing inputs{% endif %}</label>
+          <input id="remediation-budget" type="text" maxlength="750">
+        </div>
+      </details>
+      <button type="button" id="remediation-generate" class="btn btn-primary btn-block" onclick="generateRemediationPlan()"><i class="fas fa-cogs"></i> {{ txt.generate_plan }}</button>
+      <div id="remediation-error" class="hidden" role="alert"></div>
+      <div id="remediation-output" class="remediation-output hidden"><h4>{% if is_rtl %}خطة المعالجة{% else %}Remediation Plan{% endif %}</h4><div id="remediation-content"></div></div>
+    </div>
+  </div>
+</div>
 
 <style>
 .template-btn-row{margin-bottom:15px}.btn-outline{background:transparent;border:2px dashed var(--primary);color:var(--primary);padding:10px 20px;border-radius:8px;cursor:pointer;transition:all .3s}.btn-outline:hover{background:rgba(102,126,234,.1);border-style:solid}
@@ -2807,7 +2837,51 @@ async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No p
 
 function openRemediationModal(){document.getElementById('remediation-modal').classList.remove('hidden')}
 function closeRemediationModal(){document.getElementById('remediation-modal').classList.add('hidden')}
-async function generateRemediationPlan(){var g=document.getElementById('gaps-input').value.trim();if(!g)return;var gaps=g.split('\n').filter(function(x){return x.trim()});showLoading();try{var res=await fetch('/api/gap-remediation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gaps:gaps,domain:currentDomain,framework:'ISO 27001',language:lang})});var data=await res.json();if(data.success){document.getElementById('remediation-content').innerHTML=grcMarkdownToHTML(cleanAILeaks(data.remediation_plan));document.getElementById('remediation-output').classList.remove('hidden')}}catch(e){}hideLoading()}
+async function generateRemediationPlan(){
+  var input = document.getElementById('gaps-input');
+  var button = document.getElementById('remediation-generate');
+  var error = document.getElementById('remediation-error');
+  var output = document.getElementById('remediation-output');
+  if(!input || (button && button.disabled)) return;
+  var gaps = input.value.split(/\r?\n/).map(function(line){return line.trim();}).filter(Boolean);
+  var showError = function(message){
+    if(error){error.textContent = message;error.classList.remove('hidden');}
+  };
+  if(error){error.textContent = '';error.classList.add('hidden');}
+  if(output) output.classList.add('hidden');
+  if(!gaps.length){
+    showError(isRtl ? 'أدخل فجوة واحدة على الأقل.' : 'Enter at least one gap.');
+    return;
+  }
+  var payload = {gaps:gaps, domain:currentDomain, language:lang};
+  [['remediation-purpose','purpose'],['remediation-context','operating_context'],
+   ['remediation-framework','framework'],['remediation-budget','budget']].forEach(function(binding){
+    var field = document.getElementById(binding[0]);
+    var value = field && field.value.trim();
+    if(value) payload[binding[1]] = value;
+  });
+  var include = document.getElementById('remediation-include-budget');
+  if(include && include.checked) payload.include_budget = true;
+  if(button) button.disabled = true;
+  showLoading();
+  try{
+    var res = await fetch('/api/gap-remediation',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+    });
+    var data = await res.json();
+    if(!res.ok || !data.success || typeof data.remediation_plan !== 'string' || !data.remediation_plan.trim()){
+      showError(data.error || (isRtl ? 'تعذّر إنشاء خطة المعالجة.' : 'Could not generate the remediation plan.'));
+      return;
+    }
+    document.getElementById('remediation-content').innerHTML = grcMarkdownToHTML(cleanAILeaks(data.remediation_plan));
+    output.classList.remove('hidden');
+  }catch(e){
+    showError(isRtl ? 'تعذّر الاتصال لتوليد خطة المعالجة.' : 'Could not connect to generate the remediation plan.');
+  }finally{
+    if(button) button.disabled = false;
+    hideLoading();
+  }
+}
 
 /* Risk Register (all domains) */
 let riskRegisterData=[];
