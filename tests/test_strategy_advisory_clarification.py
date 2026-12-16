@@ -192,3 +192,28 @@ def test_only_unbound_user_target_questions_then_continues_once(
 def test_non_target_percentages_and_scoped_targets_do_not_trigger_question(brief):
     from release_engine_v3.strategy_clarification import unscoped_submitted_target
     assert unscoped_submitted_target(payload(challenges=brief)) == ''
+
+
+@pytest.mark.parametrize('submitted_domain', ['Cyber Security', 'الأمن السيبراني'])
+def test_arabic_page_restores_canonical_clarification_without_touching_manual_drafts(
+        advisory_app, submitted_domain):
+    from urllib.parse import urlencode
+    app, db = advisory_app
+    db.execute("INSERT INTO form_drafts VALUES (67,'الأمن السيبراني','strategy',?,'old')",
+               (json.dumps({'owner_manual_input': 'not the clarification'}),))
+    db.commit()
+    brief = 'تحديد أولويات حماية الأنظمة الحساسة.\nالمستهدف: 90%'
+    p = payload(domain=submitted_domain, challenges=brief)
+    sent = invoke(app, '/api/generate-strategy-async', app.api_generate_strategy_async, data=p)
+    assert sent.status_code == 422 and sent.json['draft_saved'] is True
+    def reread(domain, form_type=STRATEGY_CLARIFICATION_FORM, user=67):
+        url = '/api/drafts?' + urlencode({'domain': domain, 'form_type': form_type})
+        return invoke(app, url, app.api_get_draft, user=user)
+    ar = reread('الأمن السيبراني')
+    assert ar.status_code == 200 and ar.json == reread('Cyber Security').json
+    assert ar.json['draft']['challenges'] == brief
+    assert ar.json['draft']['_clarification']['question'] == sent.json['question']
+    assert reread('الأمن السيبراني', user=68).json['draft'] is None
+    assert reread('Data Management').json['draft'] is None
+    assert reread('fake-domain').status_code == 400
+    assert reread('الأمن السيبراني', 'strategy').json['draft']['owner_manual_input']

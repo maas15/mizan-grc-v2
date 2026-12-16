@@ -96042,6 +96042,15 @@ def api_get_draft():
         user_id = session['user_id']
         domain = request.args.get('domain', '')
         form_type = request.args.get('form_type', 'strategy')
+        from release_engine_v3.strategy_clarification import STRATEGY_CLARIFICATION_FORM
+        if form_type == STRATEGY_CLARIFICATION_FORM:
+            # Generation writes the canonical domain; the form supplies a
+            # locale-specific display name. Leave other, older draft scopes
+            # untouched and keep the authenticated owner in the lookup.
+            try:
+                domain = _DOMAIN_DISPLAY_EN[normalize_domain_strict(domain)]
+            except DomainResolutionError:
+                return jsonify({'success': False, 'error': 'Missing or unsupported strategy domain.'}), 400
         
         conn = get_db()
         row = conn.execute(
