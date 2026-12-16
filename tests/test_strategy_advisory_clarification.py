@@ -217,3 +217,53 @@ def test_arabic_page_restores_canonical_clarification_without_touching_manual_dr
     assert reread('Data Management').json['draft'] is None
     assert reread('fake-domain').status_code == 400
     assert reread('الأمن السيبراني', 'strategy').json['draft']['owner_manual_input']
+
+
+@pytest.mark.parametrize(('owner', 'domain', 'removed', 'expected'), [
+    (67, 'الأمن السيبراني', False, 41),
+    (68, 'Cyber Security', False, None),
+    (67, 'Data Management', False, None),
+    (67, 'Cyber Security', True, None),
+])
+def test_reopen_target_question_keeps_only_owned_domain_diagnostic_reference(
+        advisory_app, monkeypatch, owner, domain, removed, expected):
+    from urllib.parse import urlencode
+    import threading
+    from release_engine_v3.pr146_gap_sources import advisory_sources, gap_source_prompt
+    app, db = advisory_app
+    fact = 'DR-17 documents an independent restore test for the public permit service.'
+    db.execute('INSERT INTO diagnostic_sessions VALUES (41,?,?,?)',
+               (owner, domain, json.dumps({'0': fact})))
+    db.commit()
+    path = '/api/generate-strategy-async'
+    draft_payload = payload(challenges='أريد حماية الأنظمة الحساسة.\nالمستهدف: 90%', diagnostic_id=41)
+    paused = invoke(app, path, app.api_generate_strategy_async, data=draft_payload)
+    assert paused.json['reason'] == 'unscoped_user_target'
+    if removed:
+        db.execute('DELETE FROM diagnostic_sessions WHERE id=41')
+        db.commit()
+    url = '/api/drafts?' + urlencode({'domain': 'الأمن السيبراني',
+                                    'form_type': STRATEGY_CLARIFICATION_FORM})
+    saved = invoke(app, url, app.api_get_draft).json['draft']
+    assert saved.get('diagnostic_id') == expected
+    assert fact not in json.dumps(saved)  # only a reference, never copied answers
+    queued = []
+    class Thread:
+        def __init__(self, *, args, target, daemon):
+            self.args = args
+        def start(self):
+            queued.append(self.args)
+    monkeypatch.setattr(threading, 'Thread', Thread)
+    monkeypatch.setattr(app, 'create_background_task', lambda *args: None)
+    next_payload = {**draft_payload, 'diagnostic_id': saved.get('diagnostic_id'),
+                    'challenges': 'حماية الأنظمة الحساسة؛ المستهدف: تشفير 90% من الأنظمة الحساسة.'}
+    resumed = invoke(app, path, app.api_generate_strategy_async, data=next_payload)
+    assert resumed.status_code == 200 and len(queued) == 1
+    _, worker_owner, worker_data = queued[0]
+    assert worker_owner == 67 and worker_data['frameworks'] == draft_payload['frameworks']
+    assert worker_data['diagnostic_id'] == expected
+    worker_ref = app._owned_strategy_diagnostic_id(worker_data['diagnostic_id'], worker_owner, 'Cyber Security')
+    evidence = db.execute('SELECT * FROM diagnostic_sessions WHERE id=? AND user_id=?',
+                          (worker_ref, worker_owner)).fetchone()
+    advisory = advisory_sources(dict(evidence), ['What did the independent test find?']) if evidence else {}
+    assert (fact in gap_source_prompt(worker_data, advisory=advisory)) is (expected == 41)

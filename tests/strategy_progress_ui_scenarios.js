@@ -242,7 +242,7 @@ const cases = {
     let selectedMode='';
     e.context.setAdvisoryMode=(m, b) => {selectedMode=m;assert.equal(b,mode);};
     e.add({success:true,draft:{org_name:'Synthetic case',doc_subtype:'board',
-        generation_mode:'consulting',frameworks:['NCA CCC'],
+        generation_mode:'consulting',frameworks:['NCA CCC'],diagnostic_id:41,
         _clarification:{question:'What should 90% measure?',reason:'unscoped_user_target',language:'en'}}});
     await e.context.resumeStrategyClarification();
     assert.equal(e.calls.length,1);
@@ -255,6 +255,14 @@ const cases = {
     assert.equal(e.elements.get('strategy-clarification').hidden,false);
     assert.equal(e.elements.get('strategy-clarification-question').textContent,'What should 90% measure?');
     assert.match(e.elements.get('strategy-clarification-state').textContent,/what the percentage measures/);
+    assert.equal(e.context._diagnosticId,41);
+    assert.deepEqual(Object.keys(e.context._diagnosticAnswers),[]);
+    challenge.value='The target is 90% of the systems in the approved register.';
+    e.add({task_id:'restored-intake-task'});
+    await e.submit();
+    const requests=e.calls.filter(c=>c.url==='/api/generate-strategy-async');
+    assert.equal(requests.length,1);
+    assert.equal(JSON.parse(requests[0].options.body).diagnostic_id,41);
   },
   async start_session_expired() {
     const e=setup();e.add({},401);await e.submit();

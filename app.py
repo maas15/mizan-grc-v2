@@ -19377,6 +19377,23 @@ def _run_strategy_generation_task(task_id, user_id, data):
                   f"task={task_id[:8]} err={_tse}", flush=True)
 
 
+def _owned_strategy_diagnostic_id(raw_id, user_id, domain):
+    """Resolve a saved diagnostic reference without importing its answers."""
+    token = str(raw_id) if type(raw_id) is int else raw_id
+    if (not isinstance(token, str) or not token.isascii() or not token.isdecimal()
+            or len(token) > 12 or int(token) <= 0):
+        return None
+    try:
+        record = get_db().execute(
+            'SELECT domain FROM diagnostic_sessions WHERE id = ? AND user_id = ?',
+            (int(token), user_id)).fetchone()
+        if record and normalize_domain_strict(record['domain']) == normalize_domain_strict(domain):
+            return int(token)
+    except (ValueError, TypeError, sqlite3.Error):
+        pass
+    return None
+
+
 def _strategy_clarification_response(data, user_id, domain):
     from release_engine_v3.strategy_clarification import (
         STRATEGY_CLARIFICATION_FORM, advisory_strategy_request, clarification_message,
@@ -19393,18 +19410,15 @@ def _strategy_clarification_response(data, user_id, domain):
             data['challenges'] = priority
         return None
 
-    raw_diagnostic_id = data.get('diagnostic_id')
-    diagnostic_id = str(raw_diagnostic_id) if type(raw_diagnostic_id) is int else raw_diagnostic_id
-    if (not target and isinstance(diagnostic_id, str) and diagnostic_id.isascii()
-            and diagnostic_id.isdecimal() and len(diagnostic_id) <= 12 and int(diagnostic_id) > 0):
+    diagnostic_id = _owned_strategy_diagnostic_id(data.get('diagnostic_id'), user_id, domain)
+    if not target and diagnostic_id is not None:
         try:
             record = get_db().execute(
-                'SELECT domain, diagnostic_data FROM diagnostic_sessions WHERE id = ? AND user_id = ?',
-                (int(diagnostic_id), user_id)).fetchone()
-            if record and normalize_domain_strict(record['domain']) == normalize_domain_strict(domain):
-                answers = json.loads(record['diagnostic_data'] or '{}')
-                if isinstance(answers, dict) and any(is_substantive_case_text(x) for x in answers.values()):
-                    return None
+                'SELECT diagnostic_data FROM diagnostic_sessions WHERE id = ? AND user_id = ?',
+                (diagnostic_id, user_id)).fetchone()
+            answers = json.loads(record['diagnostic_data'] or '{}') if record else {}
+            if isinstance(answers, dict) and any(is_substantive_case_text(x) for x in answers.values()):
+                return None
         except (ValueError, TypeError, sqlite3.Error):
             pass  # Missing/unavailable diagnostics are not evidence.
     language = data.get('language')
@@ -19412,6 +19426,8 @@ def _strategy_clarification_response(data, user_id, domain):
                 else clarification_message(language))
     reason = 'unscoped_user_target' if target else 'missing_decision'
     draft = input_draft(data)
+    if diagnostic_id is not None:
+        draft['diagnostic_id'] = diagnostic_id
     draft['_clarification'] = {'question': question, 'reason': reason, 'language': language}
     draft_saved = False
     try:
@@ -19515,6 +19531,9 @@ def api_generate_strategy_async():
     except TokenQuotaExceededError as error:
         return _strategy_quota_response(error)
 
+    if data.get('diagnostic_id') is not None:
+        data['diagnostic_id'] = _owned_strategy_diagnostic_id(
+            data['diagnostic_id'], user_id, domain)
     create_background_task(task_id, user_id, domain)
 
     threading.Thread(
@@ -65459,7 +65478,8 @@ def api_generate_strategy():
         provider_row_traceability = None
         _provider_evidence_sources = {}
         _is_enriched     = _generation_mode in ('consulting', 'assurance')  # gets sector intel + diagnostic context
-        _diagnostic_id   = data.get('diagnostic_id')
+        _diagnostic_id = (_owned_strategy_diagnostic_id(
+            data.get('diagnostic_id'), session['user_id'], domain) if _is_enriched else None)
         _gap_advisory = {}
         _diagnostic_context = ''  # enrichment injected into the strategy prompt
 
@@ -96059,9 +96079,16 @@ def api_get_draft():
         ).fetchone()
         
         if row:
+            draft = json.loads(row['draft_data'])
+            if form_type == STRATEGY_CLARIFICATION_FORM and isinstance(draft, dict):
+                stored = draft.pop('diagnostic_id', None)
+                if stored is not None:
+                    diagnostic_id = _owned_strategy_diagnostic_id(stored, user_id, domain)
+                    if diagnostic_id is not None:
+                        draft['diagnostic_id'] = diagnostic_id
             return jsonify({
                 'success': True,
-                'draft': json.loads(row['draft_data']),
+                'draft': draft,
                 'updated_at': row['updated_at']
             })
         return jsonify({'success': True, 'draft': None})

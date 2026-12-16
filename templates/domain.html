@@ -3151,9 +3151,10 @@ async function resumeStrategyClarification(){
         });
         var mode=draft.generation_mode==='assurance'?'assurance':'consulting';
         setAdvisoryMode(mode,form.querySelector('.mode-btn[data-mode="'+mode+'"]'));
-        // A prior diagnostic belongs to its prior request and is not restored
-        // from browser state or unvalidated draft input.
-        _diagnosticId=null;
+        // Only the server-validated reference from this draft is restored.
+        // The worker reads the evidence itself; do not copy answers into JS.
+        _diagnosticId=Number.isSafeInteger(draft.diagnostic_id) && draft.diagnostic_id>0
+            ?draft.diagnostic_id:null;
         _diagnosticAnswers={};
         var question=document.getElementById('strategy-clarification-question');
         var panel=document.getElementById('strategy-clarification');
