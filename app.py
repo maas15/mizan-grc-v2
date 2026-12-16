@@ -96725,6 +96725,23 @@ def api_audit_latest():
 # RISK — async worker + endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _rel33_risk_native_compiler_applies(domain, lang):
+    """True when the REL3.3 risk-native compiler's model fits the request.
+
+    ``compile_risk_native_artifact`` is an Arabic ERM template builder: its
+    headings, catalogues and fallback rows are Arabic and ERM-specific, it
+    ignores ``lang``, and it drops rows it classifies as cyber-primary. Run on
+    anything else it returned an Arabic ERM document for an English request
+    and replaced a Cyber Security analysis's own risks with ERM boilerplate.
+    """
+    try:
+        from release_engine_v3.domain_codes import normalize_domain_code
+        dcode = normalize_domain_code(str(domain or ''), default='')
+    except Exception:  # noqa: BLE001
+        dcode = ''
+    return dcode == 'erm' and str(lang or '').strip().lower().startswith('ar')
+
+
 def _run_risk_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save risk analysis."""
     try:
@@ -96767,20 +96784,29 @@ def _run_risk_generation_task(task_id, user_id, data):
             from release_engine_v3.rel33_risk_native_compiler import (
                 compile_risk_native_artifact,
             )
-            _rc = compile_risk_native_artifact(
-                content,
-                domain=domain,
-                document_type='risk',
-                lang=lang,
-                context={
-                    'asset': asset, 'threat': threat, 'category': category,
-                    'risk_level': risk_level,
-                    'org_name': data.get('org_name', ''),
-                    'sector': data.get('sector', ''),
-                },
-                route='generate-risk-async',
-                emit=True,
-            )
+            if _rel33_risk_native_compiler_applies(domain, lang):
+                _rc = compile_risk_native_artifact(
+                    content,
+                    domain=domain,
+                    document_type='risk',
+                    lang=lang,
+                    context={
+                        'asset': asset, 'threat': threat, 'category': category,
+                        'risk_level': risk_level,
+                        'org_name': data.get('org_name', ''),
+                        'sector': data.get('sector', ''),
+                    },
+                    route='generate-risk-async',
+                    emit=True,
+                )
+            else:
+                # Outside Arabic ERM the compiler has no model: keep the
+                # analysis. The generation contract and the domain isolation
+                # gate below still run on it and still fail closed.
+                print('[RISK-ASYNC] rel33_risk_native_compiler=SKIPPED '
+                      f'reason=outside_arabic_erm domain={domain!r} '
+                      f'lang={lang!r}', flush=True)
+                _rc = {'compiler_passed': True, 'content': content}
             if data.get('rel33_debug_export_evidence'):
                 _rc_diag_echo = _rc.get('diag')
             if not _rc.get('compiler_passed'):
