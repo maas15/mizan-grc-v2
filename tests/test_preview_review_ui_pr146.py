@@ -314,6 +314,18 @@ def test_history_export_payload_keeps_real_refusals(history_export_case, format_
         assert conn.execute('SELECT COUNT(*) FROM export_tasks').fetchone()[0] == 0
 
 
+@pytest.mark.parametrize('status,enabled', [('draft', False), ('reviewed', False),
+                                             ('publishable', True), ('final', True)])
+def test_history_distinguishes_advisory_draft_from_exportable_document(status, enabled):
+    rendered = _history_export_payloads({
+        'success': True, 'content': 'Offline strategy', 'language': 'ar',
+        'domain': 'Cyber Security', 'generation_mode': 'consulting',
+        'artifact_status': status,
+    }, 'offline-test-token')['popupHtml']
+    assert ('id="export-review-notice"' in rendered) is not enabled
+    assert rendered.count('disabled aria-describedby="export-review-notice"') == (0 if enabled else 2)
+
+
 def test_history_export_domain_is_json_encoded_in_popup_script():
     domain = 'Unrecognized "domain" </script><script>throw new Error("injected")</script>'
     captured = _history_export_payloads(

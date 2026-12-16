@@ -59,7 +59,7 @@ _SO_FAMILY_LABELS_AR = {
     'vulnerability_management': 'إدارة الثغرات الأمنية',
     'awareness_training': 'التوعية والتدريب الأمني',
     'csirt_incident_response': 'الاستجابة للحوادث CSIRT',
-    'data_protection_dcc': 'حماية البيانات وفق DCC',
+    'data_protection_dcc': 'حماية البيانات وفق الضوابط المختارة ذات الصلة',
 }
 
 _ROADMAP_FAMILY_LABELS_AR = {
@@ -127,6 +127,9 @@ def provider_contract_enabled(domain, lang, selected_frameworks=None,
     requested = _requested_framework_snapshot(context)
     selected = (selected_frameworks if selected_frameworks is not None
                 else context.get('frameworks'))
+    from release_engine_v3.request_fidelity import nca_frameworks
+    if requested is not None:
+        return bool(nca_frameworks(requested))
     return _provider_table_authority_enabled('cyber', {
         'requested_frameworks': requested,
         'selected_frameworks': selected,

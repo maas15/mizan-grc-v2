@@ -1127,6 +1127,7 @@ def _preserve_provider_structured_sections(
         compiled_sections: Dict[str, str],
         provider_sections: Dict[str, str],
         *, lang: str, source_traceability_reference=None, provider_evidence_sources=None,
+        scoped_provider_evidence=False,
 ) -> Tuple[Dict[str, str], List[str], List[str]]:
     """Bind accepted provider facts to the canonical model after legacy repairs.
 
@@ -1135,7 +1136,9 @@ def _preserve_provider_structured_sections(
     source snapshot after a lossy legacy migration pass.
     """
     out = dict(compiled_sections)
-    evidence = provider_evidence_sources if source_traceability_reference is not None else {}
+    evidence = (provider_evidence_sources
+                if source_traceability_reference is not None or scoped_provider_evidence
+                else {})
     evidence = evidence or {}
     evidence_sections = []
     blockers = [error for errors in validate_provider_strategy_sections(
@@ -1245,6 +1248,10 @@ def _preserve_provider_structured_sections(
         if bound:
             out['confidence'] = bound
             evidence_sections.append('confidence')
+        elif scoped_provider_evidence:
+            blockers.append('rel32_provider_schema:confidence:unbound_source')
+    elif scoped_provider_evidence:
+        blockers.append('rel32_provider_schema:confidence:source_missing')
     if evidence.get('environment'):
         from release_engine_v3.pr146_environment_evidence import bind_provider_environment
         bound = bind_provider_environment(evidence['environment'], lang, doc)
@@ -1381,7 +1388,8 @@ def compile_canonical_strategy_document(
         legacy, provider_blockers, provider_preserved = _preserve_provider_structured_sections(
             doc, legacy, provider_source, lang=lang,
             source_traceability_reference=source_trace_reference,
-            provider_evidence_sources=backend.get('provider_evidence_sources'))
+            provider_evidence_sources=backend.get('provider_evidence_sources'),
+            scoped_provider_evidence=bool(backend.get('scoped_provider_evidence')))
         provider_blockers.extend(reference_blockers)
         doc.metadata['provider_table_authority'] = True
         doc.metadata['provider_preserved_sections'] = provider_preserved

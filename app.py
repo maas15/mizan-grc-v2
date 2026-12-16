@@ -18316,6 +18316,7 @@ def api_get_document(doc_type, doc_id):
             'artifact_status':     doc['artifact_status'] if 'artifact_status' in keys else 'draft',
             'publishability_score': doc['publishability_score'] if 'publishability_score' in keys else None,
             'reviewer_notes':      doc['reviewer_notes'] if 'reviewer_notes' in keys else None,
+            'generation_mode':     doc['generation_mode'] if 'generation_mode' in keys else None,
         }
 
     if doc_type == 'strategy':
@@ -54862,8 +54863,16 @@ def _build_cyber_final_strategy_artifact(
     _provider_strategy_sections = None
     _provider_traceability_reference = None
     _source_schema_proof = {}
+    from release_engine_v3.pr146_provider_contract import provider_contract_enabled
+    _provider_scope_context = dict(_rc.get('payload') or {})
+    _provider_scope_context.update(
+        requested_frameworks=list(_requested_snapshot),
+        generation_mode=generation_mode, doc_subtype=doc_subtype)
+    _preserve_scoped_strategy = provider_contract_enabled(
+        dcode, lang_n, selected_frameworks, _provider_scope_context)
     if (dcode == 'cyber' and not read_only
-            and 'CCC' in _resolve_selected_frameworks(selected_frameworks, dcode)):
+            and (_preserve_scoped_strategy or
+                 'CCC' in _resolve_selected_frameworks(selected_frameworks, dcode))):
         # Repair with the original request/context before taking the immutable
         # provider snapshot. Subsequent compiler passes must preserve these rows.
         _repair_ctx = dict(_meta)
@@ -55523,6 +55532,7 @@ def _build_cyber_final_strategy_artifact(
                 _rel31_backend.update({
                     'requested_frameworks': list(_requested_snapshot),
                     'selected_frameworks': list(_requested_snapshot),
+                    'generation_mode': generation_mode,
                 })
                 if _provider_strategy_sections is not None:
                     _source_backend = dict(_rel_art.get('_rel32_backend') or {})
@@ -55532,6 +55542,11 @@ def _build_cyber_final_strategy_artifact(
                         'requested_frameworks': list(_requested_snapshot),
                         'selected_frameworks': list(_requested_snapshot),
                     })
+                    if (_preserve_scoped_strategy and
+                            'CCC' not in _resolve_selected_frameworks(selected_frameworks, dcode)):
+                        _source_backend['scoped_provider_evidence'] = True
+                        if provider_evidence_sources:
+                            _source_backend['provider_evidence_sources'] = dict(provider_evidence_sources)
                     if _provider_traceability_reference is not None:
                         if provider_evidence_sources:
                             _source_backend['provider_evidence_sources'] = dict(provider_evidence_sources)
@@ -61903,6 +61918,10 @@ def ai_repair_strategy_section(
         if validation_error:
             prompt += f"\n\nRepair reason: {validation_error.strip()}"
 
+    if section_key in ('vision', 'roadmap', 'kpis'):
+        from release_engine_v3.request_fidelity import scope_prompt
+        prompt += scope_prompt(contract_context, lang)
+
     # ── PR-5B.8U / PR-5B.9D / PR-5B.9H: specialized-function establishment ──
     # When ``org_structure_is_none`` is True AND the section being repaired
     # is one that naturally hosts the requirement (vision / gaps / roadmap /
@@ -66986,6 +67005,9 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
                 structured_pillar_prompt()
                 pillar_native_schema()
                 prompt = provider_foundation_prompt(prompt, _environment_and_gap_prompt)
+            if _is_enriched:
+                from release_engine_v3.request_fidelity import scope_prompt
+                prompt += scope_prompt(data, lang)
             _bump_stage('ai_generation_started')
             content = generate_ai_content(prompt, lang, content_type='strategy')
         except Exception as _gen_exc:
@@ -78543,7 +78565,14 @@ The confidence score is based on a comprehensive assessment of the organization'
                             apply_compiler_first_save_gate_sections,
                             is_rel32_compiler_first,
                         )
-                        if is_rel32_compiler_first(
+                        # Provider-owned advisory sections are validated in
+                        # the final compiler; do not replace them with static
+                        # catalog actions/milestones before that validation.
+                        _narrow_scope_provider = (
+                            _canonical_provider_contract
+                            and 'CCC' not in _resolve_selected_frameworks(
+                                _pr146_requested_framework_snapshot(data) or (), _dcode))
+                        if not _narrow_scope_provider and is_rel32_compiler_first(
                                 domain=_dcode,
                                 lang=lang,
                                 flags=_PRCY28_VERSION_FLAGS):
@@ -80491,6 +80520,25 @@ The confidence score is based on a comprehensive assessment of the organization'
                     _content_json_obj.setdefault('_contract_meta', {})['row_traceability'] = (
                         provider_row_traceability)
                 _content_json_str  = _json_save.dumps(_content_json_obj, ensure_ascii=False)
+                # Audit the actual saved representation, after synthesis,
+                # canonical reconstruction and potential legacy repair.
+                if _cy28_dcode == 'cyber' and _is_enriched:
+                    from release_engine_v3.request_fidelity import fidelity_errors
+                    _request_fidelity = fidelity_errors(
+                        _pr146_requested_framework_snapshot(data),
+                        {**data, 'lang': lang, 'language': lang},
+                        _json_save.loads(_sections_json_str), content)
+                    if _request_fidelity:
+                        print('[STRATEGY-GATE] request_fidelity_blocked '
+                              + ','.join(_request_fidelity), flush=True)
+                        return jsonify({
+                            'success': False,
+                            'strategy_id': None,
+                            'error': ('لم تُحفظ الاستراتيجية لأن ناتج التوليد لم يحافظ على نطاق الطلب أو المستهدف المحدد.'
+                                      if lang == 'ar' else
+                                      'The strategy was not saved because generation changed the requested scope or target.'),
+                            'blocking_errors': _request_fidelity,
+                        }), 422
                 # 6) Parity hash — a single fingerprint of the final
                 #    canonical payload (content + sections_json). Logged
                 #    at save and at every export so operators can prove
@@ -98019,22 +98067,21 @@ def _canonical_content_from_db(artifact_type: str, artifact_id, user_id: int,
         return ''
     try:
         _conn = get_db_direct()
-        if artifact_type == 'strategy':
+        if artifact_type in ('strategy', 'gap_assessment'):
+            # Older SQLite databases store the strategy kind in content_json
+            # and do not have the optional document_type column.
+            _columns = {row['name'] for row in _conn.execute('PRAGMA table_info(strategies)')}
+            _type_column = ('document_type' if 'document_type' in _columns
+                            else 'NULL AS document_type')
             _row = _conn.execute(
                 'SELECT sections_json, content_json, content, language, domain, '
-                'document_type FROM strategies WHERE id = ? AND user_id = ?',
-                (_art_id, user_id)
+                + _type_column + ' FROM strategies WHERE id = ? AND user_id = ?',
+                (_art_id, user_id),
             ).fetchone()
         elif artifact_type == 'risk':
             _row = _conn.execute(
                 'SELECT analysis, language, domain FROM risks '
                 'WHERE id = ? AND user_id = ?',
-                (_art_id, user_id),
-            ).fetchone()
-        elif artifact_type == 'gap_assessment':
-            _row = _conn.execute(
-                'SELECT sections_json, content_json, content, language, domain, '
-                'document_type FROM strategies WHERE id = ? AND user_id = ?',
                 (_art_id, user_id),
             ).fetchone()
         else:

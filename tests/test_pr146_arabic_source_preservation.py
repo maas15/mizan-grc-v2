@@ -302,10 +302,9 @@ def test_initial_provider_prompt_uses_canonical_counts_and_headers(
     {'generation_mode': 'drafting'}, {'generation_mode': 'assurance'},
     {'doc_subtype': 'board'}, {'document_type': 'gap_assessment'},
     {'domain': 'Data Management'}, {'language': 'en'},
-    {'requested_frameworks': ['nca_ecc', 'nca_dcc'], 'frameworks': ['nca_ecc', 'nca_dcc']},
     {'requested_frameworks': [], 'frameworks': list(_CONTRACT_FRAMEWORKS)},
 ], ids=['drafting', 'assurance', 'board', 'gap-assessment', 'data', 'english',
-        'ecc-dcc', 'empty-request-overrides-derived-ccc'])
+        'empty-request-overrides-derived-ccc'])
 def test_initial_prompt_keeps_other_contexts_on_existing_contract(
         contract_application, monkeypatch, changes):
     context = _contract_context(**changes)
@@ -737,8 +736,8 @@ def test_active_synthesis_complete_canonical_rows_are_noop(
     {'generation_mode': 'drafting'}, {'generation_mode': 'assurance'},
     {'doc_subtype': 'board'}, {'document_type': 'policy'},
     {'domain': 'Data Management'}, {'language': 'en'},
-    {'requested_frameworks': []}, {'requested_frameworks': ['nca_ecc', 'nca_dcc']},
-], ids=['drafting', 'assurance', 'board', 'policy', 'data', 'english', 'empty', 'ecc-dcc'])
+    {'requested_frameworks': []},
+], ids=['drafting', 'assurance', 'board', 'policy', 'data', 'english', 'empty'])
 def test_synthesis_preserves_existing_other_context_noop(
         contract_application, key, changes):
     import copy
@@ -746,6 +745,16 @@ def test_synthesis_preserves_existing_other_context_noop(
     before = copy.deepcopy(sections)
     _run_contract_synth(contract_application, key, sections, _contract_context(**changes))
     assert sections == before
+
+
+@pytest.mark.parametrize('frameworks', [['nca_ecc'], ['nca_ecc', 'nca_dcc']])
+def test_narrow_framework_selection_receives_provider_contract(
+        contract_application, monkeypatch, frameworks):
+    context = _contract_context(requested_frameworks=frameworks, frameworks=frameworks)
+    prompt = _capture_initial_prompt(contract_application, monkeypatch, context)
+    assert 'العقد البنيوي للقسم' in prompt
+    assert 'هدفاً واحداً لقياس الامتثال للأطر المختارة' in prompt
+    assert 'حماية البيانات وفق DCC' not in prompt
 
 
 @pytest.mark.parametrize('key', ['vision', 'pillars', 'roadmap', 'kpis'])

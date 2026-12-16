@@ -357,14 +357,15 @@ def assert_coverage_delta_export_cells(preview, binary, fmt, *, include_kpi=True
     (JOINT_VISION_CASE,False,True),(DCC_SLOT_CASE,False,True),('bounded_foundation',False,True),('expanded_objective_coverage',False,True),('structured_pillars_refused',False,False),('fourth_pillar_and_maturity',False,True),
     ('fourth_pillar_maturity_unbound',False,False),('fourth_pillar_maturity_corrected',False,True),
     ('fourth_pillar_refused',False,False),('classification_collision_resolved',False,True),
-    ('classification_collision_refused',False,False),('clean',False,True),('bare',False,True),
+    ('classification_collision_refused',False,False),('clean',False,True),('request_target_drift',False,False),('bare',False,True),
     ('generic',True,True),('documented',False,True),
     ('wrapped',True,True),('substantive_unknown',False,False),('required_owner',False,False),
     ('trailing_fact',True,True),('mixed',False,False),('ambiguous_wrap',False,False),
 ])
 def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatch,tmp_path,case,partial,should_save):
     app=replay_app
-    sections,seed,matrix=provider_fixture(case,partial)
+    sections,seed,matrix=provider_fixture(
+        'clean' if case == 'request_target_drift' else case, partial)
     if case == 'expanded_objective_coverage':
         lines = sections['vision'].splitlines()
         i = next(i for i, line in enumerate(lines) if line.startswith('| 8 |'))
@@ -778,6 +779,12 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                               org_structure='hybrid',maturity_level='developing')
     if case in LIVE_SHAPE_GAP_CASES:
         payload.update(technologies=['التشفير','النسخ الاحتياطي والاستعادة'])
+    if case == 'request_target_drift':
+        payload['challenges'] = (
+            'القرار المطلوب: ترتيب أولويات حماية الأنظمة الحكومية.\n'
+            'المستهدف الاختباري المقترح: بحلول نهاية الربع القادم، التحقق بأدلة الإعدادات '
+            'من أن التشفير مفعّل في 90% من الأنظمة الحرجة المسجلة في سجل الأصول INV-01.'
+        )
     response=queued_post(app,c,monkeypatch,'/api/generate-strategy-async',payload,token)
     assert response.status_code==200,response.get_json()
     task=response.get_json()['task_id']
@@ -791,7 +798,10 @@ def test_actual_async_worker_to_save_history_and_downloads(replay_app,monkeypatc
                                     ('ai_json_sync',)).fetchone()
     if not should_save:
         assert state['status']=='error', (state,calls)
-        if case == 'environment_json_rejected':
+        if case == 'request_target_drift':
+            assert 'لم يحافظ على نطاق الطلب أو المستهدف المحدد' in state['error'], (state,calls)
+            assert 'offline-review' not in calls
+        elif case == 'environment_json_rejected':
             assert 'قسم البيئة' in state['error'],(state,calls)
             assert calls == ['initial', 'environment', 'environment-json']
         elif case in MISSING_SECTIONS:

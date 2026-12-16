@@ -48,5 +48,5 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
   await flush();
   assert.deepEqual(alerts, []);
   assert.equal(calls.length, 2);
-  process.stdout.write(JSON.stringify({calls, popupScript: scripts[0][1]}));
+  process.stdout.write(JSON.stringify({calls, popupScript: scripts[0][1], popupHtml: html}));
 })().catch(error => { console.error(error); process.exitCode = 1; });
