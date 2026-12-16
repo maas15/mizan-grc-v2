@@ -16187,7 +16187,11 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         system_prompt += silence_rule
     
     if _requires_authored:
-        system_prompt += authoring_instruction(language, content_type)
+        system_prompt += authoring_instruction(
+            language, content_type, partial=any((
+                structured_maturity, structured_environment, structured_dcc_objective,
+                structured_ccc_kpi, structured_objective_scope, structured_pillars,
+            )))
 
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -26129,37 +26133,62 @@ def synthesize_objectives_depth(sections, lang, domain='Cyber Security',
     )
     if objective_scope:
         from release_engine_v3.pr146_objective_scope import (
-            dcc_objective_slot_prompt, merge_objective_scope, recover_dcc_objective_slot,
+            dcc_objective_slot_prompt, merge_objective_scope, objective_measure_recovery_prompt,
+            recover_dcc_objective_slot, recover_objective_measures,
         )
         try:
             try:
                 repaired = merge_objective_scope(objective_scope, repaired)
             except ValueError as exc:
-                retry_key = '_pr146_dcc_objective_slot_retry_used'
-                if (not objective_scope.dcc_id
-                        or not str(exc).startswith('objective_scope_data_protection_invalid:')
-                        or contract_context.get(retry_key)):
+                # Repair the omitted measure without rewriting a complete returned section.
+                # Keep the first activation scoped to the DCC + measure defect observed live;
+                # the existing late/background repair for other section shapes is unchanged.
+                reason = str(exc)
+                measure_retry = objective_scope.dcc_id and reason in {
+                    'objective_scope_row_invalid:measure_missing',
+                    'objective_scope_row_invalid:measure_null',
+                }
+                dcc_retry = (objective_scope.dcc_id
+                             and reason.startswith('objective_scope_data_protection_invalid:'))
+                if not (measure_retry or dcc_retry):
                     raise
+                retry_key = ('_pr146_objective_measure_retry_used' if measure_retry
+                             else '_pr146_dcc_objective_slot_retry_used')
+                if contract_context.get(retry_key):
+                    raise
+                from release_engine_v3.pr146_gap_sources import gap_source_prompt
+                sources = gap_source_prompt(contract_context).split('GAP_SOURCE_INPUTS_JSON:\n', 1)[1]
+                retry_context = {
+                    'organization': org_name,
+                    'selected_frameworks': domain_context.get('selected_frameworks', []),
+                    'case_evidence': json.loads(sources),
+                }
+                if measure_retry:
+                    retry_prompt = objective_measure_recovery_prompt(
+                        objective_scope, repaired, retry_context)
+                    retry_options = {'structured_objective_scope': True}
+                    stage = 'measure_slot'
+                else:
+                    retry_prompt = dcc_objective_slot_prompt(objective_scope, retry_context)
+                    retry_options = {'structured_dcc_objective': True}
+                    stage = 'dcc_slot'
                 contract_context[retry_key] = True
                 if isinstance(request_context, dict):
                     request_context[retry_key] = True
-                print('[VISION-SOURCE-REPAIR] stage=dcc_slot_retry code=' + str(exc), flush=True)
-                from release_engine_v3.pr146_gap_sources import gap_source_prompt
-                request_sources = gap_source_prompt(contract_context).split(
-                    'GAP_SOURCE_INPUTS_JSON:\n', 1)[1]
+                print(f'[VISION-SOURCE-REPAIR] stage={stage}_retry code={reason}', flush=True)
                 try:
-                    corrected = generate_ai_content(dcc_objective_slot_prompt(objective_scope, {
-                        'organization': org_name,
-                        'selected_frameworks': domain_context.get('selected_frameworks', []),
-                        'case_evidence': json.loads(request_sources),
-                    }), language=lang, task_type='generate', content_type='strategy',
-                        structured_dcc_objective=True)
+                    corrected = generate_ai_content(
+                        retry_prompt, language=lang, task_type='generate',
+                        content_type='strategy', **retry_options)
                 except TokenQuotaExceededError:
                     raise
                 except (ProviderTimeoutError, RuntimeError) as provider_error:
-                    raise ValueError('objective_scope_dcc_slot_provider_failed') from provider_error
-                repaired = recover_dcc_objective_slot(objective_scope, repaired, corrected)
-                print('[VISION-SOURCE-REPAIR] stage=dcc_slot_recovered', flush=True)
+                    raise ValueError(f'objective_scope_{stage}_provider_failed') from provider_error
+                if measure_retry:
+                    repaired = recover_objective_measures(objective_scope, repaired, corrected)
+                else:
+                    repaired = recover_dcc_objective_slot(objective_scope, repaired, corrected)
+                print(f'[VISION-SOURCE-REPAIR] stage={stage}_recovered', flush=True)
         except ValueError as exc:
             reason = str(exc)
             if re.fullmatch(r'objective_scope_[a-z_]+(?::[a-z_]+)?', reason):

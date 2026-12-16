@@ -98,3 +98,108 @@ def test_access_measure_uses_outcome_named_by_the_objective(objective, target, m
     from release_engine_v3.pr146_objective_scope import _mfa_percentage_measures_enforcement
 
     assert _mfa_percentage_measures_enforcement(objective, target) is matches
+
+
+@pytest.mark.parametrize('variant', ['recovered', 'wrong_id', 'unscoped', 'retry_spent'])
+def test_dcc_objective_and_missing_measure_repair_is_bounded(
+        contract_application, monkeypatch, variant):
+    from release_engine_v3.pr146_objective_scope import objective_scope_prompt
+    from release_engine_v3.pr146_provider_contract import provider_section_contract_defects
+
+    sections = _contract_sections()
+    lines = sections['vision'].replace(
+        'متوسط MTTD للحوادث الحرجة ≤ 12 دقيقة', 'جاهزية مستدامة').splitlines()
+    anchor = next(i for i, line in enumerate(lines) if line.startswith('| 8 |'))
+    lines[anchor] = (
+        '| 8 | مراجعة عقود الخدمات الحرجة غيم-73 | 90% من عقود الخدمات في سجل المراجعة '
+        'لها توثيق مستقل لنتيجة المراجعة | مراقبة أثر الاعتماد على الموردين | 6 أشهر |')
+    sections['vision'] = source = '\n'.join(lines)
+    codes = provider_section_contract_defects('vision', source)
+    assert set(codes) == {'so_required_family_missing:data_protection_dcc', 'so_target_without_scope'}
+    scope = 'زمن كشف الحوادث الحرجة في سجل التنبيهات'
+    data = {'scopes': [{'id': '3', 'scope': scope, 'proposed_measure': None}],
+            'awareness': None,
+            'data_protection': {'id': '9', 'objective': 'توسيع تغطية تصنيف البيانات الحساسة',
+                                'target': 'مقترح: 95% من مجموعات البيانات الحساسة مصنفة في جرد الجهة',
+                                'rationale': 'ربط سجلات التصنيف بمالكي البيانات الحساسة',
+                                'timeframe': '6 أشهر'}}
+    calls = []
+
+    def first_reply(**kwargs):
+        plan = kwargs['objective_scope']
+        calls.append('plan')
+        assert plan.proposal_ids == ('3',) and plan.dcc_id == '9'
+        prompt = objective_scope_prompt(plan, 'غيم-73', ','.join(codes))
+        assert '"id": "3", "action": "propose"' in prompt and 'لا تستخدم null' in prompt
+        return json.dumps(data, ensure_ascii=False)
+
+    def field_retry(prompt, **kwargs):
+        calls.append('measure')
+        assert kwargs['structured_objective_scope'] is True
+        assert prompt.startswith('PR146_OBJECTIVE_MEASURE_RETRY\n')
+        evidence = json.loads(prompt.split('REQUESTED_MEASURES_JSON:\n')[1].split('\n',1)[0])
+        assert [r['id'] for r in evidence] == ['3']
+        assert evidence[0]['scope'] == scope
+        assert '6 خدمات' in prompt
+        assert data['data_protection']['objective'] not in prompt
+        return json.dumps({'scopes': [{
+            'id': '9' if variant == 'wrong_id' else '3', 'scope': scope,
+            'proposed_measure': ('12' if variant == 'unscoped' else
+                                'متوسط زمن كشف الحوادث الحرجة لا يتجاوز 12 دقيقة وفق سجل التنبيهات'),
+        }]}, ensure_ascii=False)
+
+    monkeypatch.setattr(contract_application, 'ai_repair_strategy_section', first_reply)
+    monkeypatch.setattr(contract_application, 'generate_ai_content', field_retry)
+    context = _contract_context(challenges='سجل التشغيل يغطي 6 خدمات ضمن نطاق الفحص.')
+    if variant == 'retry_spent':
+        context['_pr146_objective_measure_retry_used'] = True
+    if variant == 'recovered':
+        result = _run_contract_synth(contract_application, 'vision', sections, context)
+        assert result['rebuilt'] and not provider_section_contract_defects('vision', sections['vision'])
+        assert data['data_protection']['objective'] in sections['vision']
+        assert 'جاهزية مستدامة' in sections['vision'] and '12 دقيقة' in sections['vision']
+        for line in lines:
+            if line.startswith('| ') and not line.startswith('| 3 |'):
+                assert line in sections['vision']
+    else:
+        with pytest.raises(contract_application.RepairError, match={
+            'wrong_id': 'recovery_identity', 'unscoped': 'measure_unverifiable',
+            'retry_spent': 'measure_null'}[variant]):
+            _run_contract_synth(contract_application, 'vision', sections, context)
+        assert sections['vision'] == source
+    assert calls == (['plan'] if variant == 'retry_spent' else ['plan','measure'])
+
+
+def test_shared_authoring_contract_plans_every_supported_type_without_changing_output_shape():
+    from release_engine_v3.authored_document_contract import (
+        DOCUMENT_TYPES, DOC_TYPE_PLANNING, authoring_instruction,
+    )
+    assert set(DOC_TYPE_PLANNING) == DOCUMENT_TYPES
+    for kind, criteria in DOC_TYPE_PLANNING.items():
+        for language, baseline in zip(('ar', 'en'), criteria):
+            full = authoring_instruction(language, kind)
+            partial = authoring_instruction(language, kind, partial=True)
+            assert baseline in full and baseline not in partial
+    assert 'لا تحوّل الوظائف إلى عناوين ثابتة' in authoring_instruction('ar', 'strategy')
+    assert 'do not turn those functions into fixed headings' in authoring_instruction('en', 'procedure')
+
+
+def test_document_plan_varies_with_evidence_scope_and_audience_without_changing_language_contract():
+    from release_engine_v3.authored_document_contract import bilingual_prompt, document_case_plan
+
+    base = {'purpose': 'إعادة الخدمة', 'scope': 'بوابة المستفيدين', 'audience': 'مدير التشغيل'}
+    richer = {**base, 'evidence': 'DR-01', 'operating_context': 'فريق التشغيل ينفذ التحقق',
+              'frameworks': ['NCA ECC']}
+    base_plan = document_case_plan('procedure', base)['checks']
+    case_plan = document_case_plan('procedure', richer)['checks']
+    assert 'do_not_infer_evidence_or_current_results' in base_plan
+    assert 'link_claims_to_examinable_evidence' not in base_plan
+    assert set(case_plan) - set(base_plan) == {
+        'link_claims_to_examinable_evidence', 'bind_roles_to_operating_context',
+        'trace_applicable_framework_requirements'}
+    assert document_case_plan('executive_summary', richer)['checks'] != case_plan
+    for lang in ('ar', 'en'):
+        prompt = bilingual_prompt(richer, 'procedure', lang)
+        plan, user_data = prompt.split('CASE_PLAN_JSON:\n')[1].split('\nINPUT_CONTEXT_JSON:\n')
+        assert json.loads(plan)['checks'] == case_plan
+        assert json.loads(user_data)['audience'] == base['audience']

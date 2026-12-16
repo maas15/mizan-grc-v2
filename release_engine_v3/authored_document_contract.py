@@ -31,7 +31,61 @@ class DocumentAuthoringError(RuntimeError):
         super().__init__(message[lang != 'ar'])
 
 
-def authoring_instruction(lang, kind):
+# These are purposes and acceptance criteria, not prewritten sections or a
+# fixed order. The request and the route's supported output shape still rule.
+DOC_TYPE_PLANNING = {
+    'strategy': ('قرارات وأهداف قابلة للقياس، مبادرات وخارطة ومؤشرات متسقة، ومخاطر التنفيذ',
+                 'decisions and measurable objectives, aligned initiatives, roadmap and metrics, and execution risks'),
+    'policy': ('نطاق الانطباق، التزامات قابلة للتنفيذ، مسؤوليات، استثناء ومراجعة',
+               'applicability, enforceable obligations, ownership, exceptions and review'),
+    'procedure': ('المحفّز والمدخلات، تسلسل التنفيذ والأدوار، المخرجات والأدلة والاستثناءات',
+                  'trigger and inputs, ordered actions and roles, outputs, evidence and exceptions'),
+    'audit': ('نطاق ومعيار وأدلة، حدود الفحص، نتائج موثقة ومعالجات قابلة للتحقق',
+              'scope, criteria and evidence, test limitations, supported findings and verifiable actions'),
+    'risk': ('الأصول والسيناريوهات والأثر، تقييم معلل، معالجة ومسؤول ودليل تحقق',
+             'assets, scenarios and impacts, reasoned assessment, treatments, owners and verification'),
+    'roadmap': ('ترتيب الأعمال وتبعياتها ومحطات الإنجاز وأدوارها وأدلة التسليم',
+                'sequenced work and dependencies, milestones, owners and completion evidence'),
+    'governance_model': ('حقوق القرار والأدوار والتصعيد ومسار المساءلة',
+                         'decision rights, roles, escalation and accountability'),
+    'executive_summary': ('القرار المطلوب، الوقائع المؤثرة، التوصية والتبعات والخطوة التالية',
+                          'decision sought, material evidence, recommendation, trade-offs and next action'),
+    'gap_assessment': ('الوضع المثبت أو غير المقاس، الحالة المطلوبة، الأولوية ودليل التحقق',
+                       'verified or unassessed current state, desired state, priorities and evidence'),
+    'training': ('جمهور ونتائج تعلم، محتوى وتمرين يناسب العمل، وطريقة قياس الفهم',
+                 'audience and learning outcomes, job-relevant material and practice, assessment'),
+    'handoff': ('حالة التسليم، المسؤوليات والمتطلبات والأعمال المفتوحة، وأدلة القبول',
+                'handoff status, ownership and prerequisites, open actions and acceptance evidence'),
+    'risk_appetite': ('فئات المخاطر وحدود مقترحة أو معتمدة، وطريقة القياس والتصعيد',
+                      'risk categories, proposed or approved thresholds, measurement and escalation'),
+    'gap_remediation': ('الفجوات ذات الأولوية، إجراء ومسؤول وأجل لكل معالجة ودليل إغلاق',
+                        'prioritized gaps, actions, owners, due periods and closure evidence'),
+}
+
+
+def _planning_instruction(lang, kind):
+    minima = DOC_TYPE_PLANNING.get(kind)
+    if not minima:
+        return ''
+    if lang == 'ar':
+        return (' قبل صياغة المخرج، حدّد في خطة عملك قرار المستخدم والجمهور والنطاق ومواد الإثبات. '
+                'اختبر أن المخرج المطلوب يحقق وظائف هذا النوع: ' + minima[0] + '. '
+                'حدّد الأجزاء اللازمة ومعيار قبول كل جزء، بناءً على الحاجة والمدخلات؛ لا تحوّل '
+                'الوظائف إلى عناوين ثابتة، ولا تضف جزءاً اختيارياً لا يغيّر قراراً أو إجراءً. '
+                'عند طلب جزء واحد طبّق معاييره وحدها. لا تطبع خطة العمل أو تخالف تنسيق المخرج. '
+                'قبل الإرسال طابق كل جزء مع معياره ومدخله، وأصلح ما ينقص وحده؛ '
+                'وعند نقص حقيقة جوهرية حدّد دليل التحقق المطلوب دون الادعاء بأنها مثبتة.')
+    return (' Before drafting, identify the user decision, audience, scope and available evidence. '
+            'Check that the requested output serves these functions: ' + minima[1] + '. '
+            'Choose the needed parts and their acceptance criteria from the request and inputs; '
+            'do not turn those functions into fixed headings, or add a part that will not affect any '
+            'decision or action. For a single-part request apply only its criteria. Do not print '
+            'the outline or alter the required output format. Before returning, check each part '
+            'against its criteria and input and repair only the omission. Where a material fact is '
+            'unknown, specify the needed verification without asserting it as established.')
+
+
+def authoring_instruction(lang, kind, *, partial=False):
     ar = (
         '\n\nشروط تأليف إلزامية للجزء المطلوب: استخدم بنية العناوين وأسماء الحقول فقط، لا تنسخ محتوى '
         'الأمثلة أو المسودات السابقة. ألّف النص من هدف الطلب ونطاقه وسياقه وأدلته المحددة، باللغة العربية '
@@ -61,7 +115,8 @@ def authoring_instruction(lang, kind):
         'risk': (' اربط الخطر بالأصل والتهديد المحددين، وألّف خطوات المعالجة وأدلة التحقق لكل خطر.',
                  ' Tie risks to the supplied asset and threat, and author related treatments and verification evidence.'),
     }.get(kind, ('', ''))
-    return (ar + extra[0]) if lang == 'ar' else (en + extra[1])
+    base = (ar + extra[0]) if lang == 'ar' else (en + extra[1])
+    return base if partial else base + _planning_instruction(lang, kind)
 
 
 _BILINGUAL = {
@@ -79,6 +134,7 @@ _BILINGUAL = {
 _SHARED_FIELDS = (
     'org_name', 'domain', 'sector', 'size', 'maturity_level', 'org_structure',
     'framework', 'frameworks', 'purpose', 'scope', 'requirements', 'challenges',
+    'audience', 'decision', 'operating_context',
     'policy_name', 'audit_topic', 'audit_scope', 'evidence', 'policy_content',
     'asset', 'threat', 'category', 'technologies', 'additional_tech',
 )
@@ -107,19 +163,52 @@ def bilingual_context(data, kind, lang):
     return out
 
 
+def document_case_plan(kind, context):
+    """Bind optional work to supplied inputs, independent of output language.
+
+    Codes are planning signals, not headings, claims, or requirements to
+    invent unsupported details. The request's route still owns its output shape.
+    """
+    if kind not in DOC_TYPE_PLANNING:
+        raise ValueError('unsupported document type for planning')
+    checks = ['purpose_and_scope', 'useful_output_for_intended_reader']
+    rules = [
+        (('frameworks', 'framework'), 'trace_applicable_framework_requirements', DOCUMENT_TYPES),
+        (('evidence',), 'link_claims_to_examinable_evidence', DOCUMENT_TYPES),
+        (('operating_context', 'org_structure'), 'bind_roles_to_operating_context',
+         {'strategy', 'procedure', 'governance_model', 'handoff', 'roadmap', 'gap_remediation'}),
+        (('policy_content',), 'distinguish_policy_requirements_from_execution_evidence',
+         {'procedure', 'audit', 'gap_assessment', 'gap_remediation'}),
+        (('decision',), 'support_stated_decision_without_extra_sections',
+         {'strategy', 'executive_summary', 'risk_appetite', 'roadmap', 'governance_model'}),
+    ]
+    for keys, check, kinds in rules:
+        if kind in kinds and any(context.get(key) for key in keys):
+            checks.append(check)
+    if not context.get('evidence'):
+        checks.append('do_not_infer_evidence_or_current_results')
+    return {'document_type': kind, 'checks': checks}
+
+
 def bilingual_prompt(data, kind, lang):
     context = bilingual_context(data, kind, lang)
     i = int(lang != 'ar')
     directive = (
-        'ألّف وثيقة جديدة متكاملة تناسب الطلب. الأقسام المطلوبة: ',
-        'Write a complete new document tailored to the request. Required sections: ',
+        'ألّف وثيقة جديدة متكاملة تناسب الطلب. وظائف يجب تحقيقها بصياغة تناسب النطاق: ',
+        'Write a complete new document tailored to the request. Functions to cover with scope-appropriate structure: ',
     )[i]
     preserve = (
         'حافظ على المعاني والأرقام والمراجع ونطاق الأدلة في النسختين.',
         'Keep facts, figures, references and evidence boundaries consistent across language versions.',
     )[i]
+    plan_note = (
+        'طبّق فحوص الحالة وفق المدخلات؛ ليست عناوين تُطبع.',
+        'Apply these case checks to the inputs; do not print their labels as headings.',
+    )[i]
     return (f'{context.get("domain", "")} — {kind}\n{directive}{_BILINGUAL[kind][i]}.\n'
-            f'{preserve}\nINPUT_CONTEXT_JSON:\n' + json.dumps(context, ensure_ascii=False))
+            f'{preserve}\n{plan_note}\nCASE_PLAN_JSON:\n'
+            + json.dumps(document_case_plan(kind, context), ensure_ascii=False)
+            + '\nINPUT_CONTEXT_JSON:\n' + json.dumps(context, ensure_ascii=False))
 
 
 def requested_language_present(content, lang):
