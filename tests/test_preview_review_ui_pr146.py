@@ -18,7 +18,7 @@ from release_engine_v3.rel32_preview_table_dom import join_detached_table_body
 HARNESS = Path(__file__).parent / 'ui' / 'preview_review_scenarios.cjs'
 UI_CASES = (
     'draft_denial', 'reviewed_not_publishable', 'final_action_and_failure',
-    'authoritative_state', 'invalid_review', 'safe_findings', 'restored_state',
+    'authoritative_state', 'invalid_review', 'sample_review', 'safe_findings', 'restored_state',
     'gate_network_error', 'structural_findings', 'allowed_export', 'generic_review',
 )
 

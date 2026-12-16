@@ -3521,6 +3521,22 @@ function renderPublishabilityStrip(d, docType) {
   docType = docType || 'strategy';
   var strip = document.getElementById(docType === 'strategy' ? 'publishability-strip' : docType + '-publishability-strip');
   if(!strip) return;
+  if(d.review_coverage === 'section_samples'){
+    var partialIssues = Array.isArray(d.issues) ? d.issues : [];
+    var partialList = partialIssues.map(function(issue){
+      if(!issue || typeof issue.issue !== 'string') return '';
+      return '<li>' + (issue.section ? '<strong>' + _reviewEscape(issue.section) + ': </strong>' : '')
+        + _reviewEscape(issue.issue)
+        + (typeof issue.suggestion === 'string' && issue.suggestion
+           ? '<div>' + _reviewEscape(issue.suggestion) + '</div>' : '') + '</li>';
+    }).join('');
+    strip.style.display = 'flex';
+    strip.innerHTML = '<div class="pub-info"><div class="pub-rec">'
+      + (isRtl ? 'مراجعة جزئية، دون درجة نهائية' : 'Sample review, no final score')
+      + '</div><div class="pub-summary">' + _reviewEscape(d.summary || '') + '</div>'
+      + (partialList ? '<ul>' + partialList + '</ul>' : '') + '</div>';
+    return;
+  }
   var score = d.overall_score;
   var summary = typeof d.summary === 'string' ? d.summary.trim() : '';
   if(d.review_valid === false || typeof score !== 'number' || !Number.isFinite(score)

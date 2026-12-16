@@ -137,6 +137,20 @@ const cases = {
     assert.ok(!e.feedback().textContent.includes('60'));
     assert.ok(e.feedback().children.some(x=>x.tagName==='BUTTON'));
   },
+  async sample_review() {
+    const e=await setup();
+    e.context.renderArtifactStatusBar('draft',{});
+    e.context.renderPublishabilityStrip({
+      review_valid:true,review_coverage:'section_samples',can_mark_final:false,
+      overall_score:99,recommendation:'board_ready',summary:'Sample only',
+      issues:[{section:'Roadmap',issue:'<script>late defect</script>',suggestion:'Verify owner'}],
+    });
+    const html=e.elements.get('publishability-strip').innerHTML;
+    assert.ok(html.includes('Sample review, no final score'));
+    assert.ok(html.includes('Roadmap') && html.includes('&lt;script&gt;'));
+    assert.ok(!html.includes('Board-Ready') && !html.includes('99') && !html.includes('<script>'));
+    assert.equal(e.finalVisible(),false);assert.equal(e.calls.length,0);
+  },
   async safe_findings() {
     const e=await setup();const d=review();d.summary='<img src=x onerror=alert(1)>';
     d.issues=[{issue:'<script>bad()</script>',suggestion:'<b>Keep evidence</b>'}];

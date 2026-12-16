@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FUNCTIONS = {
     '_artifact_ui_state', '_check_state_transition', '_parse_quality_review_response',
+    '_review_input_for_artifact', '_review_input_prompt', '_partial_quality_review_response',
     'api_review_document', 'api_review_document_v2', '_enforce_export_gate', 'api_export_gate_check',
     '_quick_structural_check', 'api_artifact_status_enforced',
     'generate_ai_content', '_generate_openai', '_estimate_prompt_tokens',
@@ -50,8 +51,9 @@ def api(route_code):
     conn.executescript('''
         CREATE TABLE strategies (
             id INTEGER PRIMARY KEY, user_id INTEGER, artifact_status TEXT,
-            publishability_score REAL, reviewer_notes TEXT);
-        INSERT INTO strategies VALUES (21, 1, 'draft', 44, NULL);
+            publishability_score REAL, reviewer_notes TEXT, content TEXT, domain TEXT,
+            language TEXT, org_name TEXT, sector TEXT);
+        INSERT INTO strategies VALUES (21, 1, 'draft', 44, NULL, '', 'Cyber Security', 'en', 'Test Org', 'Government');
         CREATE TABLE document_reviews (
             user_id INTEGER, doc_type TEXT, doc_id INTEGER, domain TEXT,
             publishability_score REAL, quality_issues TEXT, recommendation TEXT, passed INTEGER);
@@ -62,6 +64,7 @@ def api(route_code):
             user_id INTEGER, artifact_type TEXT, artifact_id INTEGER,
             gap_title TEXT, severity TEXT, resolution_status TEXT);
     ''')
+    conn.execute("UPDATE strategies SET content=? WHERE id=21", ('Saved strategy. ' * 24,))
     app = Flask(__name__)
     app.secret_key = 'test-only-review-state'
     ns = {
@@ -71,6 +74,7 @@ def api(route_code):
         '_VALID_STATES': {'draft', 'reviewed', 'publishable', 'final', 'rejected',
                           'requires_consultant', 'requires_evidence'},
         '_get_org_memory_context': lambda *a: '', 'log_action': lambda *a: None,
+        '_canonical_content_from_db': lambda *a: '',
     }
     exec(route_code, ns)
 
@@ -361,3 +365,39 @@ def test_final_state_transition_remains_enforced(api, current, score, expected_c
     assert code == expected_code
     assert body['artifact_status'] == ('final' if code == 200 else current)
     assert state(conn) == ('final' if code == 200 else current, score)
+
+
+@pytest.mark.parametrize('route', ['api_review_document_v2', 'api_review_document'])
+def test_quality_review_uses_full_owned_document_and_case_instead_of_client_text(api, route):
+    ns, conn, call = api
+    saved = '# Purpose\n' + ('case-specific policy reason. ' * 160) + '\n## Roadmap\nOWNER-REVIEW-LATE'
+    conn.execute("ALTER TABLE traceability_records ADD COLUMN id INTEGER")
+    conn.execute("ALTER TABLE traceability_records ADD COLUMN user_inputs_used TEXT")
+    conn.execute("ALTER TABLE traceability_records ADD COLUMN source_frameworks TEXT")
+    conn.execute("UPDATE traceability_records SET id=1,user_inputs_used=?,source_frameworks=?",
+                 (json.dumps({'decision':'Authenticated owner must sequence work'}), '["NCA ECC"]'))
+    conn.execute('UPDATE strategies SET content=? WHERE id=21', (saved,))
+    calls = []
+    ns['generate_ai_content'] = lambda prompt, **kwargs: (calls.append(prompt) or json.dumps(verdict(81)))
+    payload = dict(review_payload(), content='CLIENT-UNSAVED-BODY ' * 30, decision='CLIENT-CLAIM')
+    status, body = call(route, payload)
+    assert status == 200 and body['review_coverage'] == 'complete_text'
+    assert state(conn) == ('publishable', 81)
+    assert len(calls) == 1 and 'OWNER-REVIEW-LATE' in calls[0] and len(saved) > 3000
+    assert 'Authenticated owner must sequence work' in calls[0]
+    assert 'CLIENT-UNSAVED-BODY' not in calls[0] and 'CLIENT-CLAIM' not in calls[0]
+
+
+@pytest.mark.parametrize('route', ['api_review_document_v2', 'api_review_document'])
+def test_quality_review_sample_never_promotes_or_persists_model_score(api, route):
+    ns, conn, call = api
+    big = '# Purpose\n' + ('beginning content. ' * 3500) + '\n## Roadmap\nLATE-SAMPLED-ISSUE'
+    conn.execute('UPDATE strategies SET content=? WHERE id=21', (big,))
+    calls = []
+    ns['generate_ai_content'] = lambda prompt, **kwargs: (calls.append(prompt) or json.dumps(verdict(99)))
+    code, body = call(route, review_payload())
+    assert code == 200 and body['review_coverage'] == 'section_samples'
+    assert body['can_mark_final'] is False and 'overall_score' not in body
+    assert state(conn) == ('draft', 44)
+    assert conn.execute('SELECT COUNT(*) FROM document_reviews').fetchone()[0] == 0
+    assert len(calls) == 1 and 'section_samples' in calls[0] and 'LATE-SAMPLED-ISSUE' in calls[0]
