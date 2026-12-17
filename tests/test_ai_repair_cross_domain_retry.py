@@ -37,7 +37,7 @@ CLEAN = ("## 2. Strategic Pillars\n\n### Pillar 1: AI Governance\n\n"
 class CrossDomainRetryTests(unittest.TestCase):
     def setUp(self):
         self._orig = app_mod.generate_ai_content
-        self.ctx = app_mod.get_strategy_domain_context('Artificial Intelligence', [])
+        self.ctx = app_mod.get_strategy_domain_context('Artificial Intelligence', 'en', [])
         terms = [t for t in (self.ctx.get('forbidden_terms') or []) if t.strip()]
         self.assertTrue(terms, 'AI domain must define forbidden terms')
         self.term = terms[0]

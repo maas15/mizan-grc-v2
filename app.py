@@ -16576,6 +16576,76 @@ def _generate_deepseek(system_prompt, prompt, language='en'):
     return result
 
 
+# Neutral wording for cross-domain terms that appear in the shared strategy
+# prompt as worked examples. Keys are forbidden terms, lower-cased and stripped.
+_PROMPT_CROSS_DOMAIN_NEUTRAL = {
+    'security operations center': ('central monitoring function', 'وظيفة المراقبة المركزية'),
+    'soc': ('monitoring function', 'وظيفة المراقبة'),
+    'siem': ('monitoring platform', 'منصة المراقبة'),
+    'edr': ('monitoring tooling', 'أدوات المراقبة'),
+    'xdr': ('monitoring tooling', 'أدوات المراقبة'),
+    'pam': ('access management', 'إدارة الصلاحيات'),
+    'mfa': ('access control', 'ضبط الوصول'),
+    'mttd': ('detection time', 'زمن الاكتشاف'),
+    'mttr': ('response time', 'زمن الاستجابة'),
+    'phishing simulation': ('awareness exercise', 'تمرين توعوي'),
+    'محاكاة التصيد': ('awareness exercise', 'تمرين توعوي'),
+    'phishing': ('awareness', 'التوعية'),
+    'التصيد': ('awareness', 'التوعية'),
+    'ciso': ('Information Security Lead', 'مسؤول أمن المعلومات'),
+    'csirt': ('response team', 'فريق الاستجابة'),
+}
+
+
+def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
+    """Remove the domain's own forbidden terms from the strategy prompt.
+
+    The strategy prompt is shared by every domain and its worked examples are
+    cyber-security ones ("Deploy Security Operations Center | SOC operational
+    with 24/7 SIEM coverage", "e.g. SIEM, PAM, EDR", "NCA ECC Domain 2 ...")
+    under headings such as "copy this exact format". For a non-cyber domain
+    those same terms are forbidden in the output, so the model was instructed
+    to write what the domain-isolation gate then rejected. Each forbidden term
+    is replaced by neutral wording; a framework name becomes the framework the
+    user selected. Returns ``(prompt, replaced_terms)``.
+    """
+    if not prompt or not isinstance(domain_context, dict):
+        return prompt, []
+    is_ar = (lang == 'ar')
+    selected = [str(f).strip() for f in (domain_context.get('selected_frameworks') or [])
+                if str(f).strip()]
+    fw_neutral = selected[0] if selected else (
+        'الإطار المختار' if is_ar else 'the selected framework')
+    domain_name = (domain_context.get('display_ar' if is_ar else 'display_en')
+                   or domain_context.get('display') or
+                   ('المجال' if is_ar else 'the domain'))
+    terms = sorted({(t or '') for t in (domain_context.get('forbidden_terms') or [])
+                    if (t or '').strip()}, key=lambda t: -len(t.strip()))
+    replaced = []
+    for term in terms:
+        core = term.strip()
+        key = core.lower()
+        if key not in prompt.lower():
+            continue
+        if key in _PROMPT_CROSS_DOMAIN_NEUTRAL:
+            repl = _PROMPT_CROSS_DOMAIN_NEUTRAL[key][1 if is_ar else 0]
+        elif re.match(r'^(NCA|SAMA|SDAIA|NDMO|DGA|ISO|NIST|PDPL|COSO|CITC)\b', core, re.I):
+            repl = fw_neutral
+        elif key in ('الأمن السيبراني', 'cybersecurity', 'cyber security'):
+            repl = domain_name
+        else:
+            repl = 'الجهة المختصة' if is_ar else 'the responsible function'
+        if re.match(r'^[A-Za-z0-9 ]+$', core):
+            pattern = r'(?<![A-Za-z0-9])' + re.escape(core) + r'(?![A-Za-z0-9])'
+        else:
+            pattern = re.escape(core)
+        new_prompt, n = re.subn(pattern, lambda _m: repl, prompt, flags=re.IGNORECASE)
+        if n:
+            prompt = new_prompt
+            replaced.append(core)
+    return prompt, replaced
+
+
 # Advisory notices emitted by generate_ai_content()/generate_simulation_content()
 # when no provider is reachable or the token quota is exhausted. They are
 # user-facing messages, never document content, and must not be repaired,
@@ -64062,6 +64132,16 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             # of the pipeline (often 30-90s) and the most likely place for
             # a stall.
             _bump_stage('ai_generation_started')
+            try:
+                _np_ctx = get_strategy_domain_context(
+                    domain, lang, data.get('frameworks') or [])
+                prompt, _np_terms = _neutralize_cross_domain_prompt_examples(
+                    prompt, _np_ctx, lang)
+                if _np_terms:
+                    print(f"[STRATEGY-DIAG] prompt_cross_domain_examples_neutralized="
+                          f"{_np_terms}", flush=True)
+            except Exception as _np_e:  # noqa: BLE001 — never block generation
+                print(f"[STRATEGY-DIAG] prompt_neutralize_skipped: {_np_e}", flush=True)
             content = generate_ai_content(prompt, lang, content_type='strategy')
         except Exception as _gen_exc:
             _elapsed = round(_time_mod.perf_counter() - _t0, 2)
