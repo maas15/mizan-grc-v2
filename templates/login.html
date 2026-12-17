@@ -301,7 +301,7 @@ if(regPw){regPw.addEventListener('input',function(){
     if(!v){el.style.display='none';return}el.style.display='flex';
     var s=0;if(v.length>=8)s++;if(v.length>=12)s++;if(/[A-Z]/.test(v))s++;if(/[0-9]/.test(v))s++;if(/[^A-Za-z0-9]/.test(v))s++;
     var pct=Math.min(s*20,100),colors=['#ef4444','#f97316','#eab308','#22c55e','#22c55e'];
-    var labels={{ "['ضعيف','مقبول','متوسط','قوي','ممتاز']" if is_rtl else "['Weak','Fair','Medium','Strong','Excellent']" }};
+    var labels={{ ("['ضعيف','مقبول','متوسط','قوي','ممتاز']" if is_rtl else "['Weak','Fair','Medium','Strong','Excellent']")|safe }};
     bar.style.width=pct+'%';bar.style.background=colors[Math.min(s,4)];label.textContent=labels[Math.min(s,4)];label.style.color=colors[Math.min(s,4)];
 })}
 document.addEventListener('DOMContentLoaded',function(){

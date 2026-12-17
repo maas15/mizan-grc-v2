@@ -1001,9 +1001,10 @@ def add_security_headers(response):
             "script-src 'self' 'unsafe-inline' "
                 "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
             "style-src 'self' 'unsafe-inline' "
-                "https://fonts.googleapis.com https://cdn.jsdelivr.net; "
+                "https://fonts.googleapis.com https://cdn.jsdelivr.net "
+                "https://cdnjs.cloudflare.com; "
             "font-src 'self' data: https://fonts.gstatic.com "
-                "https://cdn.jsdelivr.net; "
+                "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
             "img-src 'self' data: blob: https:; "
             "connect-src 'self'; "
             "frame-ancestors 'self'; "
@@ -16463,6 +16464,45 @@ def _generate_deepseek(system_prompt, prompt, language='en'):
     result = response.choices[0].message.content
     print(f"DEBUG: DeepSeek success, length: {len(result)}", flush=True)
     return result
+
+
+# Advisory notices emitted by generate_ai_content()/generate_simulation_content()
+# when no provider is reachable or the token quota is exhausted. They are
+# user-facing messages, never document content, and must not be repaired,
+# compiled, or persisted as an artifact of ANY document type.
+_AI_FALLBACK_ADVISORY_MARKERS = (
+    ('AI Service Currently Unavailable', 'unavailable'),
+    ('خدمة الذكاء الاصطناعي غير متاحة حالياً', 'unavailable'),
+    ('Token Quota Exceeded', 'quota'),
+    ('تم الوصول إلى حد الاستخدام', 'quota'),
+)
+
+
+def _ai_fallback_advisory_error(content, lang='en'):
+    """Shared pre-save guard for every generated document type.
+
+    Returns a user-facing error string when ``content`` is an AI-unavailable
+    or quota advisory (see ``_AI_FALLBACK_ADVISORY_MARKERS``), else ``None``.
+    Only the head of the text is inspected: the advisory is always emitted as
+    the opening heading, so a real document that merely mentions one of these
+    phrases further down is not misclassified. Call this on the raw
+    generate_ai_content() result, BEFORE any repair/compile step.
+    """
+    head = str(content or '').lstrip()[:400]
+    for marker, kind in _AI_FALLBACK_ADVISORY_MARKERS:
+        if marker in head:
+            if kind == 'quota':
+                return ('تم الوصول إلى حد الاستخدام — لم يتم إنشاء الوثيقة. '
+                        'يرجى التواصل مع مسؤول النظام لزيادة الحد.'
+                        if lang == 'ar' else
+                        'Token quota exceeded — the document was not generated. '
+                        'Please contact your administrator to increase the limit.')
+            return ('خدمة الذكاء الاصطناعي غير متاحة — لم يتم إنشاء الوثيقة أو حفظها. '
+                    'يرجى التحقق من إعدادات مزود الذكاء الاصطناعي ثم إعادة المحاولة.'
+                    if lang == 'ar' else
+                    'AI provider unavailable — the document was not generated or saved. '
+                    'Please check the AI provider settings and try again.')
+    return None
 
 
 def generate_simulation_content(prompt, language='en', content_type=None):
@@ -78833,6 +78873,11 @@ Additional Instructions:
             print(f"[POLICY] org memory inject (non-fatal): {_pme}", flush=True)
 
         content = generate_ai_content(prompt, lang, content_type='policy')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[POLICY] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            return jsonify({'success': False, 'error': _adv_err}), 503
         
         # Ensure consistent table formatting across all document types
         try:
@@ -79249,9 +79294,13 @@ Description of threat and potential sources
             prompt = _strat_ctx_risk + "\n\nALIGNMENT RULE: This risk analysis must be consistent with the known risks and gaps from the strategy. Do not invent risks that contradict the strategy context.\n\n" + prompt
 
         content = generate_ai_content(prompt, lang, content_type='risk')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[RISK] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            return jsonify({'success': False, 'error': _adv_err}), 503
         
         # POST-PROCESSING: Check if AI produced generic controls despite instructions
-        # If generic, replace with scenario-specific simulation content
         generic_markers = [
             'enable multi-factor authentication', 'enable mfa', 
             'update threat detection', 'security awareness training',
@@ -79260,11 +79309,12 @@ Description of threat and potential sources
         content_lower = content.lower() if content else ''
         generic_count = sum(1 for m in generic_markers if m in content_lower)
         if generic_count >= 2:
-            # AI produced generic garbage — use scenario-specific simulation instead
-            print(f"DEBUG: Risk AI output had {generic_count} generic controls — using simulation", flush=True)
-            sim_content = generate_simulation_content(prompt, lang)
-            if sim_content:
-                content = sim_content
+            # generate_simulation_content() no longer builds scenario-specific
+            # content — it only returns the "AI Service Currently Unavailable"
+            # advisory. Swapping it in here replaced a real analysis with that
+            # notice and saved it. Keep the AI output and log the signal only.
+            print(f"[RISK] AI output had {generic_count} generic control markers "
+                  "— keeping AI content", flush=True)
         
         # INJECT IMPLEMENTATION GUIDELINES if missing from risk content
         def inject_risk_guidelines(risk_content, lang_code):
@@ -79902,6 +79952,11 @@ You MUST provide SEPARATE implementation guides for EVERY finding — high, medi
             prompt = _strat_ctx_audit + "\n\nALIGNMENT RULE: Audit findings must verify whether the gaps and risks identified in the strategy above have been addressed. Do not invent findings that contradict or ignore the strategy context.\n\n" + prompt
 
         content = generate_ai_content(prompt, lang, content_type='audit')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[AUDIT] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            return jsonify({'success': False, 'error': _adv_err}), 503
         
         # Ensure consistent table formatting across all document types
         try:
@@ -91922,13 +91977,14 @@ def api_awareness_modules():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/avatar/<name>')
-def serve_avatar(n):
+def serve_avatar(name):
     """Serve avatar image with flexible extension handling."""
+    n = name
     import os
     from flask import send_file
     avatar_dir = os.path.join(app.static_folder, 'avatars')
     base = n.split('.')[0]
-    for ext in ['.png.jpeg', '.jpeg', '.jpg', '.png', '.webp']:
+    for ext in ['.png.jpeg', '.png.png', '.jpeg', '.jpg', '.png', '.webp']:
         fp = os.path.join(avatar_dir, base + ext)
         if os.path.exists(fp):
             return send_file(fp)
@@ -95993,6 +96049,12 @@ def _run_policy_generation_task(task_id, user_id, data):
             return
 
         content = generate_ai_content(prompt, lang, content_type='policy')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[POLICY-ASYNC] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            fail_background_task(task_id, _adv_err)
+            return
         try:
             content = ensure_markdown_formatting(content)
         except Exception:
@@ -96282,6 +96344,12 @@ def _run_audit_generation_task(task_id, user_id, data):
             return
 
         content = generate_ai_content(prompt, lang, content_type='audit')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[AUDIT-ASYNC] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            fail_background_task(task_id, _adv_err)
+            return
         try:
             content = ensure_markdown_formatting(content)
         except Exception:
@@ -96573,6 +96641,12 @@ def _run_risk_generation_task(task_id, user_id, data):
             return
 
         content = generate_ai_content(prompt, lang, content_type='risk')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[RISK-ASYNC] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            fail_background_task(task_id, _adv_err)
+            return
         try:
             content = ensure_markdown_formatting(content)
         except Exception:
@@ -97648,6 +97722,12 @@ def _run_training_generation_task(task_id, user_id, data):
             return
 
         content = generate_ai_content(prompt, lang, content_type='policy')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            print('[TRAINING-ASYNC] save_decision=BLOCKED '
+                  'reason=ai_fallback_advisory', flush=True)
+            fail_background_task(task_id, _adv_err)
+            return
         try:
             content = ensure_markdown_formatting(content)
         except Exception:
