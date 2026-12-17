@@ -96133,6 +96133,24 @@ import json as _json_async
 # POLICY — async worker + endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _generate_ai_content_for_user(user_id, prompt, language='en',
+                                  content_type=None, task_type='generate'):
+    """generate_ai_content() for a background worker, as the task's owner.
+
+    generate_ai_content() reads the user from the Flask session to enforce
+    the token quota, record usage and honour the user's provider preference.
+    A worker thread has no request context, so all three were skipped for
+    policy, audit, risk and training generation (the strategy worker already
+    binds a request context). This binds one for the duration of the call.
+    """
+    with app.test_request_context('/'):
+        from flask import session as _worker_session
+        if user_id:
+            _worker_session['user_id'] = user_id
+        return generate_ai_content(
+            prompt, language, task_type=task_type, content_type=content_type)
+
+
 def _run_policy_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save policy, store artifact_id in task result."""
     try:
@@ -96148,7 +96166,8 @@ def _run_policy_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = generate_ai_content(prompt, lang, content_type='policy')
+        content = _generate_ai_content_for_user(
+            user_id, prompt, lang, content_type='policy')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[POLICY-ASYNC] save_decision=BLOCKED '
@@ -96443,7 +96462,8 @@ def _run_audit_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = generate_ai_content(prompt, lang, content_type='audit')
+        content = _generate_ai_content_for_user(
+            user_id, prompt, lang, content_type='audit')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[AUDIT-ASYNC] save_decision=BLOCKED '
@@ -96777,7 +96797,8 @@ def _run_risk_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = generate_ai_content(prompt, lang, content_type='risk')
+        content = _generate_ai_content_for_user(
+            user_id, prompt, lang, content_type='risk')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[RISK-ASYNC] save_decision=BLOCKED '
@@ -97882,7 +97903,8 @@ def _run_training_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing')
             return
 
-        content = generate_ai_content(prompt, lang, content_type='policy')
+        content = _generate_ai_content_for_user(
+            user_id, prompt, lang, content_type='policy')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[TRAINING-ASYNC] save_decision=BLOCKED '
