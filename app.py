@@ -94428,6 +94428,15 @@ def _db_row_frameworks_and_document_type(row, row_keys, sections=None):
     return frameworks, document_type
 
 
+# Table that owns each exportable artifact type (default: strategies).
+_EXPORT_OWNER_TABLES = {
+    'policy': 'policies',
+    'procedure': 'policies',
+    'audit': 'audits',
+    'risk': 'risks',
+}
+
+
 def _rel36_11_bind_saved_export_lookup(
         data, *, route, export_type, domain, lang, artifact_type, artifact_id):
     """REL36.11 — resolve strategy_id + lang + domain + document_type + user.
@@ -94466,13 +94475,25 @@ def _rel36_11_bind_saved_export_lookup(
         emit_rel36_11_en_cyber_export_stability = None
     row_owner = 0
     _art_id = keys.get('strategy_id') or sid
+    # Each artifact type has its own table and its own id sequence. Looking
+    # every id up in ``strategies`` compared a policy/audit/risk id against
+    # whichever strategy happened to share that number: if that strategy
+    # belonged to someone else, the owner's own export was refused as
+    # cross-user (and a genuinely foreign policy was never checked at all).
+    _owner_at = str(artifact_type or '').strip().lower()
+    _owner_table = _EXPORT_OWNER_TABLES.get(_owner_at, 'strategies')
+    if _owner_at == 'derived_report':
+        _art_id = None  # built from live data; there is no saved row
     if _art_id and uid:
         try:
-            _resolved = _resolve_numeric_strategy_id(_art_id, uid)
+            if _owner_table == 'strategies':
+                _resolved = _resolve_numeric_strategy_id(_art_id, uid)
+            else:
+                _resolved = _art_id
             _conn = get_db_direct()
             _row = _conn.execute(
-                'SELECT id, user_id, language, domain '
-                'FROM strategies WHERE id = ?',
+                'SELECT id, user_id '
+                f'FROM {_owner_table} WHERE id = ?',
                 (int(_resolved or _art_id),),
             ).fetchone()
             _conn.close()
@@ -94519,7 +94540,12 @@ def _rel36_11_bind_saved_export_lookup(
                 'reason': auth.get('auth_reason') or 'missing_or_invalid_user',
             }), 403)
     ctx = {
-        'strategy_id': keys.get('strategy_id') or sid,
+        # Callers copy this into data['strategy_id'] and forward it to the
+        # inner export route. It must stay empty for a policy/audit/risk, or
+        # their id is forwarded as a strategy id.
+        'strategy_id': ((keys.get('strategy_id') or sid)
+                        if (_owner_table == 'strategies'
+                            and _owner_at != 'derived_report') else None),
         'lang': keys.get('lang') or lang,
         'domain': keys.get('domain') or domain,
         'document_type': keys.get('document_type') or dtype,

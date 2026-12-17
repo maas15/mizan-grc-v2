@@ -403,5 +403,124 @@ class RouteExportTests(unittest.TestCase):
                       r.get_data(as_text=True))
 
 
+class OwnershipLookupTests(unittest.TestCase):
+    """A policy/audit/risk id must be checked in its own table.
+
+    Found on the staging service: exporting the user's own policy as PDF
+    returned "artifact not owned by current user" because the id was looked
+    up in ``strategies``, where the same number belonged to another user's
+    strategy.
+    """
+
+    ID = 7001
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ['TESTING'] = '1'
+        con = app_mod.get_db_direct()
+        for name in ('owner_a', 'owner_b'):
+            con.execute(
+                'INSERT OR IGNORE INTO users (username, email, password_hash, role) '
+                "VALUES (?, ?, 'x', 'user')", (name, f'{name}@example.test'))
+        con.commit()
+        cls.a = con.execute(
+            "SELECT id FROM users WHERE username='owner_a'").fetchone()[0]
+        cls.b = con.execute(
+            "SELECT id FROM users WHERE username='owner_b'").fetchone()[0]
+        # Same id in every table. B owns the strategy; A owns the documents.
+        con.execute(
+            'INSERT OR REPLACE INTO strategies (id, user_id, domain, language) '
+            "VALUES (?, ?, 'Cyber Security', 'en')", (cls.ID, cls.b))
+        con.execute(
+            'INSERT OR REPLACE INTO policies (id, user_id, domain, policy_name, '
+            "content, language) VALUES (?, ?, 'Cyber Security', 'P', ?, 'en')",
+            (cls.ID, cls.a, POLICY_EN))
+        con.execute(
+            'INSERT OR REPLACE INTO audits (id, user_id, domain, content, language) '
+            "VALUES (?, ?, 'Cyber Security', ?, 'en')", (cls.ID, cls.a, AUDIT_EN))
+        con.execute(
+            'INSERT OR REPLACE INTO risks (id, user_id, domain, analysis, language) '
+            "VALUES (?, ?, 'Cyber Security', ?, 'en')", (cls.ID, cls.a, RISK_EN))
+        # A document that really is someone else's.
+        con.execute(
+            'INSERT OR REPLACE INTO policies (id, user_id, domain, policy_name, '
+            "content, language) VALUES (?, ?, 'Cyber Security', 'P', ?, 'en')",
+            (cls.ID + 1, cls.b, POLICY_EN))
+        con.commit()
+        con.close()
+        cls.client = app_mod.app.test_client()
+        with cls.client.session_transaction() as s:
+            s['user_id'] = cls.a
+            s['username'] = 'owner_a'
+            s['role'] = 'user'
+            s['csrf_token'] = 'tok'
+        cls.h = {'X-CSRFToken': 'tok'}
+
+    def _start(self, kind, atype, aid, content, label):
+        return self.client.post(
+            f'/api/generate-{kind}-async',
+            json={'content': content, 'filename': 'd', 'language': 'en',
+                  'org_name': 'Test Org', 'doc_type': label,
+                  'domain': 'Cyber Security', 'artifact_type': atype,
+                  'artifact_id': aid, 'strategy_id': None,
+                  'selected_frameworks': ['NCA ECC'],
+                  'generation_mode': 'drafting'},
+            headers=self.h)
+
+    def _finish(self, r):
+        body = r.get_json(silent=True) or {}
+        self.assertEqual(r.status_code, 200, body)
+        tid = body['task_id']
+        status = {}
+        for _ in range(240):
+            status = self.client.get(
+                f'/api/export-status/{tid}').get_json(silent=True) or {}
+            if status.get('status') in ('done', 'error'):
+                break
+            time.sleep(0.25)
+        self.assertEqual(status.get('status'), 'done', status)
+        return self.client.get(f'/api/export-download/{tid}').data
+
+    def test_own_document_exports_when_a_foreign_strategy_shares_its_id(self):
+        for atype, content, label in (('policy', POLICY_EN, 'Policy Document'),
+                                      ('audit', AUDIT_EN, 'Audit Report'),
+                                      ('risk', RISK_EN, 'Risk Analysis')):
+            for kind, reader in (('pdf', _pdf_text), ('docx', _docx_text)):
+                with self.subTest(atype=atype, kind=kind):
+                    data = self._finish(
+                        self._start(kind, atype, self.ID, content, label))
+                    text = _norm(reader(data))
+                    for marker in STRATEGY_MARKERS:
+                        self.assertNotIn(_norm(marker), text)
+                    first_cell = {'policy': 'Access follows least privilege',
+                                  'audit': 'Privileged accounts lack MFA',
+                                  'risk': 'Ransomware encrypts core database'}
+                    self.assertIn(_norm(first_cell[atype]), text)
+
+    def test_someone_elses_policy_is_refused(self):
+        r = self._start('pdf', 'policy', self.ID + 1, POLICY_EN,
+                        'Policy Document')
+        self.assertEqual(r.status_code, 403, r.get_data(as_text=True)[:200])
+        self.assertIn('cross_user_export_denied', r.get_data(as_text=True))
+
+    def test_someone_elses_strategy_is_still_refused(self):
+        r = self._start('pdf', 'strategy', self.ID, POLICY_EN,
+                        'Strategy Document')
+        self.assertEqual(r.status_code, 403, r.get_data(as_text=True)[:200])
+
+    def test_lookup_does_not_forward_a_strategy_id_for_other_types(self):
+        with app_mod.app.test_request_context('/'):
+            from flask import session
+            session['user_id'] = self.a
+            for atype in ('policy', 'audit', 'risk', 'procedure',
+                          'derived_report'):
+                ctx, denied = app_mod._rel36_11_bind_saved_export_lookup(
+                    {'artifact_id': self.ID}, route='t', export_type='pdf',
+                    domain='Cyber Security', lang='en', artifact_type=atype,
+                    artifact_id=self.ID)
+                self.assertIsNone(denied, atype)
+                self.assertIsNone(ctx['strategy_id'], atype)
+
+
 if __name__ == '__main__':
     unittest.main()
