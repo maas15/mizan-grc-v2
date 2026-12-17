@@ -835,7 +835,19 @@ function grcMarkdownToHTML(md){
     // Handles: "**Strategic Mandate** text... **Compliance North Star** text..."
     // when the AI outputs it as a bare paragraph (no leading "1. ").
     var paraBoldLabels = s.match(/\*\*[^*]{2,50}\*\*/g) || [];
-    if(paraBoldLabels.length >= 2){
+    // Only a label-led paragraph is split: it must open with a bold label and
+    // every further label must start a sentence. Bold used for emphasis inside
+    // a sentence ("classified under the **Model Bias** category") stays inline.
+    var paraLabelLed = false;
+    if(paraBoldLabels.length >= 2 && /^\*\*[^*]{2,50}\*\*/.test(s)){
+      paraLabelLed = true;
+      var _lblRe = /\*\*[^*]{2,50}\*\*/g, _lm;
+      while((_lm = _lblRe.exec(s)) !== null){
+        var _before = s.slice(0, _lm.index).replace(/\s+$/, '');
+        if(_before && !/[.!?\u061F:\u3002]$/.test(_before)){ paraLabelLed = false; break; }
+      }
+    }
+    if(paraLabelLed){
       var splitParaParts = s.split(/(\*\*[^*]{2,50}\*\*)/);
       splitParaParts.forEach(function(part){
         if(/^\*\*[^*]+\*\*$/.test(part)){
