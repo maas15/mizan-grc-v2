@@ -52178,8 +52178,66 @@ def _rel31_is_authoritative(domain, lang):
     )
 
 
+# Document types that have no REL3 artifact model (no compiler, no frozen
+# render tree). They are rendered by the generic markdown builders from the
+# document's own content. Routing them through the REL3 strategy exporter
+# replaced the document with a compiled strategy.
+_GENERIC_EXPORT_DOCUMENT_TYPES = frozenset({
+    'policy', 'audit', 'procedure', 'derived_report',
+})
+
+
+def _is_generic_export_document_type(document_type):
+    return (str(document_type or '').strip().lower()
+            in _GENERIC_EXPORT_DOCUMENT_TYPES)
+
+
+def _leading_title_is_redundant(markdown_text, doc_type):
+    """True when the document's leading H1 only repeats the cover label.
+
+    Strategy exports always drop the leading H1 (the cover carries the
+    title). A policy or audit is different: its H1 is the document's own name
+    ("Access Control Policy") while the cover shows the type ("Policy
+    Document"), so dropping it left the name nowhere in the export.
+    """
+    import re as _re_lt
+    m = _re_lt.match(r'\s*#\s+([^\n]{1,120})\n', str(markdown_text or ''))
+    if not m:
+        return True
+
+    def _n(v):
+        return _re_lt.sub(r'[\W_]+', '', str(v or '')).lower()
+    return _n(m.group(1)) == _n(doc_type)
+
+
+def _generic_toc_entries(markdown_text):
+    """Table-of-contents entries for a non-strategy document.
+
+    Built from the document's own level-2 headings (level-1 when it has no
+    level-2), so the contents page lists what the document actually contains
+    instead of the seven fixed strategy sections. Returns ``[(number, title)]``.
+    """
+    import re as _re_toc
+    text = str(markdown_text or '')
+    for level in ('##', '#'):
+        titles = []
+        for m in _re_toc.finditer(
+                r'^[ \t]{0,3}' + level + r'[ \t]+(?!#)(.+?)[ \t#]*$',
+                text, _re_toc.MULTILINE):
+            title = _re_toc.sub(r'[*_`]+', '', m.group(1)).strip()
+            title = _re_toc.sub(
+                r'^\(?[0-9\u0660-\u0669]+[\.\)\-:]*\s*', '', title).strip()
+            if title:
+                titles.append(title)
+        if titles and not (level == '#' and len(titles) == 1):
+            return [(str(i), t) for i, t in enumerate(titles, start=1)]
+    return []
+
+
 def _rel36_export_authoritative(domain, lang, document_type='strategy'):
     """REL36 — bilingual strategy export uses the same REL3 path as Arabic."""
+    if _is_generic_export_document_type(document_type):
+        return False
     if _rel31_is_authoritative(domain, lang):
         return True
     try:
@@ -81645,6 +81703,7 @@ def api_generate_docx_async():
                     _sector, _doc_type, _domain,
                     selected_frameworks=_selected_fws,
                     cyber_sealed_artifact=_cyber_sealed_docx_inner,
+                    export_document_type=_docx_select_type_a,
                 )
             _publish_export_file(_task_id, 'docx', raw)
             print(f"ASYNC DOCX: task {_task_id[:8]} done ({len(raw):,} bytes)", flush=True)
@@ -81919,7 +81978,7 @@ def _saved_cover_tuple_from_connection(conn, snapshot, record_id, owner_id):
     )
 
 
-def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None, governance_headings=None, governance_status=None):
+def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type='Strategy Document', domain='', selected_frameworks=None, cyber_sealed_artifact=False, rel2_export_validation=False, sections=None, saved_cover=None, governance_headings=None, governance_status=None, export_document_type=None):
     """Build a DOCX and return raw bytes. Called by both the sync route and async thread.
 
     PR-5B.7C.2 — final-mile fragment guard. Every PDF/DOCX route already
@@ -81934,7 +81993,15 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     from io import BytesIO
     import re
     from docx import Document
-    if not rel2_export_validation:
+    # The bypass guards below exist to stop a REL3-owned export from being
+    # built here instead of from the REL3 render tree. When the route tells
+    # us the document type and REL3 does not own it (generic documents, or a
+    # type/language it has no model for), this builder IS the export path.
+    _legacy_builder_is_authority = (
+        export_document_type is not None
+        and not _rel36_export_authoritative(
+            domain or 'cyber', lang or 'ar', export_document_type))
+    if not rel2_export_validation and not _legacy_builder_is_authority:
         try:
             from release_engine_v3.rel32_frozen_export_lock import (
                 guard_rel32_docx_export_bypass,
@@ -82057,6 +82124,11 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             if governance_headings is not None:
                 _toc_title = 'المحتويات' if is_arabic else 'Contents'
                 _toc_secs = enumerate(governance_headings, start=1)
+            elif not _docx_is_strategy_early:
+                # Policy / audit / risk / procedure: list the document's own
+                # sections, not the fixed strategy sections.
+                _toc_title = 'المحتويات' if is_arabic else 'Contents'
+                _toc_secs = _generic_toc_entries(content)
             elif is_arabic:
                 _toc_title = 'المحتويات'
                 _toc_secs = [
@@ -84603,7 +84675,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     content = re_docx.sub(r'^\s*\*\*(?:Document Type|Domain|Classification|Version|Status|Date|Preparation Date|Document Title|نوع الوثيقة|المجال|السرية|الإصدار|الحالة|تاريخ الإعداد|عنوان الوثيقة)\*\*\s*[^\n]+\n', '', content, flags=re.MULTILINE)
     # Strip the leading H1 title line — cover page already shows document type + domain.
     # Without this the H1 appears as a redundant large heading at the top of page 2.
-    content = re_docx.sub(r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
+    if _docx_is_strategy_early or _leading_title_is_redundant(content, doc_type):
+        content = re_docx.sub(r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
     # Remove all [SECTION] markers globally — DB-stored content retains them from raw AI output;
     # the line-by-line check below only catches standalone-line occurrences.
     content = re_docx.sub(r'\[SECTION\]', '', content)
@@ -85553,9 +85626,14 @@ def api_generate_docx():
                     sector, doc_type, domain,
                     selected_frameworks=_selected_fws_sync,
                     cyber_sealed_artifact=_cyber_sealed_docx,
+                    export_document_type=_docx_select_type,
                 )
                 if not (
                     _rel26_should_gate_export(domain, lang)
+                    # The REL2.6 byte-evidence gate checks strategy
+                    # structure (roadmap rows, pillars). A policy or audit
+                    # has none, so it blocked every Arabic cyber one.
+                    and not _is_generic_export_document_type(_docx_select_type)
                     and not (data.get('_rel26_internal')
                              or data.get('skip_rel26_gate'))
                 ):
@@ -88891,6 +88969,11 @@ def api_generate_pdf():
                     ('7', 'Confidence Assessment & Risks'),
                 ]
 
+            if not _is_strategy_pdf_local:
+                # Policy / audit / risk / procedure: list the document's own
+                # sections, not the fixed strategy sections.
+                _toc_secs = _generic_toc_entries(content)
+
             # PR-5B.8R — when the strategy document model is available,
             # use its full ordered TOC (14 entries covering doc-control,
             # exec summary, scope, methodology, current state, the seven
@@ -89025,7 +89108,8 @@ def api_generate_pdf():
         # Strip the leading H1 title — cover page already shows document type + domain.
         # This prevents a redundant large title appearing at the top of body page 2.
         # Strip unconditionally: the first line starting with "# " followed by non-heading text.
-        content = re_pdf.sub(r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
+        if _is_strategy_pdf_local or _leading_title_is_redundant(content, doc_type_pdf):
+            content = re_pdf.sub(r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
         
         # ══════════════════════════════════════════════════════════════════════
         # PDF PRE-PROCESSOR: Fix all structural issues in one regex pass BEFORE
@@ -89088,7 +89172,10 @@ def api_generate_pdf():
 
             # 2. Strip duplicate document-cover banners (bare # H1, orphan pipe rows,
             #    and metadata key rows already present in the cover page table)
-            text = re_pdf.sub(r'^#\s+[^\n|#*]{3,80}\n', '', text, flags=re_pdf.MULTILINE)
+            #    Non-strategy documents keep their H1: it is the document's
+            #    own name (a redundant leading one was already removed above).
+            if _is_strategy_pdf_local:
+                text = re_pdf.sub(r'^#\s+[^\n|#*]{3,80}\n', '', text, flags=re_pdf.MULTILINE)
             text = re_pdf.sub(r'^\|\s*\|\s*\|?\s*\n', '', text, flags=re_pdf.MULTILINE)
             text = re_pdf.sub(r'^\|:?-+:?\|:?-+:?\|?\s*\n', '', text, flags=re_pdf.MULTILINE)
             meta_keys = (
@@ -89985,6 +90072,14 @@ def api_generate_pdf():
                             # preserved untouched by _pdf_safe_text).
                             if cell_text:
                                 cell_text = _pdf_safe_text(cell_text)
+                                if not is_arabic:
+                                    # Latin cells render in Helvetica, which
+                                    # has no glyph for U+200B: ReportLab draws
+                                    # it as a filled box ("ECC 2-■2-■3"). The
+                                    # CJK wrap on these cells already allows a
+                                    # break at any character, so the hint adds
+                                    # nothing here.
+                                    cell_text = cell_text.replace('\u200B', '')
                             # Process Arabic: reshape and per-cell-width bidi
                             if is_arabic and cell_text:
                                 cw = col_widths[col_idx] if col_idx < len(col_widths) else text_width / len(row)
@@ -93680,9 +93775,14 @@ def _is_strategy_export_fragment(text: str):
 
 
 def _rel33_export_document_type(artifact_type: str) -> str:
-    """Preserve gap_assessment / risk document types on export routes."""
+    """Preserve non-strategy document types on export routes.
+
+    Generic types (``_GENERIC_EXPORT_DOCUMENT_TYPES``) used to fold to
+    'strategy'; the async PDF forwarder then sent ``document_type='strategy'``
+    for a policy/audit and the strategy completeness gate blocked the export.
+    """
     at = str(artifact_type or 'strategy').strip().lower()
-    if at in ('gap_assessment', 'risk'):
+    if at in ('gap_assessment', 'risk') or _is_generic_export_document_type(at):
         return at
     if at in ('risk_assessment',):
         return 'risk'
