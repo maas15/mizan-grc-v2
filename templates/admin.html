@@ -303,6 +303,7 @@
                         <th>Status</th>
                         <th>Created</th>
                         <th>Last Login</th>
+                        <th>Tokens (used / limit)</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -324,6 +325,18 @@
                         </td>
                         <td>{{ user.created_at[:10] if user.created_at else '-' }}</td>
                         <td>{{ user.last_login[:16] if user.last_login else 'Never' }}</td>
+                        <td>
+                            {% set _tl = user.token_limit or token_limit_default %}
+                            <div{% if user.token_usage >= _tl %} style="color:#f87171;font-weight:600;"{% endif %}>
+                                {{ '{:,}'.format(user.token_usage) }} / {{ '{:,}'.format(_tl) }}
+                            </div>
+                            <form action="{{ url_for('admin_set_token_limit', user_id=user.id) }}" method="POST" style="display:flex;gap:4px;align-items:center;margin-top:4px;">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="number" name="new_limit" min="1" max="1000000000" step="1" value="{{ _tl }}" aria-label="Token limit for {{ user.username }}" style="width:110px;">
+                                <label style="font-size:11px;white-space:nowrap;"><input type="checkbox" name="reset_usage" value="1"> reset usage</label>
+                                <button type="submit" class="action-btn toggle" title="Set token limit">💾</button>
+                            </form>
+                        </td>
                         <td>
                             {% if user.role != 'admin' %}
                             <form action="{{ url_for('toggle_user', user_id=user.id) }}" method="POST" style="display:inline;">
