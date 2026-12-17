@@ -16650,6 +16650,10 @@ def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
             pattern = r'(?<![A-Za-z0-9])' + re.escape(core) + r'(?![A-Za-z0-9])'
         else:
             pattern = re.escape(core)
+            # "إدارة الأمن السيبراني" -> "إدارة البيانات", not "إدارة إدارة البيانات".
+            _lead = repl.split(' ')[0] if ' ' in repl else ''
+            if _lead and not re.match(r'^[A-Za-z]', _lead):
+                pattern = r'(?:' + re.escape(_lead) + r'\s+)?' + pattern
         total = 0
         for i, ln in enumerate(lines):
             if not editable[i]:
