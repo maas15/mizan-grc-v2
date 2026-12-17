@@ -64060,6 +64060,19 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             print(f"[STRATEGY] Aborting — no real content generated: {_err_msg}", flush=True)
             return jsonify({'success': False, 'error': _err_msg}), 503
 
+        # A quota / provider-unavailable advisory is a message for the user,
+        # not strategy content. Without this check the 146-character advisory
+        # went through parsing and every repair pass (each repair call got the
+        # same advisory back and appended it to the KPI section) and the user
+        # was told sections were missing instead of the real cause.
+        _advisory_err = _ai_fallback_advisory_error(content, lang)
+        if _advisory_err:
+            print(f"[STRATEGY] Aborting — AI advisory returned instead of "
+                  f"content: {_advisory_err}", flush=True)
+            _is_quota = 'quota' in _advisory_err.lower() or 'حد الاستخدام' in _advisory_err
+            return jsonify({'success': False, 'error': _advisory_err,
+                            'limit_reached': bool(_is_quota)}), 503
+
         # ── STEP 2: Big-4 Narrative Synthesis — DISABLED ────────────────────
         # This second AI call was causing request timeouts on Render (30 s proxy
         # limit) because it re-submitted the full strategy (~8-12 k chars) to the
