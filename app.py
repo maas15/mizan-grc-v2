@@ -15378,11 +15378,11 @@ def ensure_markdown_formatting(text):
     # Handle: "Confidence Score:** 78%" → "**Confidence Score:** 78%"
     text = re.sub(r'^([A-Za-z\u0600-\u06FF][\w\s]+:)\*\*(\s+\d)', r'**\1**\2', text, flags=re.MULTILINE)
     # Handle: "**Score Justification:" → "**Score Justification:**"
-    text = re.sub(r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?!\*)', r'**\1:**', text, flags=re.MULTILINE)
+    text = re.sub(r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?!\*)(?![^\n]*\*\*[ \t]*$)', r'**\1:**', text, flags=re.MULTILINE)
     # Handle unclosed **: "**Label: paragraph text" (opening ** but no closing ** before text)
     # Insert closing ** immediately after the colon so inline bold split works correctly.
     text = re.sub(
-        r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):\s*([^*\n][^\n]{10,})',
+        r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?![^\n]*\*\*[ \t]*$)\s*([^*\n][^\n]{10,})',
         r'**\1:** \2',
         text,
         flags=re.MULTILINE

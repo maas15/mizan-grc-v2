@@ -142,5 +142,25 @@ class LegendLineTests(unittest.TestCase):
         self.assertEqual(rx.sub(r'| \1 | \2', leg), leg)
 
 
+class ClosedBoldLineTests(unittest.TestCase):
+    """'**Label: VALUE**' is already closed and must not gain a second '**'."""
+
+    def test_closed_bold_line_is_left_alone(self):
+        for line in ("**Inherent Risk Rating: HIGH**", "**Residual Risk Score: 12 — MEDIUM**"):
+            out = mizan.ensure_markdown_formatting("Before.\n\n" + line + "\n\nAfter.\n")
+            self.assertIn(line, out)
+            self.assertNotIn(":** ", out)
+
+    def test_unclosed_bold_label_is_still_closed(self):
+        out = mizan.ensure_markdown_formatting("Before.\n\n**Owner: CISO\n\nAfter.\n")
+        self.assertIn("**Owner:** CISO", out)
+
+    def test_preview_rule_matches_server_rule(self):
+        with open(os.path.join(ROOT, 'templates', 'domain.html'), encoding='utf-8') as fh:
+            src = fh.read()
+        i = src.index('/* Fix unclosed bold:')
+        self.assertIn(r"(?!\*)(?![^\n]*\*\*[ \t]*$)/gm,'**$1:**')", src[i:i + 200])
+
+
 if __name__ == '__main__':
     unittest.main()
