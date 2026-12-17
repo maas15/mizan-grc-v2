@@ -15500,8 +15500,10 @@ def ensure_markdown_formatting(text):
     #   **Strategic Mandate** The Organization confronts a critical transformation...
     # Rule 6b handles the next-line case; this handles the SAME-LINE case.
     # Pattern: **any text** followed by space + letter (not a pipe, not another **)
+    # A label ending in a colon ("**Classification:** Internal") is an inline
+    # key/value pair, not a callout heading, and must stay on one line.
     text = re.sub(
-        r'^(\*\*[^*\n|]+\*\*)\s+([A-Za-z\u0600-\u06FF][^\n]*)',
+        r'^(\*\*[^*\n|]*[^*\n|:\uFF1A\s]\s*\*\*)[ \t]+([A-Za-z\u0600-\u06FF][^\n]*)',
         r'\1\n\n\2',
         text,
         flags=re.MULTILINE
@@ -95852,12 +95854,18 @@ def _repair_and_revalidate(content: str, doc_type: str, lang: str) -> tuple:
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if _re_r.match(r'^#{1,4}\s+\S', ln):
+        _hm = _re_r.match(r'^(#{1,4})\s+\S', ln)
+        if _hm:
             # Check if next non-empty line is also a heading
             j = i + 1
             while j < len(lines) and not lines[j].strip():
                 j += 1
-            if j < len(lines) and _re_r.match(r'^#{1,4}\s+\S', lines[j]):
+            _nm = _re_r.match(r'^(#{1,4})\s+\S', lines[j]) if j < len(lines) else None
+            # A heading is an orphan only when the next heading is at the
+            # same or a shallower level.  A parent heading directly followed
+            # by its own sub-heading ("## 2. Purpose" then "### 2.1 ...") is
+            # a normal section opening and must be kept.
+            if _nm and len(_nm.group(1)) <= len(_hm.group(1)):
                 # Orphan heading — skip it
                 i += 1
                 continue
@@ -97242,6 +97250,20 @@ def _build_risk_prompt(data):
     risk_lvl = data.get('_risk_level', 'HIGH')
     _fws = data.get('selected_frameworks') or data.get('frameworks') or []
     _fw_txt = ', '.join(str(f) for f in _fws if str(f).strip())
+    # The model otherwise invents an assessment date from its training data
+    # (a live staging run on 2026-12-17 was dated "Q2 2025").
+    _today = data.get('_today') or datetime.now().strftime('%Y-%m-%d')
+    _date_rule_en = (
+        f"Assessment Date: {_today}\n"
+        f"Use {_today} as the assessment date and for the year in any reference "
+        "number; never state an earlier date. Use only the rating scale you "
+        "define in the document (no in-between labels such as Medium-High), "
+        "and keep the header rating equal to the computed inherent rating.\n")
+    _date_rule_ar = (
+        f"تاريخ التقييم: {_today}\n"
+        f"استخدم {_today} تاريخًا للتقييم وسنةً لأي رقم مرجعي، ولا تذكر تاريخًا "
+        "أقدم. استخدم فقط سلّم التصنيف المعرَّف في الوثيقة (دون تصنيفات بينية)، "
+        "واجعل التصنيف في رأس الوثيقة مطابقًا للتصنيف المتأصل المحسوب.\n")
 
     _dom_l = str(domain or '').strip().lower()
     _is_cyber = ('cyber' in _dom_l) or (_dom_l == 'الأمن السيبراني') or (
@@ -97298,6 +97320,7 @@ def _build_risk_prompt(data):
             f'{_domain_clause}'
             f'الأصل: {asset}\nالتهديد: {threat}\nالفئة: {category}\n'
             f'مستوى الخطر الأولي: {risk_lvl}\n'
+            f'{_date_rule_ar}'
             f'{_scope_rule}'
             f'{_risk_structure_rule_ar}\n'
             f'أنشئ تقرير تحليل مخاطر بتنسيق Markdown يتضمن:\n'
@@ -97332,6 +97355,7 @@ def _build_risk_prompt(data):
             f'You are a Big4-grade GRC risk analyst. Conduct a comprehensive risk analysis.\n\n'
             f'Asset: {asset}\nThreat: {threat}\nCategory: {category}\n'
             f'Domain: {domain}\n{fw_clause}Initial Risk Level: {risk_lvl}\n'
+            f'{_date_rule_en}'
             f'{scope_rule}'
             f'{_risk_structure_rule_en}'
             f'{context_clause}{controls_clause}\n'

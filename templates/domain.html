@@ -1091,7 +1091,7 @@ t=t.replace(/^\|\s*\d+\s*\|(?:\s*\|)+\s*$/gm,'');
 /* Strip bracket template rows: | N | [placeholder] | [placeholder] | */
 t=t.replace(/^\|\s*\d+\s*\|\s*\[.*?\]\s*\|(?:\s*\[.*?\]\s*\|)+\s*$/gm,'');
 /* Fix orphaned pipe rows missing leading pipe */
-t=t.replace(/^([A-Za-z\u0600-\u06FF][^|\n]{2,})\s*\|\s*([^|\n]+\|)/gm,'| $1 | $2');
+t=t.replace(/^([A-Za-z\u0600-\u06FF][^|\n]{2,}?)[ \t]*\|[ \t]*([^|\n]+\|)/gm,'| $1 | $2');
 /* Ensure blank lines around tables */
 t=t.replace(/([^\n])\n(\|[^\n]+\|)/g,'$1\n\n$2');t=t.replace(/(\|[^\n]+\|)\n([^\n|])/g,'$1\n\n$2');
 /* Rule 6b: blank line between bold callout label and its following paragraph */
