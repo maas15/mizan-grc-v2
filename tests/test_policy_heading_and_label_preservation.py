@@ -99,5 +99,18 @@ class PreviewOrphanPipeRuleTests(unittest.TestCase):
                          "| Drafting | IT Security | Draft |")
 
 
+class RiskPromptDateTests(unittest.TestCase):
+    def test_prompt_carries_assessment_date_in_both_languages(self):
+        for lang in ('en', 'ar'):
+            p = mizan._build_risk_prompt({'language': lang, 'asset': 'A',
+                                          'threat': 'T', '_today': '2026-12-17'})
+            self.assertIn('2026-12-17', p)
+
+    def test_prompt_defaults_to_today(self):
+        from datetime import datetime
+        p = mizan._build_risk_prompt({'language': 'en'})
+        self.assertIn(datetime.now().strftime('%Y-%m'), p)
+
+
 if __name__ == '__main__':
     unittest.main()

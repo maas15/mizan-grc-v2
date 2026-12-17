@@ -97224,6 +97224,20 @@ def _build_risk_prompt(data):
     risk_lvl = data.get('_risk_level', 'HIGH')
     _fws = data.get('selected_frameworks') or data.get('frameworks') or []
     _fw_txt = ', '.join(str(f) for f in _fws if str(f).strip())
+    # The model otherwise invents an assessment date from its training data
+    # (a live staging run on 2026-12-17 was dated "Q2 2025").
+    _today = data.get('_today') or datetime.now().strftime('%Y-%m-%d')
+    _date_rule_en = (
+        f"Assessment Date: {_today}\n"
+        f"Use {_today} as the assessment date and for the year in any reference "
+        "number; never state an earlier date. Use only the rating scale you "
+        "define in the document (no in-between labels such as Medium-High), "
+        "and keep the header rating equal to the computed inherent rating.\n")
+    _date_rule_ar = (
+        f"تاريخ التقييم: {_today}\n"
+        f"استخدم {_today} تاريخًا للتقييم وسنةً لأي رقم مرجعي، ولا تذكر تاريخًا "
+        "أقدم. استخدم فقط سلّم التصنيف المعرَّف في الوثيقة (دون تصنيفات بينية)، "
+        "واجعل التصنيف في رأس الوثيقة مطابقًا للتصنيف المتأصل المحسوب.\n")
 
     _dom_l = str(domain or '').strip().lower()
     _is_cyber = ('cyber' in _dom_l) or (_dom_l == 'الأمن السيبراني') or (
@@ -97280,6 +97294,7 @@ def _build_risk_prompt(data):
             f'{_domain_clause}'
             f'الأصل: {asset}\nالتهديد: {threat}\nالفئة: {category}\n'
             f'مستوى الخطر الأولي: {risk_lvl}\n'
+            f'{_date_rule_ar}'
             f'{_scope_rule}'
             f'{_risk_structure_rule_ar}\n'
             f'أنشئ تقرير تحليل مخاطر بتنسيق Markdown يتضمن:\n'
@@ -97314,6 +97329,7 @@ def _build_risk_prompt(data):
             f'You are a Big4-grade GRC risk analyst. Conduct a comprehensive risk analysis.\n\n'
             f'Asset: {asset}\nThreat: {threat}\nCategory: {category}\n'
             f'Domain: {domain}\n{fw_clause}Initial Risk Level: {risk_lvl}\n'
+            f'{_date_rule_en}'
             f'{scope_rule}'
             f'{_risk_structure_rule_en}'
             f'{context_clause}{controls_clause}\n'
