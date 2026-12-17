@@ -32,7 +32,7 @@ class AdminTokenLimitTests(unittest.TestCase):
             conn.execute(
                 "INSERT INTO users (username, email, password_hash, role, is_active, "
                 "token_usage, token_limit) VALUES "
-                "('admin_token_limit_user', 'q@example.test', 'x', 'user', 1, 2097550, 2081000)")
+                "('admin_token_limit_user', 'admin-token-limit@example.test', 'x', 'user', 1, 2097550, 2081000)")
             conn.commit()
             cls.uid = conn.execute(
                 "SELECT id FROM users WHERE username = 'admin_token_limit_user'").fetchone()[0]
