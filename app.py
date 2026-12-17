@@ -15500,8 +15500,10 @@ def ensure_markdown_formatting(text):
     #   **Strategic Mandate** The Organization confronts a critical transformation...
     # Rule 6b handles the next-line case; this handles the SAME-LINE case.
     # Pattern: **any text** followed by space + letter (not a pipe, not another **)
+    # A label ending in a colon ("**Classification:** Internal") is an inline
+    # key/value pair, not a callout heading, and must stay on one line.
     text = re.sub(
-        r'^(\*\*[^*\n|]+\*\*)\s+([A-Za-z\u0600-\u06FF][^\n]*)',
+        r'^(\*\*[^*\n|]*[^*\n|:\uFF1A\s]\s*\*\*)[ \t]+([A-Za-z\u0600-\u06FF][^\n]*)',
         r'\1\n\n\2',
         text,
         flags=re.MULTILINE
@@ -95826,12 +95828,18 @@ def _repair_and_revalidate(content: str, doc_type: str, lang: str) -> tuple:
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if _re_r.match(r'^#{1,4}\s+\S', ln):
+        _hm = _re_r.match(r'^(#{1,4})\s+\S', ln)
+        if _hm:
             # Check if next non-empty line is also a heading
             j = i + 1
             while j < len(lines) and not lines[j].strip():
                 j += 1
-            if j < len(lines) and _re_r.match(r'^#{1,4}\s+\S', lines[j]):
+            _nm = _re_r.match(r'^(#{1,4})\s+\S', lines[j]) if j < len(lines) else None
+            # A heading is an orphan only when the next heading is at the
+            # same or a shallower level.  A parent heading directly followed
+            # by its own sub-heading ("## 2. Purpose" then "### 2.1 ...") is
+            # a normal section opening and must be kept.
+            if _nm and len(_nm.group(1)) <= len(_hm.group(1)):
                 # Orphan heading — skip it
                 i += 1
                 continue
