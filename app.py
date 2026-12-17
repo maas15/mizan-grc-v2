@@ -96725,6 +96725,43 @@ def api_audit_latest():
 # RISK — async worker + endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _rel33_risk_native_compiler_applies(domain, lang):
+    """True when the REL3.3 risk-native compiler's model fits the request.
+
+    ``compile_risk_native_artifact`` is an Arabic ERM template builder: its
+    headings, catalogues and fallback rows are Arabic and ERM-specific, it
+    ignores ``lang``, and it drops rows it classifies as cyber-primary. Run on
+    anything else it returned an Arabic ERM document for an English request
+    and replaced a Cyber Security analysis's own risks with ERM boilerplate.
+    """
+    try:
+        from release_engine_v3.domain_codes import normalize_domain_code
+        dcode = normalize_domain_code(str(domain or ''), default='')
+    except Exception:  # noqa: BLE001
+        dcode = ''
+    return dcode == 'erm' and str(lang or '').strip().lower().startswith('ar')
+
+
+def _risk_analysis_has_risk_native_content(content):
+    """True when the text has a risk register or a treatment section.
+
+    Uses the same section classifier as the risk export path, so "saved"
+    and "exportable" agree on what a risk analysis is. Strategy-only or
+    unstructured output has neither section.
+    """
+    try:
+        from release_engine_v3.rel33_risk_artifact import _split_risk_markdown
+        sections = _split_risk_markdown(str(content or ''))
+    except Exception:  # noqa: BLE001
+        return False
+    for key in ('register', 'treatments'):
+        body = str(sections.get(key) or '')
+        # More than the heading line itself.
+        if len([ln for ln in body.splitlines() if ln.strip()]) >= 2:
+            return True
+    return False
+
+
 def _run_risk_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save risk analysis."""
     try:
@@ -96767,20 +96804,29 @@ def _run_risk_generation_task(task_id, user_id, data):
             from release_engine_v3.rel33_risk_native_compiler import (
                 compile_risk_native_artifact,
             )
-            _rc = compile_risk_native_artifact(
-                content,
-                domain=domain,
-                document_type='risk',
-                lang=lang,
-                context={
-                    'asset': asset, 'threat': threat, 'category': category,
-                    'risk_level': risk_level,
-                    'org_name': data.get('org_name', ''),
-                    'sector': data.get('sector', ''),
-                },
-                route='generate-risk-async',
-                emit=True,
-            )
+            if _rel33_risk_native_compiler_applies(domain, lang):
+                _rc = compile_risk_native_artifact(
+                    content,
+                    domain=domain,
+                    document_type='risk',
+                    lang=lang,
+                    context={
+                        'asset': asset, 'threat': threat, 'category': category,
+                        'risk_level': risk_level,
+                        'org_name': data.get('org_name', ''),
+                        'sector': data.get('sector', ''),
+                    },
+                    route='generate-risk-async',
+                    emit=True,
+                )
+            else:
+                # Outside Arabic ERM the compiler has no model: keep the
+                # analysis. The generation contract and the domain isolation
+                # gate below still run on it and still fail closed.
+                print('[RISK-ASYNC] rel33_risk_native_compiler=SKIPPED '
+                      f'reason=outside_arabic_erm domain={domain!r} '
+                      f'lang={lang!r}', flush=True)
+                _rc = {'compiler_passed': True, 'content': content}
             if data.get('rel33_debug_export_evidence'):
                 _rc_diag_echo = _rc.get('diag')
             if not _rc.get('compiler_passed'):
@@ -96836,7 +96882,22 @@ def _run_risk_generation_task(task_id, user_id, data):
             except Exception:  # noqa: BLE001
                 _gc_diag_echo = None
             if _gc.get('contract_passed'):
-                _repaired = _gc.get('content') or content
+                # ``or content`` here restored the ORIGINAL text whenever the
+                # contract's repair emptied it. A strategy-only response
+                # ("## Vision", "## Strategic Pillars") has every section
+                # removed, so the repaired text is '' and the strategy was
+                # saved as a risk analysis. Use the repaired text as-is and
+                # require risk-native content before saving.
+                _gc_content = _gc.get('content')
+                _repaired = content if _gc_content is None else _gc_content
+                if not _risk_analysis_has_risk_native_content(_repaired):
+                    print('[RISK-ASYNC] save_decision=BLOCKED '
+                          'reason=rel33_risk_generation_not_risk_native '
+                          f'repaired_chars={len(str(_repaired or ""))}',
+                          flush=True)
+                    fail_background_task(
+                        task_id, 'rel33_risk_generation_not_risk_native')
+                    return
                 if _repaired != content:
                     # Re-validate the repaired risk-native content so the saved
                     # artifact_status/score reflect the persisted document.
