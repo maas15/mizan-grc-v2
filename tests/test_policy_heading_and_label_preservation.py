@@ -112,5 +112,35 @@ class RiskPromptDateTests(unittest.TestCase):
         self.assertIn(datetime.now().strftime('%Y-%m'), p)
 
 
+class LegendLineTests(unittest.TestCase):
+    """A RACI legend uses pipes as separators and must stay one prose line."""
+
+    LEGEND = "*R = Responsible | A = Accountable | C = Consulted | I = Informed*"
+
+    def test_legend_is_not_split_into_a_table(self):
+        md = ("| Activity | CCO |\n|---|---|\n| Reporting | R |\n\n"
+              + self.LEGEND + "\n\n## 7. Compliance\n\nText.\n")
+        self.assertIn(self.LEGEND, mizan.ensure_markdown_formatting(md))
+
+    def test_arabic_legend_is_not_split(self):
+        leg = "R = مسؤول | A = مساءل | C = مستشار | I = مُبلَّغ"
+        self.assertIn(leg, mizan.ensure_markdown_formatting("نص.\n\n" + leg + "\n\nنص.\n"))
+
+    def test_text_followed_by_inline_table_is_still_split(self):
+        md = "Immediate Actions : | Step | Action | Owner |\n"
+        out = mizan.ensure_markdown_formatting(md)
+        self.assertRegex(out, r"Immediate Actions :\n\n\| ?Step")
+
+    def test_preview_rule_skips_legend(self):
+        import re as _re
+        with open(os.path.join(ROOT, 'templates', 'domain.html'), encoding='utf-8') as fh:
+            src = fh.read()
+        i = src.index('/* Fix orphaned pipe rows missing leading pipe */')
+        pat = _re.search(r"t=t\.replace\(/(.+)/gm,'\| \$1 \| \$2'\);", src[i:].split('\n')[1]).group(1)
+        rx = _re.compile(pat.replace('\\u0600-\\u06FF', '\u0600-\u06FF'), _re.M)
+        leg = "R = Responsible | A = Accountable | C = Consulted | I = Informed"
+        self.assertEqual(rx.sub(r'| \1 | \2', leg), leg)
+
+
 if __name__ == '__main__':
     unittest.main()
