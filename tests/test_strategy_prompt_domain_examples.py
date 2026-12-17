@@ -64,14 +64,25 @@ class StrategyPromptExampleTests(unittest.TestCase):
         self.assertEqual(len(seen), 1, 'the main AI call must be reached')
         return seen[0]
 
-    def test_no_forbidden_term_reaches_the_model(self):
+    def test_forbidden_terms_remain_only_in_prohibitions(self):
         for domain, fw in CASES:
             for lang in ('en', 'ar'):
                 with self.subTest(domain=domain, lang=lang):
-                    prompt = self._prompt(domain, fw, lang).lower()
+                    prompt = self._prompt(domain, fw, lang)
                     ctx = app_mod.get_strategy_domain_context(domain, lang, fw)
-                    left = [t for t in ctx['forbidden_terms'] if t.lower() in prompt]
+                    left = [
+                        (t, ln[:80]) for ln in prompt.split('\n')
+                        if not app_mod._PROMPT_PROHIBITION_LINE_RE.search(ln)
+                        for t in ctx['forbidden_terms'] if t.lower() in ln.lower()]
                     self.assertEqual(left, [])
+
+    def test_prohibition_sentence_is_left_verbatim(self):
+        en = self._prompt(*CASES[0], 'en')
+        self.assertIn('Do NOT mention CISO, Cybersecurity Department, SOC, or '
+                      'cybersecurity gaps as fixes.', en)
+        ar = self._prompt('Data Management', CASES[1][1], 'ar')
+        self.assertIn('لا تذكر CISO أو إدارة الأمن السيبراني أو SOC أو CSIRT.', ar)
+        self.assertNotIn('إدارة إدارة البيانات', ar)
 
     def test_selected_framework_replaces_the_cyber_framework_example(self):
         prompt = self._prompt(*CASES[0], 'en')
@@ -101,6 +112,15 @@ class NeutralizeUnitTests(unittest.TestCase):
             out, "Deploy monitoring function, monitoring tooling and a "
                  "Information Security Lead office. Associate members; federal use.")
         self.assertEqual(sorted(terms), ['CISO', 'EDR', 'SOC'])
+
+    def test_prohibition_lines_are_not_rewritten(self):
+        ctx = {'forbidden_terms': [' SOC ', 'CISO'], 'selected_frameworks': []}
+        text = ("DOMAIN ISOLATION: Do NOT mention CISO or SOC here.\n"
+                "| 2 | Deploy SOC | owned by the CISO |")
+        out, _ = app_mod._neutralize_cross_domain_prompt_examples(text, ctx, 'en')
+        first, second = out.split('\n')
+        self.assertEqual(first, "DOMAIN ISOLATION: Do NOT mention CISO or SOC here.")
+        self.assertEqual(second, "| 2 | Deploy monitoring function | owned by the Information Security Lead |")
 
     def test_no_context_is_a_no_op(self):
         self.assertEqual(

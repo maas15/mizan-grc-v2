@@ -16597,6 +16597,14 @@ _PROMPT_CROSS_DOMAIN_NEUTRAL = {
 }
 
 
+# Lines that PROHIBIT terms must keep them verbatim: rewriting "Do NOT mention
+# CISO, SOC" would prohibit the neutral wording the examples now use (or, in
+# Arabic Data Management, the document's own domain).
+_PROMPT_PROHIBITION_LINE_RE = re.compile(
+    r'DOMAIN ISOLATION|Do NOT mention|Forbidden terms|'
+    r'عزل المجال|لا تذكر|المصطلحات المحظورة')
+
+
 def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
     """Remove the domain's own forbidden terms from the strategy prompt.
 
@@ -16607,7 +16615,8 @@ def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
     those same terms are forbidden in the output, so the model was instructed
     to write what the domain-isolation gate then rejected. Each forbidden term
     is replaced by neutral wording; a framework name becomes the framework the
-    user selected. Returns ``(prompt, replaced_terms)``.
+    user selected. Lines that prohibit terms (the DOMAIN ISOLATION sentence)
+    are left exactly as written. Returns ``(prompt, replaced_terms)``.
     """
     if not prompt or not isinstance(domain_context, dict):
         return prompt, []
@@ -16622,10 +16631,12 @@ def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
     terms = sorted({(t or '') for t in (domain_context.get('forbidden_terms') or [])
                     if (t or '').strip()}, key=lambda t: -len(t.strip()))
     replaced = []
+    lines = prompt.split('\n')
+    editable = [not _PROMPT_PROHIBITION_LINE_RE.search(ln) for ln in lines]
     for term in terms:
         core = term.strip()
         key = core.lower()
-        if key not in prompt.lower():
+        if not any(ok and key in ln.lower() for ln, ok in zip(lines, editable)):
             continue
         if key in _PROMPT_CROSS_DOMAIN_NEUTRAL:
             repl = _PROMPT_CROSS_DOMAIN_NEUTRAL[key][1 if is_ar else 0]
@@ -16639,11 +16650,17 @@ def _neutralize_cross_domain_prompt_examples(prompt, domain_context, lang='en'):
             pattern = r'(?<![A-Za-z0-9])' + re.escape(core) + r'(?![A-Za-z0-9])'
         else:
             pattern = re.escape(core)
-        new_prompt, n = re.subn(pattern, lambda _m: repl, prompt, flags=re.IGNORECASE)
-        if n:
-            prompt = new_prompt
+        total = 0
+        for i, ln in enumerate(lines):
+            if not editable[i]:
+                continue
+            new_ln, n = re.subn(pattern, lambda _m: repl, ln, flags=re.IGNORECASE)
+            if n:
+                lines[i] = new_ln
+                total += n
+        if total:
             replaced.append(core)
-    return prompt, replaced
+    return '\n'.join(lines), replaced
 
 
 # Advisory notices emitted by generate_ai_content()/generate_simulation_content()
