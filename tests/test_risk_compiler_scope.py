@@ -205,6 +205,52 @@ class RiskWorkerTests(unittest.TestCase):
         con.close()
         self.assertEqual(before, after)
 
+    def _risk_rows(self):
+        con = sqlite3.connect(os.environ['DATABASE_PATH'])
+        n = con.execute('select count(*) from risks').fetchone()[0]
+        con.close()
+        return n
+
+    def test_strategy_only_output_is_refused_in_the_cyber_domain(self):
+        # The cyber domain is exempt from the isolation gate's content
+        # checks, and the generation contract "passes" a strategy-only
+        # response by removing every section. The worker must not fall back
+        # to the original text.
+        cases = (
+            ('en', '## Vision\n\nBe the most secure bank.\n\n'
+                   '## Strategic Pillars\n\n| # | Pillar |\n|---|---|\n'
+                   '| 1 | Governance |\n'),
+            ('ar', STRATEGY_SHAPED_AR),
+        )
+        for i, (lang, content) in enumerate(cases):
+            with self.subTest(lang=lang):
+                before = self._risk_rows()
+                task, _result, compiler_calls = self._run(
+                    content, 'Cyber Security', lang, f'scope-strat-cyber-{i}')
+                self.assertEqual(compiler_calls, 0)
+                self.assertEqual(task['status'], 'error', dict(task))
+                self.assertEqual(self._risk_rows(), before)
+
+    def test_unstructured_output_is_refused(self):
+        before = self._risk_rows()
+        task, _result, _calls = self._run(
+            'Ransomware is a serious threat and should be addressed.',
+            'Cyber Security', 'en', 'scope-unstructured')
+        self.assertEqual(task['status'], 'error', dict(task))
+        self.assertEqual(task['error'], 'rel33_risk_generation_not_risk_native')
+        self.assertEqual(self._risk_rows(), before)
+
+    def test_risk_native_predicate(self):
+        f = app_mod._risk_analysis_has_risk_native_content
+        self.assertTrue(f(CYBER_EN))
+        self.assertTrue(f(CYBER_AR))
+        self.assertTrue(f(SUPPLIER_EN))
+        self.assertTrue(f('## Treatment Plan\n\n| a |\n|---|\n| b |\n'))
+        for bad in ('', None, 'plain text', STRATEGY_SHAPED_AR,
+                    '## Vision\n\ntext\n', '## Risk Register\n',
+                    '## Scenario Description\n\nOnly a scenario.\n'):
+            self.assertFalse(f(bad), bad)
+
     def test_cyber_content_in_non_cyber_domain_is_still_refused(self):
         task, result, compiler_calls = self._run(
             CYBER_EN, 'Data Management', 'en', 'scope-contam')
