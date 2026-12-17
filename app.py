@@ -15291,6 +15291,12 @@ def ensure_markdown_formatting(text):
     # "Gap #1 Implementation Guide: ... Immediate Actions : | Step | Action | Owner |"
     def _split_text_from_table(m):
         t, tbl = m.group(1), m.group(2)
+        # A legend such as "*R = Responsible | A = Accountable | C = Consulted |
+        # I = Informed*" uses pipes as separators; it is prose, not a table.
+        _segs = [x.strip(' *_') for x in m.group(0).split('|') if x.strip(' *_')]
+        if len(_segs) >= 2 and all(
+                re.match(r'^[^\W\d_]{1,4}\s*=\s*\S', x) for x in _segs):
+            return m.group(0)
         if tbl.count('|') >= 3:
             return t.rstrip() + '\n\n' + tbl.strip()
         return m.group(0)
@@ -15372,11 +15378,11 @@ def ensure_markdown_formatting(text):
     # Handle: "Confidence Score:** 78%" → "**Confidence Score:** 78%"
     text = re.sub(r'^([A-Za-z\u0600-\u06FF][\w\s]+:)\*\*(\s+\d)', r'**\1**\2', text, flags=re.MULTILINE)
     # Handle: "**Score Justification:" → "**Score Justification:**"
-    text = re.sub(r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?!\*)', r'**\1:**', text, flags=re.MULTILINE)
+    text = re.sub(r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?!\*)(?![^\n]*\*\*[ \t]*$)', r'**\1:**', text, flags=re.MULTILINE)
     # Handle unclosed **: "**Label: paragraph text" (opening ** but no closing ** before text)
     # Insert closing ** immediately after the colon so inline bold split works correctly.
     text = re.sub(
-        r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):\s*([^*\n][^\n]{10,})',
+        r'^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?![^\n]*\*\*[ \t]*$)\s*([^*\n][^\n]{10,})',
         r'**\1:** \2',
         text,
         flags=re.MULTILINE
