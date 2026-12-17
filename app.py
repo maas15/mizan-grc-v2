@@ -91692,6 +91692,7 @@ def admin_dashboard():
     # Get ALL users with activity counts
     recent_users = conn.execute('''
         SELECT u.id, u.username, u.email, u.role, u.is_active, u.created_at, u.last_login,
+            COALESCE(u.token_usage, 0) as token_usage, u.token_limit as token_limit,
             (SELECT COUNT(*) FROM strategies WHERE user_id = u.id) as strategy_count,
             (SELECT COUNT(*) FROM policies WHERE user_id = u.id) as policy_count,
             (SELECT COUNT(*) FROM audits WHERE user_id = u.id) as audit_count,
@@ -91728,6 +91729,7 @@ def admin_dashboard():
                           domains_audits=domains_audits,
                           domains_risks=domains_risks,
                           recent_users=recent_users,
+                          token_limit_default=TOKEN_LIMIT_DEFAULT,
                           docs_per_day=docs_per_day,
                           benchmarks=benchmarks,
                           smtp_configured=bool(config.SMTP_USERNAME and config.SMTP_PASSWORD),
@@ -91777,6 +91779,40 @@ def toggle_user(user_id):
         conn.execute('UPDATE users SET is_active = ? WHERE id = ?', (new_status, user_id))
         conn.commit()
     return redirect(url_for('admin_dashboard'))
+
+TOKEN_LIMIT_ADMIN_MAX = 1_000_000_000
+
+
+@app.route('/admin/set-token-limit/<int:user_id>', methods=['POST'])
+@admin_required
+def admin_set_token_limit(user_id):
+    """Set a user's token limit from the admin dashboard.
+
+    The usage counter is left alone unless "reset usage" is ticked, so raising
+    a limit does not erase the record of what the user has consumed.
+    """
+    raw = (request.form.get('new_limit') or '').replace(',', '').strip()
+    try:
+        new_limit = int(raw)
+    except (TypeError, ValueError):
+        new_limit = 0
+    if not 1 <= new_limit <= TOKEN_LIMIT_ADMIN_MAX:
+        return redirect(url_for('admin_dashboard'))
+    reset_usage = request.form.get('reset_usage') in ('1', 'on', 'true')
+    conn = get_db()
+    row = conn.execute('SELECT id FROM users WHERE id = ?', (user_id,)).fetchone()
+    if not row:
+        return redirect(url_for('admin_dashboard'))
+    if reset_usage:
+        conn.execute('UPDATE users SET token_limit = ?, token_usage = 0 WHERE id = ?',
+                     (new_limit, user_id))
+    else:
+        conn.execute('UPDATE users SET token_limit = ? WHERE id = ?', (new_limit, user_id))
+    conn.commit()
+    log_action(session['user_id'], 'set_token_limit',
+               {'target_user': user_id, 'new_limit': new_limit, 'reset_usage': reset_usage})
+    return redirect(url_for('admin_dashboard'))
+
 
 @app.route('/admin/delete-user/<int:user_id>', methods=['POST'])
 @admin_required
