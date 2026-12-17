@@ -179,18 +179,51 @@ const Toast = {
         };
 
         toast.style.background = colors[type] || colors.info;
-        toast.innerHTML = `<span>${icons[type] || icons.info}</span> ${message}`;
+        // The message is set as text, never as HTML: server error strings
+        // can carry generated document content.
+        const icon = document.createElement('span');
+        icon.textContent = icons[type] || icons.info;
+        const body = document.createElement('span');
+        body.className = 'toast-message';
+        body.textContent = String(message == null ? '' : message);
+        toast.appendChild(icon);
+        toast.appendChild(body);
+
+        const dismiss = () => {
+            if (toast.dataset.closing) return;
+            toast.dataset.closing = '1';
+            toast.style.animation = 'slideOut 0.3s ease';
+            setTimeout(() => toast.remove(), 300);
+        };
+
+        if (duration === 0) {
+            // A polling loop can report the same failure repeatedly: show it
+            // once, and keep at most four sticky toasts on screen.
+            const sticky = Array.from(this.container.querySelectorAll('.toast[role="alert"]'));
+            if (sticky.some(t => t.querySelector('.toast-message').textContent === body.textContent)) return null;
+            while (sticky.length >= 4) sticky.shift().remove();
+            // Sticky: stays until the user closes it.
+            toast.setAttribute('role', 'alert');
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.className = 'toast-close';
+            close.setAttribute('aria-label', 'Close');
+            close.textContent = '\u00D7';
+            close.style.cssText = 'margin-inline-start:auto;background:none;border:0;color:inherit;font-size:18px;line-height:1;cursor:pointer;';
+            close.addEventListener('click', dismiss);
+            toast.appendChild(close);
+        }
 
         this.container.appendChild(toast);
 
-        setTimeout(() => {
-            toast.style.animation = 'slideOut 0.3s ease';
-            setTimeout(() => toast.remove(), 300);
-        }, duration);
+        if (duration > 0) setTimeout(dismiss, duration);
+        return toast;
     },
 
     success(message) { this.show(message, 'success'); },
-    error(message) { this.show(message, 'error'); },
+    // Errors used to vanish after 3 seconds, so a generation that failed after
+    // several minutes left no trace on the page. They now stay until closed.
+    error(message) { this.show(message, 'error', 0); },
     warning(message) { this.show(message, 'warning'); },
     info(message) { this.show(message, 'info'); }
 };
