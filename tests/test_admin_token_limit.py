@@ -28,22 +28,29 @@ class AdminTokenLimitTests(unittest.TestCase):
         app_mod.app.config['WTF_CSRF_ENABLED'] = False
         with app_mod.app.app_context():
             conn = app_mod.get_db()
-            conn.execute("DELETE FROM users WHERE username = 'quota_user'")
+            conn.execute("DELETE FROM users WHERE username = 'admin_token_limit_user'")
             conn.execute(
                 "INSERT INTO users (username, email, password_hash, role, is_active, "
                 "token_usage, token_limit) VALUES "
-                "('quota_user', 'q@example.test', 'x', 'user', 1, 2097550, 2081000)")
+                "('admin_token_limit_user', 'q@example.test', 'x', 'user', 1, 2097550, 2081000)")
             conn.commit()
             cls.uid = conn.execute(
-                "SELECT id FROM users WHERE username = 'quota_user'").fetchone()[0]
+                "SELECT id FROM users WHERE username = 'admin_token_limit_user'").fetchone()[0]
             cls.admin_id = conn.execute(
                 "SELECT id FROM users WHERE role = 'admin' LIMIT 1").fetchone()[0]
+
+    @classmethod
+    def tearDownClass(cls):
+        with app_mod.app.app_context():
+            conn = app_mod.get_db()
+            conn.execute("DELETE FROM users WHERE username = 'admin_token_limit_user'")
+            conn.commit()
 
     def _client(self, role='admin'):
         c = app_mod.app.test_client()
         with c.session_transaction() as s:
             s['user_id'] = self.admin_id if role == 'admin' else self.uid
-            s['username'] = 'admin' if role == 'admin' else 'quota_user'
+            s['username'] = 'admin' if role == 'admin' else 'admin_token_limit_user'
             s['role'] = role
         return c
 
