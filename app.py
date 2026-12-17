@@ -1072,20 +1072,123 @@ def validate_password(password):
 # Simple rate limiting (in-memory, resets on restart)
 rate_limit_store = {}
 
+_RATE_LIMIT_MAX_KEYS = 20000
+_RATE_LIMIT_MAX_AGE_SECONDS = 3600
+_RATE_LIMIT_PRUNE_INTERVAL_SECONDS = 60
+_rate_limit_last_prune = [None]
+
+
+def _rate_limit_prune(now):
+    """Bound the store. Keys include client-supplied values (IP header,
+    username), so an attacker varying them could otherwise grow it forever.
+
+    The scan is O(n), so it runs at most once per
+    ``_RATE_LIMIT_PRUNE_INTERVAL_SECONDS`` and only while the store is over
+    its cap: a full store must not make every rate-limit check pay for a scan
+    (that would turn the bound itself into a way to slow sign-in down). When
+    dropping stale keys is not enough, the oldest keys are evicted so the
+    store returns to the cap.
+    """
+    if len(rate_limit_store) <= _RATE_LIMIT_MAX_KEYS:
+        return
+    last = _rate_limit_last_prune[0]
+    if last is not None and 0 <= (
+            now - last).total_seconds() < _RATE_LIMIT_PRUNE_INTERVAL_SECONDS:
+        return
+    _rate_limit_last_prune[0] = now
+    for k in list(rate_limit_store.keys()):
+        entries = rate_limit_store.get(k) or []
+        if not entries or (
+                now - entries[-1]).total_seconds() >= _RATE_LIMIT_MAX_AGE_SECONDS:
+            rate_limit_store.pop(k, None)
+    overflow = len(rate_limit_store) - _RATE_LIMIT_MAX_KEYS
+    if overflow > 0:
+        from itertools import islice
+        for k in list(islice(rate_limit_store, overflow)):
+            rate_limit_store.pop(k, None)
+
+
 def check_rate_limit(key, max_requests=10, window_seconds=60):
     """Check if request is within rate limit."""
     now = datetime.now()
+    _rate_limit_prune(now)
     if key not in rate_limit_store:
         rate_limit_store[key] = []
     
-    # Remove old entries
-    rate_limit_store[key] = [t for t in rate_limit_store[key] if (now - t).seconds < window_seconds]
+    # Remove old entries. total_seconds(), not .seconds: .seconds is only the
+    # seconds component, so an entry a day and ten seconds old looked fresh.
+    rate_limit_store[key] = [t for t in rate_limit_store[key] if (now - t).total_seconds() < window_seconds]
     
     if len(rate_limit_store[key]) >= max_requests:
         return False
     
     rate_limit_store[key].append(now)
     return True
+
+
+def _client_ip():
+    """Client address used as a rate-limit key.
+
+    X-Forwarded-For is a list that every hop appends to, and the client
+    controls whatever it sent itself. Which entry is trustworthy depends on
+    how many proxies sit in front of the app, so it is configurable:
+
+      TRUSTED_PROXY_HOPS=N  (N >= 1) -> the N-th entry from the right, i.e.
+                             the address recorded by the outermost trusted
+                             proxy. Not spoofable when N is correct.
+      unset / 0             -> the first entry (previous behaviour of the
+                             generation limiter). A client can vary this, so
+                             per-IP limits are best-effort in this mode.
+
+    The login limiter does not rely on this alone: see the per-username
+    failed-attempt limit in login().
+    """
+    remote = request.remote_addr or 'unknown'
+    raw = request.headers.get('X-Forwarded-For', '') or ''
+    parts = [p.strip() for p in raw.split(',') if p.strip()]
+    if not parts:
+        return remote
+    try:
+        hops = int(os.environ.get('TRUSTED_PROXY_HOPS', '0') or 0)
+    except ValueError:
+        hops = 0
+    if hops >= 1:
+        return parts[-hops] if hops <= len(parts) else parts[0]
+    return parts[0]
+
+
+# Failed sign-ins per username, independent of the client address. This is
+# the control that actually bounds password guessing against one account: an
+# attacker can change the address they appear to come from, but not the
+# account they are attacking.
+LOGIN_FAILURE_LIMIT = 10
+LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
+
+
+def _login_failure_key(username):
+    return 'loginfail_' + str(username or '').strip().lower()[:150]
+
+
+def _login_failures_exceeded(username):
+    now = datetime.now()
+    key = _login_failure_key(username)
+    recent = [t for t in rate_limit_store.get(key, [])
+              if (now - t).total_seconds() < LOGIN_FAILURE_WINDOW_SECONDS]
+    if recent:
+        rate_limit_store[key] = recent
+    else:
+        rate_limit_store.pop(key, None)
+    return len(recent) >= LOGIN_FAILURE_LIMIT
+
+
+def _record_login_failure(username):
+    now = datetime.now()
+    _rate_limit_prune(now)
+    rate_limit_store.setdefault(_login_failure_key(username), []).append(now)
+
+
+def _clear_login_failures(username):
+    rate_limit_store.pop(_login_failure_key(username), None)
 
 
 def check_generation_rate_limit(route_label):
@@ -1105,8 +1208,7 @@ def check_generation_rate_limit(route_label):
     if os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('TESTING'):
         return True, 0
     user_id = session.get('user_id') or 0
-    ip = (request.headers.get('X-Forwarded-For', '') or
-          request.remote_addr or 'unknown').split(',')[0].strip()
+    ip = _client_ip()
     key = f'gen:{route_label}:{user_id}:{ip}'
     if not check_rate_limit(key, max_requests=6, window_seconds=300):
         print(f'[RATE-LIMIT] hit route={route_label} user={user_id} '
@@ -16567,7 +16669,7 @@ def login():
     
     if request.method == 'POST':
         # Rate limiting - 5 attempts per minute per IP
-        client_ip = request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
+        client_ip = _client_ip()
         if not check_rate_limit(f'login_{client_ip}', max_requests=5, window_seconds=60):
             flash('Too many login attempts. Please wait a minute.', 'error')
             return render_template('login.html', txt=txt, lang=lang, config=config, is_rtl=(lang == 'ar'))
@@ -16579,11 +16681,21 @@ def login():
         if not validate_username(username):
             flash('Invalid username format', 'error')
             return render_template('login.html', txt=txt, lang=lang, config=config, is_rtl=(lang == 'ar'))
+
+        # Per-username failed-attempt limit. Checked before the password so a
+        # correct guess made while the account is throttled is not accepted,
+        # and applied to unknown usernames too so it does not reveal which
+        # accounts exist.
+        if _login_failures_exceeded(username):
+            flash('Too many failed sign-in attempts for this account. '
+                  'Please wait 15 minutes and try again.', 'error')
+            return render_template('login.html', txt=txt, lang=lang, config=config, is_rtl=(lang == 'ar'))
         
         conn = get_db()
         user = conn.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
         
         if user and verify_password(password, user['password_hash']):
+            _clear_login_failures(username)
             # Check if user is active
             if user['is_active'] == 0:
                 flash('Account is deactivated. Contact admin.', 'error')
@@ -16607,6 +16719,7 @@ def login():
                 return redirect(url_for('admin_dashboard'))
             return redirect(url_for('dashboard'))
         else:
+            _record_login_failure(username)
             flash('Invalid username or password', 'error')
     
     return render_template('login.html', 
@@ -16626,7 +16739,7 @@ def register():
         return redirect(reg_url)
     
     # Rate limiting - 3 registration attempts per minute per IP
-    client_ip = request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
+    client_ip = _client_ip()
     if not check_rate_limit(f'register_{client_ip}', max_requests=3, window_seconds=60):
         flash('Too many registration attempts. Please wait.', 'error')
         return redirect(reg_url)
