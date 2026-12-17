@@ -1074,20 +1074,37 @@ rate_limit_store = {}
 
 _RATE_LIMIT_MAX_KEYS = 20000
 _RATE_LIMIT_MAX_AGE_SECONDS = 3600
+_RATE_LIMIT_PRUNE_INTERVAL_SECONDS = 60
+_rate_limit_last_prune = [None]
 
 
 def _rate_limit_prune(now):
-    """Drop keys with no recent entry once the store grows large.
+    """Bound the store. Keys include client-supplied values (IP header,
+    username), so an attacker varying them could otherwise grow it forever.
 
-    Keys include client-supplied values (IP header, username), so without a
-    bound an attacker varying them could grow the store without limit.
+    The scan is O(n), so it runs at most once per
+    ``_RATE_LIMIT_PRUNE_INTERVAL_SECONDS`` and only while the store is over
+    its cap: a full store must not make every rate-limit check pay for a scan
+    (that would turn the bound itself into a way to slow sign-in down). When
+    dropping stale keys is not enough, the oldest keys are evicted so the
+    store returns to the cap.
     """
     if len(rate_limit_store) <= _RATE_LIMIT_MAX_KEYS:
         return
+    last = _rate_limit_last_prune[0]
+    if last is not None and 0 <= (
+            now - last).total_seconds() < _RATE_LIMIT_PRUNE_INTERVAL_SECONDS:
+        return
+    _rate_limit_last_prune[0] = now
     for k in list(rate_limit_store.keys()):
         entries = rate_limit_store.get(k) or []
         if not entries or (
                 now - entries[-1]).total_seconds() >= _RATE_LIMIT_MAX_AGE_SECONDS:
+            rate_limit_store.pop(k, None)
+    overflow = len(rate_limit_store) - _RATE_LIMIT_MAX_KEYS
+    if overflow > 0:
+        from itertools import islice
+        for k in list(islice(rate_limit_store, overflow)):
             rate_limit_store.pop(k, None)
 
 

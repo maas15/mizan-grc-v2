@@ -49,6 +49,7 @@ class _Base(unittest.TestCase):
 
     def setUp(self):
         app_mod.rate_limit_store.clear()
+        app_mod._rate_limit_last_prune[0] = None
         os.environ.pop('TRUSTED_PROXY_HOPS', None)
         self.client = app_mod.app.test_client()
         self._n = 0
@@ -196,6 +197,56 @@ class RateLimitStoreTests(_Base):
         self.assertLess(len(app_mod.rate_limit_store), 10)
         self.assertIn('fresh', app_mod.rate_limit_store)
         self.assertIn('new', app_mod.rate_limit_store)
+
+    def test_full_store_of_recent_keys_is_not_rescanned_on_every_check(self):
+        # Review finding: with more than the cap of *recent* keys nothing is
+        # stale, so a scan per check did O(n) work and removed nothing.
+        now = datetime.now()
+        for i in range(app_mod._RATE_LIMIT_MAX_KEYS + 500):
+            app_mod.rate_limit_store[f'recent{i}'] = [now]
+        scans = {'n': 0}
+
+        class _CountingStore(dict):
+            def keys(self):
+                scans['n'] += 1
+                return super().keys()
+        counting = _CountingStore(app_mod.rate_limit_store)
+        orig = app_mod.rate_limit_store
+        app_mod.rate_limit_store = counting
+        try:
+            for i in range(200):
+                app_mod.check_rate_limit(f'client{i}', 5, 60)
+                app_mod._record_login_failure(f'user{i}')
+        finally:
+            app_mod.rate_limit_store = orig
+        self.assertEqual(scans['n'], 1)
+
+    def test_recent_keys_over_the_cap_are_evicted_oldest_first(self):
+        now = datetime.now()
+        for i in range(app_mod._RATE_LIMIT_MAX_KEYS + 500):
+            app_mod.rate_limit_store[f'recent{i}'] = [now]
+        app_mod.check_rate_limit('newest', 5, 60)
+        self.assertLessEqual(
+            len(app_mod.rate_limit_store), app_mod._RATE_LIMIT_MAX_KEYS + 1)
+        self.assertNotIn('recent0', app_mod.rate_limit_store)
+        self.assertIn(
+            f'recent{app_mod._RATE_LIMIT_MAX_KEYS + 499}',
+            app_mod.rate_limit_store)
+        self.assertIn('newest', app_mod.rate_limit_store)
+
+    def test_prune_runs_again_after_the_interval(self):
+        stale = datetime.now() - timedelta(
+            seconds=app_mod._RATE_LIMIT_MAX_AGE_SECONDS + 60)
+        app_mod._rate_limit_last_prune[0] = datetime.now() - timedelta(
+            seconds=app_mod._RATE_LIMIT_PRUNE_INTERVAL_SECONDS + 1)
+        for i in range(app_mod._RATE_LIMIT_MAX_KEYS + 50):
+            app_mod.rate_limit_store[f'stale{i}'] = [stale]
+        app_mod.check_rate_limit('k', 5, 60)
+        self.assertLess(len(app_mod.rate_limit_store), 10)
+
+    def test_small_store_is_never_scanned(self):
+        app_mod.check_rate_limit('a', 5, 60)
+        self.assertIsNone(app_mod._rate_limit_last_prune[0])
 
 
 if __name__ == '__main__':
