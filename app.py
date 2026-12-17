@@ -59408,7 +59408,10 @@ def ai_repair_strategy_section(
     """Repair a single failed strategy section via the configured AI provider.
 
     Architectural rules (problem statement PART 3):
-      * One AI call per failed section (no retry loop).
+      * One AI call per failed section. The single exception is one
+        corrective retry when the answer contains cross-domain terms: the
+        offending terms are named and the section is requested again. A
+        second contaminated answer still raises ``RepairError``.
       * Domain context (forbidden_terms, allowed_capabilities, role_vocab)
         is injected into the prompt.
       * Output is Markdown only — HTML, JSON, and trace comments are stripped.
@@ -60781,62 +60784,85 @@ def ai_repair_strategy_section(
 
     # ── Single AI call (content_type='strategy' makes generate_ai_content
     #    raise RuntimeError when no provider is configured, as required) ─────
-    try:
-        raw = generate_ai_content(prompt, language=("ar" if is_ar else "en"),
-                                  task_type="generate", content_type="strategy")
-    except ProviderTimeoutError as _pte:
-        # PR-5B.8C: convert provider timeouts to a RepairError tagged with
-        # ``section`` so the existing ``except RepairError`` branches in
-        # production callers route through ``_mark_synth_failed`` (PR-5B.5F1
-        # / 5B.6D.1 / 5B.6E plumbing).  Sanitized message only.
-        _re = RepairError(
-            f"ai_repair[{section_key}]: provider timed out after "
-            f"{_pte.timeout_seconds}s ({_pte.provider})"
-        )
-        setattr(_re, 'section', section_key)
-        raise _re from None
-    except RuntimeError as _e:
-        # Re-wrap as RepairError so the caller can distinguish "AI failure"
-        # from other deterministic errors.
-        _re = RepairError(f"ai_repair[{section_key}]: AI provider unavailable — {_e}")
-        setattr(_re, 'section', section_key)
-        raise _re
-    except Exception as _e:  # noqa: BLE001 — defensive
-        _re = RepairError(f"ai_repair[{section_key}]: AI call failed — {_e}")
-        setattr(_re, 'section', section_key)
-        raise _re
+    def _invoke_repair(_prompt):
+        try:
+            return generate_ai_content(_prompt, language=("ar" if is_ar else "en"),
+                                      task_type="generate", content_type="strategy")
+        except ProviderTimeoutError as _pte:
+            # PR-5B.8C: convert provider timeouts to a RepairError tagged with
+            # ``section`` so the existing ``except RepairError`` branches in
+            # production callers route through ``_mark_synth_failed`` (PR-5B.5F1
+            # / 5B.6D.1 / 5B.6E plumbing).  Sanitized message only.
+            _re = RepairError(
+                f"ai_repair[{section_key}]: provider timed out after "
+                f"{_pte.timeout_seconds}s ({_pte.provider})"
+            )
+            setattr(_re, 'section', section_key)
+            raise _re from None
+        except RuntimeError as _e:
+            # Re-wrap as RepairError so the caller can distinguish "AI failure"
+            # from other deterministic errors.
+            _re = RepairError(f"ai_repair[{section_key}]: AI provider unavailable — {_e}")
+            setattr(_re, 'section', section_key)
+            raise _re
+        except Exception as _e:  # noqa: BLE001 — defensive
+            _re = RepairError(f"ai_repair[{section_key}]: AI call failed — {_e}")
+            setattr(_re, 'section', section_key)
+            raise _re
 
-    cleaned = _ai_repair_strip_html_and_trace(raw or "")
-    if not cleaned or len(cleaned) < 40:
-        raise RepairError(
-            f"ai_repair[{section_key}]: AI returned empty/insufficient content"
-        )
-
-    # ── Validate: must contain own heading, must not contain other-section
-    #    headings, must respect domain forbidden terms ─────────────────────────
-    own_head = _AI_REPAIR_SECTION_HEADINGS[section_key]["ar" if is_ar else "en"]
-    if own_head.split(".")[0].strip() not in cleaned and own_head not in cleaned:
-        # Be lenient: as long as the response carries a top-level heading we
-        # accept. Strict heading enforcement is the caller's deterministic job.
-        pass
-    other_keys = [k for k in _AI_REPAIR_SECTION_HEADINGS if k != section_key]
-    for ok in other_keys:
-        other_head = _AI_REPAIR_SECTION_HEADINGS[ok]["ar" if is_ar else "en"]
-        # Only fail if a *full* heading line for another section appears.
-        if re.search(r"^\s*##\s*" + re.escape(other_head), cleaned, flags=re.MULTILINE):
+    def _clean_and_check(raw):
+        cleaned = _ai_repair_strip_html_and_trace(raw or "")
+        if not cleaned or len(cleaned) < 40:
             raise RepairError(
-                f"ai_repair[{section_key}]: response leaked into section '{ok}'"
+                f"ai_repair[{section_key}]: AI returned empty/insufficient content"
             )
 
-    # ── Domain isolation check on the AI output (best-effort, case-insensitive)
-    contaminated = []
-    cl_lc = cleaned.lower()
-    for term in forbidden:
-        t = (term or "").strip().lower()
-        if not t:
-            continue
-        if t in cl_lc:
-            contaminated.append(term)
+        # ── Validate: must contain own heading, must not contain other-section
+        #    headings, must respect domain forbidden terms ─────────────────────────
+        own_head = _AI_REPAIR_SECTION_HEADINGS[section_key]["ar" if is_ar else "en"]
+        if own_head.split(".")[0].strip() not in cleaned and own_head not in cleaned:
+            # Be lenient: as long as the response carries a top-level heading we
+            # accept. Strict heading enforcement is the caller's deterministic job.
+            pass
+        other_keys = [k for k in _AI_REPAIR_SECTION_HEADINGS if k != section_key]
+        for ok in other_keys:
+            other_head = _AI_REPAIR_SECTION_HEADINGS[ok]["ar" if is_ar else "en"]
+            # Only fail if a *full* heading line for another section appears.
+            if re.search(r"^\s*##\s*" + re.escape(other_head), cleaned, flags=re.MULTILINE):
+                raise RepairError(
+                    f"ai_repair[{section_key}]: response leaked into section '{ok}'"
+                )
+
+        # ── Domain isolation check on the AI output (best-effort, case-insensitive)
+        contaminated = []
+        cl_lc = cleaned.lower()
+        for term in forbidden:
+            t = (term or "").strip().lower()
+            if not t:
+                continue
+            if t in cl_lc:
+                contaminated.append(term)
+        return cleaned, contaminated
+
+
+    cleaned, contaminated = _clean_and_check(_invoke_repair(prompt))
+    if contaminated:
+        # One corrective retry. A single cross-domain term in a repair pass
+        # used to fail the whole strategy after several minutes of generation
+        # (staging, AI domain: [' SOC ', ' EDR'] in the pillars repair).
+        _terms = ", ".join(str(t).strip() for t in contaminated[:6])
+        print(f"[STRATEGY-DIAG] ai_repair_retry section={section_key} "
+              f"reason=cross_domain_terms terms={contaminated[:6]}", flush=True)
+        _retry_note = (
+            "\n\nتصحيح إلزامي: احتوى ردّك السابق على مصطلحات من مجال آخر ("
+            + _terms + "). أعد كتابة القسم نفسه كاملًا دون أي من هذه المصطلحات "
+            "ودون أي مصطلح خارج مجال الوثيقة."
+            if is_ar else
+            "\n\nMANDATORY CORRECTION: your previous answer contained terms "
+            "from another domain (" + _terms + "). Rewrite the same section "
+            "in full without any of these terms and without any other term "
+            "outside this document's domain.")
+        cleaned, contaminated = _clean_and_check(_invoke_repair(prompt + _retry_note))
     if contaminated:
         raise RepairError(
             f"ai_repair[{section_key}]: forbidden cross-domain terms in AI output: "
