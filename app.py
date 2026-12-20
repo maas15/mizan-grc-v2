@@ -23012,6 +23012,9 @@ _RICHNESS_MIN_ENV_PARA_CHARS = 80
 _RICHNESS_MIN_ENV_BULLETS    = 3
 _RICHNESS_MIN_GAP_ROWS       = 2
 _RICHNESS_MIN_ROADMAP_ROWS   = 4
+# Minimum visible roadmap rows the REL3 export contract accepts
+# (release_engine_v3/validators.py: ``visible_row_count < 10`` blocks export).
+_EXPORT_MIN_ROADMAP_ROWS     = 10
 _RICHNESS_MIN_KPI_ROWS       = 4
 _RICHNESS_MIN_CSF_ROWS       = 4
 _RICHNESS_MIN_RISK_ROWS      = 4
@@ -26258,6 +26261,20 @@ def synthesize_roadmap_depth(sections, lang, domain='Cyber Security',
         needed_floor += 2
     elif _mode_lc == 'assurance':
         needed_floor += 3
+
+    # The export contract (release_engine_v3.validators) refuses a strategy
+    # whose roadmap shows fewer than 10 rows. Cyber Security is completed to
+    # that count at export time; no other domain is, so a non-cyber strategy
+    # saved with 4-9 rows could never be exported (staging: AI strategy saved
+    # with 5 rows, PDF and Word both refused with
+    # ``rel3_export_model_drift:roadmap_visible_row_count:5``). For those
+    # domains the save-time floor is the export minimum.
+    try:
+        _floor_code = get_strategy_domain_context(domain, lang).get('code')
+    except Exception:  # noqa: BLE001 — resolution errors are raised below
+        _floor_code = None
+    if _floor_code and _floor_code != 'cyber':
+        needed_floor = max(needed_floor, _EXPORT_MIN_ROADMAP_ROWS)
 
     current = _count_substantive_roadmap_rows(roadmap)
 
