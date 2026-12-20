@@ -87868,6 +87868,13 @@ def api_generate_pdf():
             textColor=_PRO_NAVY, leading=12,
             alignment=TA_RIGHT if is_arabic else TA_LEFT,
         )
+        # Header cells of navy-background tables. The table style sets
+        # TEXTCOLOR white for row 0, but that only applies to plain strings;
+        # header cells are Paragraphs, so they kept the navy label colour
+        # and were invisible on the navy header row.
+        _pro_th_sty = ParagraphStyle(
+            'ProTableHeader', parent=_pro_label_sty,
+            textColor=colors.white)
         _pro_value_sty = ParagraphStyle(
             'ProValue',
             fontName=arabic_font_name if is_arabic else 'Helvetica',
@@ -88193,7 +88200,7 @@ def api_generate_pdf():
                            'Ownership Scope', 'Relation to Governance']
                 else:
                     hdr = ['Role', 'Scope', 'Accountability']
-            tbl_rows = [[Paragraph(f"<b>{_pro_text(h, 'label')}</b>", _pro_label_sty)
+            tbl_rows = [[Paragraph(f"<b>{_pro_text(h, 'label')}</b>", _pro_th_sty)
                          for h in hdr]]
             for r in rows:
                 # PR-5B.8O — translate common English role names to their
@@ -88243,9 +88250,9 @@ def api_generate_pdf():
                 hdr1 = hdr[:3]
                 hdr2 = [hdr[0], hdr[3], hdr[4]]
                 tbl1_rows = [[Paragraph(f"<b>{_pro_text(h, 'label')}</b>",
-                                        _pro_label_sty) for h in hdr1]]
+                                        _pro_th_sty) for h in hdr1]]
                 tbl2_rows = [[Paragraph(f"<b>{_pro_text(h, 'label')}</b>",
-                                        _pro_label_sty) for h in hdr2]]
+                                        _pro_th_sty) for h in hdr2]]
                 for r in rows:
                     role = r[0] if len(r) > 0 else ''
                     _role = (_maybe_arabic_role_label(role) if is_arabic
@@ -88406,7 +88413,7 @@ def api_generate_pdf():
 
             def _build_tbl(_hdr, _data_rows, _font_size=8):
                 _tbl_rows = [[Paragraph(
-                    f"<b>{_pro_text(h, 'label')}</b>", _pro_label_sty)
+                    f"<b>{_pro_text(h, 'label')}</b>", _pro_th_sty)
                               for h in _hdr]]
                 for _r in _data_rows:
                     _cells = []
@@ -88577,7 +88584,7 @@ def api_generate_pdf():
             _ascii_val_sty = ParagraphStyle(
                 'ProTblValAscii', parent=_val_sty, fontName='Helvetica')
             _hdr_sty = ParagraphStyle(
-                'ProTblHdr', parent=_pro_label_sty, fontSize=hfs,
+                'ProTblHdr', parent=_pro_th_sty, fontSize=hfs,
                 leading=hfs + 3)
             _nowrap = bool(prof.get('nowrap_headers'))
             _ascii_hdr_sty = ParagraphStyle(
@@ -88762,7 +88769,7 @@ def api_generate_pdf():
                 [hdr[0], hdr[1], hdr[3]] if len(hdr) >= 4
                 else hdr[:3])
             tbl_rows = [[
-                Paragraph(f"<b>{_pro_text(h, 'label')}</b>", _pro_label_sty)
+                Paragraph(f"<b>{_pro_text(h, 'label')}</b>", _pro_th_sty)
                 for h in compact_hdr
             ]]
             desc_notes = []
