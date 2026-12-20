@@ -41,7 +41,8 @@ class CrossDomainRetryTests(unittest.TestCase):
         terms = [t for t in (self.ctx.get('forbidden_terms') or []) if t.strip()]
         self.assertTrue(terms, 'AI domain must define forbidden terms')
         self.term = terms[0]
-        self.dirty = CLEAN + f"\nThe team will also run a{self.term}program.\n"
+        self.dirty = (
+            CLEAN + f"\nThe team will also run a {self.term.strip()} program.\n")
         self.prompts = []
 
     def tearDown(self):
