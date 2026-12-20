@@ -57491,6 +57491,13 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
 
     _row_width = _legacy_width
     if _keep_wide:
+        # The release engine finds the KPI main table by the label of its
+        # name column ("وصف المؤشر" / "Metric"). The legacy header this
+        # function used to emit always carried "وصف المؤشر"; keep that
+        # label so Arabic tables stay discoverable at export.
+        if is_ar and source_header_cells[1].strip() == 'المؤشر':
+            source_header_cells = list(source_header_cells)
+            source_header_cells[1] = 'وصف المؤشر'
         table_header = '| ' + ' | '.join(source_header_cells) + ' |'
         table_sep = '|' + '|'.join(['---'] * len(source_header_cells)) + '|'
         _row_width = _wide_width

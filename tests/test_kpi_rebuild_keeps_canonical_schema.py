@@ -32,7 +32,10 @@ os.environ.setdefault('REL2_SKIP_EXPORT_EVIDENCE', '1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app as app_module  # noqa: E402
-from release_engine.kpi_model import _parse_kpi_rows  # noqa: E402
+from release_engine.kpi_model import (  # noqa: E402
+    _parse_kpi_rows,
+    repair_kpi_canonical_families,
+)
 
 _GUIDES_EN = (
     '### KPI Assessment Guidelines\n\n'
@@ -170,10 +173,29 @@ class KpiRebuildKeepsCanonicalSchemaTests(unittest.TestCase):
         _lines, rows = _parse_kpi_rows(self._rebuild(_WIDE_EN))
         self.assertEqual(len(rows), 4)
 
+    def test_export_engine_finds_the_rebuilt_arabic_kpi_rows(self):
+        # Arabic tables were discoverable before this change (legacy
+        # header "وصف المؤشر"); they must stay discoverable.
+        rebuilt = self._rebuild(_WIDE_AR, lang='ar')
+        _lines, rows = _parse_kpi_rows(rebuilt)
+        self.assertEqual(len(rows), 4)
+        out, diag = repair_kpi_canonical_families(
+            {'kpis': rebuilt}, lang='ar', backend={'domain': 'ai'})
+        self.assertNotEqual(diag.get('action_taken'), 'no_kpi_rows')
+        # Owner and frequency of each KPI survive the export stage.
+        self.assertIn('مسؤول أخلاقيات الذكاء الاصطناعي', out['kpis'])
+        self.assertIn('ربع سنوي', out['kpis'])
+
+    def test_rebuild_is_idempotent_for_wide_arabic_table(self):
+        once = self._rebuild(_WIDE_AR, lang='ar')
+        self.assertEqual(self._rebuild(once, lang='ar'), once)
+
     def test_wide_arabic_table_keeps_header_and_all_cells(self):
         header, rows = _main_table(self._rebuild(_WIDE_AR, lang='ar'))
+        # The name column keeps the label the release engine looks for
+        # ("وصف المؤشر"), as the legacy header always did.
         self.assertEqual(header, [
-            '#', 'المؤشر', 'النوع KPI/KRI', 'القيمة المستهدفة',
+            '#', 'وصف المؤشر', 'النوع KPI/KRI', 'القيمة المستهدفة',
             'صيغة الاحتساب', 'مصدر البيانات', 'المالك', 'التكرار',
             'الإطار الزمني'])
         self.assertEqual(len(rows), 4)
