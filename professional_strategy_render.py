@@ -4048,6 +4048,29 @@ def normalize_roadmap_table(
             'row_meta': row_meta}
 
 
+_SLA_RATE_MARKERS = (
+    'sla', 'timeliness', 'on time', 'on-time', 'within',
+    'ضمن', 'في الوقت', 'اتفاقية مستوى الخدمة',
+)
+
+
+def _is_sla_rate_metric(name: str, target: str) -> bool:
+    """True when the KPI is a share of cases handled within a time limit.
+
+    "AI Incident Resolution Timeliness — ≥ 90% resolved within SLA" is a
+    rate: its unit is a percentage. The name still contains "time" (inside
+    "timeliness") and "incident", so the duration heuristics below took it
+    for a response-time metric, replaced its target with "< 4 hours", and
+    the semantics gate then refused the export because a time target sat
+    next to a percentage formula.
+    """
+    t = (target or '').strip().lower()
+    if '%' not in t:
+        return False
+    blob = f'{(name or "").strip().lower()} {t}'
+    return any(k in blob for k in _SLA_RATE_MARKERS)
+
+
 def _is_time_based_metric(name: str) -> bool:
     """True when KPI measures duration/time, not a percentage rate."""
     if _is_soc_detection_metric(name):
@@ -4055,6 +4078,10 @@ def _is_time_based_metric(name: str) -> bool:
     n = (name or '').strip().lower()
     if any(k in n for k in ('ثغر', 'vulnerability', 'vm')):
         return False
+    # "Timeliness" / "on-time" name a share of cases handled in time (a
+    # rate); the word only contains "time" as a substring.
+    for _rate_word in ('timeliness', 'on-time', 'on time'):
+        n = n.replace(_rate_word, ' ')
     return any(k in n for k in (
         'زمن', 'time', 'mttr', 'mttd', 'response', 'استجاب',
         'ساعة', 'hour', 'دقيقة', 'minute', 'أيام', 'days',
@@ -4213,6 +4240,8 @@ def _derive_kpi_target(name: str, raw_target: str, lang: str = 'ar') -> str:
         if t_raw and t_raw not in ('—', '-', '--', '–'):
             return t_raw
         return '≤ 3 (منخفض)' if lang == 'ar' else '≤ 30/100'
+    if _is_sla_rate_metric(n, t_raw):
+        return t_raw
     t = t_raw
     if t in ('—', '-', '--', '–'):
         t = ''
@@ -4763,9 +4792,14 @@ def _kpi_metric_semantics_row_issue(
     family = _detect_kpi_metric_family(
         name, target, formula, kpi_type, lang)
     reason = ''
-    if _is_time_based_metric(name) and '%' in str(target):
+    # A percentage of cases handled within a time limit is a rate: its
+    # percentage target and ratio formula agree with each other.
+    _duration = (
+        _is_time_based_metric(name)
+        and not _is_sla_rate_metric(name, target))
+    if _duration and '%' in str(target):
         reason = 'time_metric_percentage_target'
-    elif _is_time_based_metric(name) and _is_percentage_formula(formula):
+    elif _duration and _is_percentage_formula(formula):
         reason = 'time_metric_percentage_formula'
     elif any(k in (name or '') for k in ('ثغر', 'vulnerability')) and any(
             k in str(formula) for k in ('حادث', 'incident')):
