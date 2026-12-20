@@ -612,6 +612,27 @@ def _repair_gap_header_fragments(text: str) -> str:
     return s
 
 
+def _truncate_roadmap_text(text: str, limit: int, lang: str = 'ar') -> str:
+    """Shorten ``text`` to at most ``limit`` characters.
+
+    Arabic keeps the existing behaviour (cut + "…"). Other languages are
+    cut at a word boundary and end with "..." — the PDF's Latin font has no
+    glyph for "…", so an English cell used to end in the middle of a word
+    with nothing to show that it had been shortened.
+    """
+    s = str(text or '')
+    if len(s) <= limit:
+        return s
+    if lang == 'ar':
+        return s[:limit - 1].rstrip() + '…'
+    cut = s[:max(1, limit - 3)]
+    if ' ' in cut and not s[len(cut):len(cut) + 1].isspace():
+        head = cut.rsplit(' ', 1)[0]
+        if len(head) >= max(1, (limit - 3) // 2):
+            cut = head
+    return cut.rstrip(' ,;:-') + '...'
+
+
 def _compact_roadmap_cell(text: str, lang: str = 'ar',
                           max_len: int = ROADMAP_CELL_MAX_LEN,
                           strip_dcc_clauses: bool = True) -> str:
@@ -628,8 +649,7 @@ def _compact_roadmap_cell(text: str, lang: str = 'ar',
         ):
             s = re.sub(pat, '', s, flags=re.IGNORECASE)
     s = re.sub(r'\s{2,}', ' ', s).strip(' ،|,;')
-    if len(s) > max_len:
-        s = s[:max_len - 1].rstrip() + '…'
+    s = _truncate_roadmap_text(s, max_len, lang)
     return s or ('—' if lang == 'ar' else '—')
 
 
@@ -665,8 +685,7 @@ def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
             body = str(out[4] or '').strip()
             reserve = len(markers) + 1  # leading space
             max_body = max(8, ROADMAP_CELL_MAX_LEN - reserve)
-            if len(body) > max_body:
-                body = body[: max_body - 1].rstrip() + '…'
+            body = _truncate_roadmap_text(body, max_body, lang)
             out[4] = f'{body} {markers}'.strip()
             if len(out[4]) > ROADMAP_CELL_MAX_LEN:
                 # Last resort: markers alone (still intact family evidence).
@@ -2677,9 +2696,13 @@ def _fill_roadmap_row(
     raw_init = str(cells[2] or '').strip()
     raw_out = str(cells[4] or '').strip()
     raw_fw = str(cells[5] or '').strip()
+    _non_cyber = bool(dcode) and dcode != 'cyber'
+    _unit_1, _unit_n = ('أشهر', 'شهر') if lang == 'ar' else (
+        'months', 'months')
     period = cells[1] if not _is_dash_cell(cells[1]) else (
-        '1-6 أشهر' if _phase_bucket(cells[0]) == 1 else
-        '7-18 شهر' if _phase_bucket(cells[0]) == 2 else '19-24 شهر')
+        f'1-6 {_unit_1}' if _phase_bucket(cells[0]) == 1 else
+        f'7-18 {_unit_n}' if _phase_bucket(cells[0]) == 2
+        else f'19-24 {_unit_n}')
     phase_num = _phase_bucket(period or cells[0])
     family, inference_source = _infer_capability_family(
         raw_init if not _is_dash_cell(raw_init) else '',
@@ -2688,13 +2711,24 @@ def _fill_roadmap_row(
     if is_cyber_strategy(dcode or domain):
         spec = _roadmap_spec_for_family(family, lang)
     else:
-        spec = roadmap_spec_for_domain(dcode or domain, phase=phase_num)
-    init = (raw_init if not _is_generic_roadmap_init(raw_init)
-            and _roadmap_has_concrete_capability(raw_init, raw_fw)
-            else spec['init'])
-    out = (raw_out if not _is_generic_roadmap_output(raw_out)
-           and _roadmap_output_matches_initiative(raw_out, init, lang)
-           else spec['output'])
+        spec = _non_cyber_roadmap_spec(dcode or domain, phase_num, lang)
+    if _non_cyber:
+        # The capability / deliverable checks below are NCA ECC/DCC keyword
+        # lists (SOC, IAM, CSIRT, ...). Applied to another domain they
+        # rejected real initiatives and deliverables and replaced them
+        # with catalogue text. Keep what the strategy says unless the cell
+        # is empty or one of the known filler phrases.
+        init = (raw_init if not _is_generic_roadmap_init(raw_init)
+                else spec['init'])
+        out = (raw_out if not _is_generic_roadmap_output(raw_out)
+               else spec['output'])
+    else:
+        init = (raw_init if not _is_generic_roadmap_init(raw_init)
+                and _roadmap_has_concrete_capability(raw_init, raw_fw)
+                else spec['init'])
+        out = (raw_out if not _is_generic_roadmap_output(raw_out)
+               and _roadmap_output_matches_initiative(raw_out, init, lang)
+               else spec['output'])
     if is_cyber_strategy(dcode or domain):
         fw = spec['fw']
         owner = spec['owner']
@@ -2731,6 +2765,39 @@ def _fill_roadmap_row(
     return display, meta
 
 
+_NON_CYBER_ROADMAP_SPEC_EN = {
+    1: ('1-6 months', 'Establish programme governance',
+        'Initiative owner', 'Approved governance framework'),
+    2: ('7-18 months', 'Operate the core capabilities',
+        'Initiative owner', 'Documented operating capabilities'),
+    3: ('19-24 months', 'Improve and sustain the programme',
+        'Initiative owner', 'Periodic maturity reports'),
+}
+
+
+def _non_cyber_roadmap_spec(
+        domain: str, phase_num: int, lang: str = 'ar') -> Dict[str, str]:
+    """Fallback roadmap row for a non-cyber domain.
+
+    The domain catalogues are written in Arabic. In a document of another
+    language they put Arabic cells into the roadmap, so those documents get
+    a neutral row in English instead.
+    """
+    from release_engine_v3.rel35_domain_framework_fidelity import (
+        roadmap_spec_for_domain,
+    )
+    spec = dict(roadmap_spec_for_domain(domain, phase=phase_num))
+    if lang == 'ar':
+        return spec
+    period, init, owner, output = _NON_CYBER_ROADMAP_SPEC_EN.get(
+        phase_num, _NON_CYBER_ROADMAP_SPEC_EN[2])
+    spec.update({
+        'phase': _phase_label(phase_num, lang), 'period': period,
+        'init': init, 'owner': owner, 'output': output,
+    })
+    return spec
+
+
 def _phase_label(phase_num: int, lang: str = 'ar') -> str:
     """Canonical roadmap phase label for phase_num 1/2/3."""
     labels = {
@@ -2753,7 +2820,7 @@ def _synth_phase_row(
     )
     dcode = normalize_domain_code(domain or '', default='')
     if dcode and dcode != 'cyber':
-        spec = roadmap_spec_for_domain(dcode, phase=phase_num)
+        spec = _non_cyber_roadmap_spec(dcode, phase_num, lang)
         return [
             _phase_label(phase_num, lang), spec['period'], spec['init'],
             spec['owner'], spec['output'], spec['fw'],
@@ -2810,8 +2877,8 @@ def build_roadmap_render_spec(
                 spec = _roadmap_spec_for_family(family, lang)
             else:
                 family, inference_source = 'domain_catalog', 'rel35'
-                spec = roadmap_spec_for_domain(
-                    dcode or domain, phase=phase_num)
+                spec = _non_cyber_roadmap_spec(
+                    dcode or domain, phase_num, lang)
             filled[2] = spec['init']
             filled[4] = spec['output']
             filled[3] = spec['owner']
@@ -2832,10 +2899,13 @@ def build_roadmap_render_spec(
         buckets[bucket].append((filled, meta))
     result: List[List[str]] = []
     result_meta: List[Dict[str, Any]] = []
+    # Cyber keeps the compact three-rows-per-phase layout. For the other
+    # domains that cap silently dropped roadmap rows of the strategy.
+    _per_phase_cap = 3 if is_cyber_strategy(dcode or domain) else None
     for phase_num in (1, 2, 3):
         phase_rows = buckets[phase_num]
         if phase_rows:
-            for filled, meta in phase_rows[:3]:
+            for filled, meta in phase_rows[:_per_phase_cap]:
                 result.append(filled)
                 result_meta.append(meta)
         else:
