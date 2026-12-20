@@ -57246,12 +57246,23 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
     n = len(lines)
     main_table_rows = []  # list of cell-lists (raw, no #)
     main_table_seen_signatures = set()
+    # Header cells of the widest KPI main table found. The AI-first KPI
+    # repair returns the 9-column schema (# | Metric | Type KPI/KRI |
+    # Target | Formula | Data Source | Owner | Frequency | Timeframe).
+    # Re-emitting that table under the legacy 6-column header cut every
+    # row to five cells: the values no longer matched their labels, the
+    # Owner / Frequency / Timeframe columns were lost, and the export
+    # engine could not find the KPI table at all.
+    source_header_cells = []
     i = 0
     in_main = False
     while i < n:
         s = lines[i].strip()
         if not in_main:
             if _KPI_MAIN_TABLE_HEADER_RE.match(s):
+                _hdr_cells = [c.strip() for c in s.split('|')[1:-1]]
+                if len(_hdr_cells) > len(source_header_cells):
+                    source_header_cells = _hdr_cells
                 in_main = True
                 i += 1
                 # Skip separator if present
@@ -57412,6 +57423,36 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
          f'{domain} monitoring effectiveness', 'Within 6 months'),
     ]
     _min_rows = _RICHNESS_MIN_KPI_ROWS  # defined in the richness section
+    # Wide (typed) schema: the source table has more columns than the
+    # legacy 6-column one. Keep its header and every cell of its rows.
+    _legacy_width = 5  # data cells without the # column
+    _wide_width = len(source_header_cells) - 1
+    _keep_wide = _wide_width > _legacy_width
+
+    def _legacy_row_to_wide(_cells):
+        # (name, target, formula, justification, timeframe) -> wide row:
+        # name | type | target | formula | source | owner | frequency |
+        # timeframe (extra columns, if any, stay as dashes).
+        _c = list(_cells) + ['—'] * (_legacy_width - len(_cells))
+        _row = ['—'] * _wide_width
+        _row[0] = _c[0]
+        if _wide_width > 1:
+            _row[1] = 'KPI'
+        if _wide_width > 2:
+            _row[2] = _c[1]
+        if _wide_width > 3:
+            _row[3] = _c[2]
+        _row[-1] = _c[4]
+        return _row
+
+    if _keep_wide:
+        _widened = []
+        for _cells in main_table_rows:
+            if len(_cells) <= _legacy_width:
+                _cells = _legacy_row_to_wide(_cells)
+            _cells = list(_cells) + ['—'] * (_wide_width - len(_cells))
+            _widened.append(_cells[:_wide_width])
+        main_table_rows = _widened
     while len(main_table_rows) < _min_rows:
         t_idx = len(main_table_rows)
         templates = _synth_templates_ar if is_ar else _synth_templates_en
@@ -57426,6 +57467,8 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
             new_cells[0] = new_cells[0] + f' [{t_idx + 1 + disambig}]'
             sig = '||'.join(new_cells).strip().lower()
         main_table_seen_signatures.add(sig)
+        if _keep_wide:
+            new_cells = _legacy_row_to_wide(new_cells)
         main_table_rows.append(new_cells)
 
     # ── Step 4: rebuild from canonical pieces.
@@ -57446,12 +57489,26 @@ def rebuild_canonical_kpi_section(sections, lang, domain, fw_short):
         table_sep = '|---|-----------------|--------------|---------------------|---------------|-----------|'
         guides_heading = '### KPI Assessment Guidelines'
 
+    _row_width = _legacy_width
+    if _keep_wide:
+        # The release engine finds the KPI main table by the label of its
+        # name column ("وصف المؤشر" / "Metric"). The legacy header this
+        # function used to emit always carried "وصف المؤشر"; keep that
+        # label so Arabic tables stay discoverable at export.
+        if is_ar and source_header_cells[1].strip() == 'المؤشر':
+            source_header_cells = list(source_header_cells)
+            source_header_cells[1] = 'وصف المؤشر'
+        table_header = '| ' + ' | '.join(source_header_cells) + ' |'
+        table_sep = '|' + '|'.join(['---'] * len(source_header_cells)) + '|'
+        _row_width = _wide_width
+
     out_lines = [section_heading, '', table_header, table_sep]
     for n_idx, cells in enumerate(main_table_rows, start=1):
         # Pad cells to schema width if needed
-        while len(cells) < 5:
+        while len(cells) < _row_width:
             cells.append('—')
-        out_lines.append('| ' + ' | '.join([str(n_idx)] + cells[:5]) + ' |')
+        out_lines.append(
+            '| ' + ' | '.join([str(n_idx)] + cells[:_row_width]) + ' |')
     out_lines.append('')
     out_lines.append(guides_heading)
     out_lines.append('')
