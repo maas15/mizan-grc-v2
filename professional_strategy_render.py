@@ -1381,10 +1381,19 @@ def collect_vertical_stack_warnings(
             fs = prof.get('font_size', 8)
             max_len = prof.get('max_cell_len', 120)
             threshold = VERTICAL_STACK_LINE_THRESHOLD
+            # Columns the layout profile declares as wrapping (KPI formula
+            # and source). The KPI main table is locked to a real table for
+            # returned-file extraction, so it has no card fallback: a long
+            # formula or data source in one of these columns used to raise
+            # a stack/overflow warning that nothing could resolve, and the
+            # PDF export was refused. They wrap inside the cell instead.
+            wrap_cols = set(prof.get('wrap_columns') or ())
             for ri, row in enumerate(tbl.get('rows') or []):
                 for ci, cell in enumerate(row):
                     if ci >= len(weights):
                         break
+                    if ci in wrap_cols:
+                        continue
                     s = str(cell or '').strip()
                     if not s or s == '—':
                         continue
