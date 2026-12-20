@@ -10,6 +10,13 @@ an English strategy got an Arabic traceability matrix and Arabic owners.
 This module maps each catalogue string to its English wording; it is applied
 only when the visible tables of a non-Arabic document are built.
 
+Wording of the AI domain follows the terms of SDAIA's "AI Ethics
+Principles" (English edition, version 1.0, September 2023) where that
+document has one: Fairness Assessment, bias detection, explanation methods,
+human oversight, AI System Lifecycle, high risk, deploy / production model.
+It has no term for a model inventory, drift, incident management or MLOps;
+those are translated directly. Indicators read "% of ...".
+
 Keys are the exact Arabic catalogue strings. ``tests/
 test_english_domain_traceability_content.py`` fails when a catalogue string
 of a covered domain has no entry here.
@@ -31,43 +38,43 @@ _AI: Dict[str, str] = {
         'No approved AI governance framework',
     'تأسيس إطار حوكمة الذكاء الاصطناعي وفق SDAIA':
         'Establish an AI governance framework aligned with SDAIA',
-    'نسبة النماذج الخاضعة للحوكمة': 'Share of models under governance',
+    'نسبة النماذج الخاضعة للحوكمة': '% of governed AI models',
     'مخاطر حوكمة الذكاء الاصطناعي': 'AI governance risk',
     'جرد النماذج': 'Model inventory',
     'غياب جرد شامل لنماذج الذكاء الاصطناعي':
         'No complete inventory of AI models',
     'بناء سجل جرد النماذج الإنتاجية':
-        'Build the inventory register of production models',
-    'نسبة النماذج المسجلة': 'Share of registered models',
-    'مخاطر نماذج غير مرئية': 'Risk of untracked models',
-    'إدارة مخاطر النماذج': 'Model risk management',
+        'Build the inventory register of production AI models',
+    'نسبة النماذج المسجلة': '% of registered AI models',
+    'مخاطر نماذج غير مرئية': 'Risk of untracked AI models',
+    'إدارة مخاطر النماذج': 'AI model risk management',
     'ضعف تقييم مخاطر النماذج عالية الخطورة':
-        'Weak risk assessment of high-risk models',
+        'Weak risk assessment of high risk AI models',
     'تفعيل تقييم مخاطر النماذج قبل الإطلاق':
-        'Introduce model risk assessment before release',
-    'نسبة النماذج المقيمة': 'Share of assessed models',
+        'Introduce risk assessment of AI models before deployment',
+    'نسبة النماذج المقيمة': '% of assessed AI models',
     'مخاطر قرارات آلية': 'Automated decision risk',
-    'اختبار الانحياز والعدالة': 'Bias and fairness testing',
+    'اختبار الانحياز والعدالة': 'Fairness Assessment and bias detection',
     'غياب اختبارات انحياز وعدالة للنماذج الحرجة':
-        'No bias and fairness testing for critical models',
+        'No Fairness Assessment or bias detection for critical AI models',
     'تفعيل اختبارات الانحياز الدورية للنماذج الحرجة':
-        'Introduce periodic bias testing for critical models',
-    'نسبة النماذج المختبرة': 'Share of tested models',
+        'Introduce periodic Fairness Assessments for critical AI models',
+    'نسبة النماذج المختبرة': '% of AI models with a Fairness Assessment',
     'مخاطر انحياز القرارات': 'Decision bias risk',
     'قابلية التفسير': 'Explainability',
     'ضعف قابلية تفسير القرارات الآلية الحرجة':
         'Weak explainability of critical automated decisions',
     'تطبيق أدوات قابلية التفسير للحالات الحرجة':
-        'Apply explainability tools to critical use cases',
-    'نسبة القرارات القابلة للتفسير': 'Share of explainable decisions',
+        'Apply explanation methods to critical use cases',
+    'نسبة القرارات القابلة للتفسير': '% of explainable decisions',
     'مخاطر شفافية': 'Transparency risk',
     'الإشراف البشري': 'Human oversight',
     'غياب إشراف بشري موثق على القرارات الآلية الحرجة':
         'No documented human oversight of critical automated decisions',
     'اعتماد نقاط مراجعة بشرية للقرارات الحرجة':
-        'Adopt human review checkpoints for critical decisions',
-    'نسبة الحالات بمراجعة بشرية': 'Share of cases with human review',
-    'مخاطر قرارات دون رقابة': 'Risk of unsupervised decisions',
+        'Adopt human oversight checkpoints for critical decisions',
+    'نسبة الحالات بمراجعة بشرية': '% of cases with human oversight',
+    'مخاطر قرارات دون رقابة': 'Risk of decisions without human oversight',
     'إدارة حوادث الذكاء الاصطناعي': 'AI incident management',
     'غياب إجراءات إدارة حوادث الذكاء الاصطناعي':
         'No AI incident management procedures',
@@ -75,26 +82,26 @@ _AI: Dict[str, str] = {
         'Establish procedures to record and handle AI incidents',
     'عدد الحوادث المفتوحة': 'Number of open incidents',
     'مخاطر حوادث نماذج': 'Model incident risk',
-    'مراقبة النماذج والانحراف': 'Model and drift monitoring',
+    'مراقبة النماذج والانحراف': 'Model performance and drift monitoring',
     'ضعف مراقبة انحراف النماذج في بيئة الإنتاج':
-        'Weak monitoring of model drift in production',
+        'Weak monitoring of production model drift',
     'تفعيل مراقبة الانحراف والأداء للنماذج الإنتاجية':
-        'Introduce drift and performance monitoring for production models',
-    'نسبة النماذج المراقبة': 'Share of monitored models',
+        'Monitor production model performance and drift periodically',
+    'نسبة النماذج المراقبة': '% of monitored AI models',
     'مخاطر انحراف النماذج': 'Model drift risk',
-    'دورة حياة النماذج MLOps': 'Model lifecycle (MLOps)',
+    'دورة حياة النماذج MLOps': 'AI System Lifecycle (MLOps)',
     'ضعف ضبط دورة حياة النماذج وإجراءات النشر':
-        'Weak control of the model lifecycle and deployment procedures',
+        'Weak control of the AI System Lifecycle and deployment procedures',
     'اعتماد ممارسات MLOps موثقة لدورة حياة النماذج':
-        'Adopt documented MLOps practices for the model lifecycle',
+        'Adopt documented MLOps practices across the AI System Lifecycle',
     'نسبة النماذج ضمن خط النشر المعتمد':
-        'Share of models in the approved deployment pipeline',
+        '% of AI models in the approved deployment pipeline',
     'مخاطر تشغيل النماذج': 'Model operations risk',
     'امتثال الذكاء الاصطناعي': 'AI compliance',
     'ضعف الامتثال لمتطلبات SDAIA التنظيمية':
         'Weak compliance with SDAIA regulatory requirements',
     'برنامج امتثال الذكاء الاصطناعي والتقارير الدورية':
-        'AI compliance programme and periodic reporting',
+        'AI compliance programme and periodic reports',
     'نسبة الامتثال': 'Compliance rate',
     'مخاطر امتثال تنظيمي': 'Regulatory compliance risk',
 }
@@ -119,7 +126,7 @@ _DATA: Dict[str, str] = {
     'غياب كتالوج بيانات وبيانات وصفية موثقة':
         'No data catalogue or documented metadata',
     'إطلاق كتالوج البيانات المؤسسي': 'Launch the enterprise data catalogue',
-    'نسبة فهرسة الأصول': 'Share of catalogued assets',
+    'نسبة فهرسة الأصول': '% of catalogued assets',
     'مخاطر اكتشاف البيانات': 'Data discovery risk',
     'أمناء البيانات': 'Data stewards',
     'غياب أمناء بيانات معتمدين لمجالات البيانات':
@@ -132,7 +139,7 @@ _DATA: Dict[str, str] = {
         'No documented processing record for personal data',
     'توثيق سجل RoPA لعمليات المعالجة':
         'Document the RoPA for processing activities',
-    'نسبة العمليات الموثقة': 'Share of documented processing activities',
+    'نسبة العمليات الموثقة': '% of documented processing activities',
     'مخاطر خصوصية': 'Privacy risk',
     'إدارة الموافقات وحقوق الأفراد':
         'Consent and data subject rights management',
@@ -140,7 +147,7 @@ _DATA: Dict[str, str] = {
         'Weak management of data subject consent and rights',
     'أتمتة إدارة الموافقات وطلبات أصحاب البيانات':
         'Automate consent management and data subject requests',
-    'نسبة الموافقات المدارة': 'Share of managed consents',
+    'نسبة الموافقات المدارة': '% of managed consents',
     'مخاطر امتثال PDPL': 'PDPL compliance risk',
     'الإبلاغ عن انتهاكات البيانات الشخصية':
         'Personal data breach notification',
@@ -155,21 +162,21 @@ _DATA: Dict[str, str] = {
         'No approved data retention and disposal policies',
     'اعتماد سياسات دورة حياة البيانات والاحتفاظ':
         'Adopt data lifecycle and retention policies',
-    'نسبة الفئات المغطاة': 'Share of covered data categories',
+    'نسبة الفئات المغطاة': '% of covered data categories',
     'مخاطر احتفاظ': 'Retention risk',
     'سلسلة البيانات Lineage': 'Data lineage',
     'ضعف توثيق سلسلة البيانات للتقارير الحرجة':
         'Weak documentation of data lineage for critical reports',
     'توثيق سلسلة البيانات من المصدر إلى الاستهلاك':
         'Document data lineage from source to consumption',
-    'نسبة التدفقات الموثقة': 'Share of documented data flows',
+    'نسبة التدفقات الموثقة': '% of documented data flows',
     'مخاطر تتبع البيانات': 'Data traceability risk',
     'إدارة البيانات الرئيسية MDM': 'Master data management (MDM)',
     'ضعف إدارة البيانات الرئيسية وتوحيدها':
         'Weak management and consolidation of master data',
     'تأسيس برنامج البيانات الرئيسية للنطاقات الحرجة':
         'Establish a master data programme for the critical domains',
-    'نسبة السجلات الموحدة': 'Share of consolidated records',
+    'نسبة السجلات الموحدة': '% of consolidated records',
     'مخاطر ازدواجية البيانات': 'Data duplication risk',
 }
 
@@ -181,7 +188,7 @@ _DT: Dict[str, str] = {
         'objectives',
     'اعتماد خارطة التحول الرقمي وفق DGA':
         'Approve the digital transformation roadmap aligned with DGA',
-    'نسبة المبادرات المواءمة': 'Share of aligned initiatives',
+    'نسبة المبادرات المواءمة': '% of aligned initiatives',
     'مخاطر مواءمة استراتيجية': 'Strategic alignment risk',
     'البنية المؤسسية': 'Enterprise architecture',
     'ضعف توثيق البنية المؤسسية للأنظمة الحرجة':
@@ -189,7 +196,7 @@ _DT: Dict[str, str] = {
         'systems',
     'توثيق واعتماد البنية المؤسسية المستهدفة':
         'Document and approve the target enterprise architecture',
-    'نسبة الأنظمة الموثقة': 'Share of documented systems',
+    'نسبة الأنظمة الموثقة': '% of documented systems',
     'مخاطر بنية تقنية': 'Technology architecture risk',
     'تصميم الخدمات': 'Service design',
     'ضعف تصميم الخدمات الرقمية حول رحلة المستفيد':
@@ -197,7 +204,7 @@ _DT: Dict[str, str] = {
         'journey',
     'اعتماد منهجية تصميم الخدمات الرقمية':
         'Adopt a digital service design methodology',
-    'نسبة الخدمات المعاد تصميمها': 'Share of redesigned services',
+    'نسبة الخدمات المعاد تصميمها': '% of redesigned services',
     'مخاطر تجربة المستفيد': 'Beneficiary experience risk',
     'القنوات الرقمية': 'Digital channels',
     'ضعف تكامل القنوات الرقمية وتوحيد الدخول':
@@ -205,7 +212,7 @@ _DT: Dict[str, str] = {
     'توحيد القنوات الرقمية وبوابة الخدمات':
         'Unify the digital channels and the services portal',
     'نسبة الخدمات عبر القنوات الموحدة':
-        'Share of services delivered through unified channels',
+        '% of services delivered through unified channels',
     'مخاطر تشتت القنوات': 'Channel fragmentation risk',
     'التشغيل البيني والتكامل الحكومي':
         'Interoperability and government integration',
@@ -215,14 +222,14 @@ _DT: Dict[str, str] = {
     'تفعيل منصة التكامل وواجهات API الموحدة للتشغيل البيني':
         'Introduce the integration platform and unified APIs for '
         'interoperability',
-    'نسبة الأنظمة المتكاملة': 'Share of integrated systems',
+    'نسبة الأنظمة المتكاملة': '% of integrated systems',
     'مخاطر جزر تقنية': 'Risk of technology silos',
     'الحوسبة السحابية': 'Cloud computing',
     'ضعف تبني الحوسبة السحابية للأعباء المؤهلة':
         'Weak cloud adoption for eligible workloads',
     'خطة الترحيل السحابي للأعباء المؤهلة':
         'Cloud migration plan for eligible workloads',
-    'نسبة الأعباء السحابية': 'Share of workloads in the cloud',
+    'نسبة الأعباء السحابية': '% of workloads in the cloud',
     'مخاطر مرونة تشغيلية': 'Operational resilience risk',
     'تجربة المستخدم': 'User experience',
     'ضعف قياس وتحسين تجربة المستخدم الرقمية':
@@ -236,7 +243,7 @@ _DT: Dict[str, str] = {
         'Weak automation of eligible high-volume processes',
     'برنامج أتمتة العمليات ذات الأولوية':
         'Automation programme for priority processes',
-    'نسبة العمليات المؤتمتة': 'Share of automated processes',
+    'نسبة العمليات المؤتمتة': '% of automated processes',
     'مخاطر كفاءة تشغيلية': 'Operational efficiency risk',
     'إدارة التغيير': 'Change management',
     'ضعف إدارة التغيير المصاحبة للتحول الرقمي':
@@ -250,7 +257,7 @@ _DT: Dict[str, str] = {
         'Weak digital capabilities and skills of the workforce',
     'برنامج بناء القدرات الرقمية للكوادر':
         'Digital capability building programme for the workforce',
-    'نسبة الكوادر المدربة': 'Share of trained staff',
+    'نسبة الكوادر المدربة': '% of trained staff',
     'مخاطر فجوة مهارات': 'Skills gap risk',
 }
 

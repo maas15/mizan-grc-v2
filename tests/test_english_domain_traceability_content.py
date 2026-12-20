@@ -56,6 +56,28 @@ class CatalogueCoverageTests(unittest.TestCase):
             self.assertTrue(english.strip(), arabic)
             self.assertIsNone(_ARABIC.search(english), (arabic, english))
 
+    def test_percentage_indicators_read_percent_of(self):
+        # Product owner's wording: "% of governed AI models", never
+        # "Share of ...".
+        self.assertEqual(
+            CATALOG_TEXT_EN['نسبة النماذج الخاضعة للحوكمة'],
+            '% of governed AI models')
+        for arabic, english in CATALOG_TEXT_EN.items():
+            self.assertNotIn('share of', english.lower(), (arabic, english))
+
+    def test_ai_wording_uses_sdaia_ai_ethics_principles_terms(self):
+        expected = {
+            'اختبار الانحياز والعدالة':
+                'Fairness Assessment and bias detection',
+            'الإشراف البشري': 'Human oversight',
+            'قابلية التفسير': 'Explainability',
+            'تطبيق أدوات قابلية التفسير للحالات الحرجة':
+                'Apply explanation methods to critical use cases',
+            'دورة حياة النماذج MLOps': 'AI System Lifecycle (MLOps)',
+        }
+        for arabic, english in expected.items():
+            self.assertEqual(CATALOG_TEXT_EN[arabic], english)
+
     def test_framework_names_are_kept(self):
         for arabic, english in CATALOG_TEXT_EN.items():
             for name in ('SDAIA', 'NDMO', 'PDPL', 'DGA', 'MLOps', 'RoPA',
@@ -117,8 +139,8 @@ class ModelLocalizationTests(unittest.TestCase):
         self.assertEqual(trace[0]['rows'][0], [
             'SDAIA', 'Model inventory', 'No complete inventory of AI models'])
         self.assertEqual(trace[1]['rows'][0], (
-            'SDAIA', 'Build the inventory register of production models',
-            'Share of registered models', 'Risk of untracked models'))
+            'SDAIA', 'Build the inventory register of production AI models',
+            '% of registered AI models', 'Risk of untracked AI models'))
         risks = out['blocks']['confidence_risk_register']['tables'][0]
         self.assertEqual(risks['rows'][0][-1], 'Head of AI Governance')
 
