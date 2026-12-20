@@ -357,6 +357,17 @@ CANONICAL_CONFIDENCE_FACTORS_AR: Tuple[Tuple[str, str], ...] = (
     ('جاهزية حماية البيانات', '10%'),
 )
 
+# English labels for the same six factors, in the same order and with the
+# same weights. English documents used to show the Arabic labels.
+CANONICAL_CONFIDENCE_FACTORS_EN: Tuple[Tuple[str, str], ...] = (
+    ('Input completeness', '20%'),
+    ('Framework coverage', '20%'),
+    ('Roadmap feasibility', '20%'),
+    ('Resource readiness', '15%'),
+    ('Governance maturity', '15%'),
+    ('Data protection readiness', '10%'),
+)
+
 MARKDOWN_BOLD_LABEL_RE = re.compile(
     r'\*\*([^*]+):\*\*\s*')
 
@@ -5890,7 +5901,7 @@ def normalize_confidence_risk(
     # Canonical confidence factors — never parsed from source tables.
     factor_rows: List[List[str]] = []
     factors = (CANONICAL_CONFIDENCE_FACTORS_AR if lang == 'ar' else
-               tuple((n, w) for n, w in CANONICAL_CONFIDENCE_FACTORS_AR))
+               CANONICAL_CONFIDENCE_FACTORS_EN)
     grade = str(min(5, max(1, round(score_val / 20))))
     for fname, weight in factors:
         w_pct = int(re.sub(r'\D', '', weight) or '0')
@@ -7033,16 +7044,16 @@ def confidence_factor_labels_intact(
     if not conf_factor_tbl:
         return True
     rows = conf_factor_tbl[0].get('rows') or []
-    canonical = [f[0] for f in CANONICAL_CONFIDENCE_FACTORS_AR]
-    if len(rows) < len(canonical):
-        return False
-    for canon, r in zip(canonical, rows):
-        fname = str(r[0] if r else '').strip()
-        if fname != canon:
-            return False
-        if fname in ('ال', 'عامل', 'اك', 'مدخلات') or len(fname) < 4:
-            return False
-    return True
+    # The table carries one whole canonical list: Arabic or English.
+    for factors in (CANONICAL_CONFIDENCE_FACTORS_AR,
+                    CANONICAL_CONFIDENCE_FACTORS_EN):
+        canonical = [f[0] for f in factors]
+        if len(rows) < len(canonical):
+            continue
+        if all(str(r[0] if r else '').strip() == canon
+               for canon, r in zip(canonical, rows)):
+            return True
+    return False
 
 
 def roadmap_cell_density_valid(
