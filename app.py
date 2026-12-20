@@ -4992,6 +4992,27 @@ class DomainContaminationError(RuntimeError):
     """
 
 
+def _forbidden_term_found(term, text_lc):
+    """True when a forbidden cross-domain term occurs in ``text_lc``.
+
+    Terms written in Latin letters are matched as whole words. They used
+    to be matched as substrings after stripping the spaces that the term
+    list carries on purpose (``' SOC '``), so "soc" matched inside
+    "associated", "social" and "society": ordinary English prose was
+    reported as cyber contamination, every section was sent for AI repair,
+    and the repaired text failed the same check. Other terms (Arabic)
+    keep the substring match.
+    """
+    core = (term or '').strip().lower()
+    if not core:
+        return False
+    if re.fullmatch(r'[a-z0-9][a-z0-9 /&.\-]*', core):
+        return re.search(
+            r'(?<![a-z0-9])' + re.escape(core) + r'(?![a-z0-9])',
+            text_lc) is not None
+    return core in text_lc
+
+
 def validate_domain_isolation(sections: dict, domain_context: dict,
                               keys_to_check=None) -> list:
     """Detect cross-domain contamination in generated strategy sections.
@@ -5010,7 +5031,8 @@ def validate_domain_isolation(sections: dict, domain_context: dict,
          ``DomainContaminationError``.
 
     Matching rules:
-      * Case-insensitive substring match against ``forbidden_terms``.
+      * Case-insensitive match against ``forbidden_terms``; Latin terms
+        are matched as whole words (see ``_forbidden_term_found``).
       * Terms shorter than 3 chars are ignored to avoid false positives.
       * Terms whose lowercase form already appears in the user-selected
         frameworks (handled by ``get_strategy_domain_context``) are NOT in
@@ -5034,8 +5056,7 @@ def validate_domain_isolation(sections: dict, domain_context: dict,
         text_lc = text.lower()
         found = []
         for term in forbidden:
-            t_lc = term.strip().lower()
-            if t_lc and t_lc in text_lc:
+            if _forbidden_term_found(term, text_lc):
                 found.append(term.strip())
         if found:
             contamination.append({
@@ -61002,10 +61023,7 @@ def ai_repair_strategy_section(
         contaminated = []
         cl_lc = cleaned.lower()
         for term in forbidden:
-            t = (term or "").strip().lower()
-            if not t:
-                continue
-            if t in cl_lc:
+            if _forbidden_term_found(term, cl_lc):
                 contaminated.append(term)
         return cleaned, contaminated
 
