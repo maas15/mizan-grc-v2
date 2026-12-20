@@ -112,6 +112,43 @@ class NonCyberRoadmapKeepsRowsTests(unittest.TestCase):
         self.assertTrue(any(_ARABIC.search(r[2]) for r in out))
 
 
+class ShortenedRowsAreNotDuplicatesTests(unittest.TestCase):
+    _A = ('Establish enterprise-wide AI governance standards for '
+          'institutionalisation across every business unit')
+    _B = ('Establish enterprise-wide AI governance standards for '
+          'operationalisation across every business unit')
+
+    def _rows(self, domain_fw):
+        return [
+            ['Phase 1: Establish (1-6 months)', 'Month 1–2', self._A,
+             'Head of AI Governance', 'Approved governance standards',
+             domain_fw],
+            ['Phase 1: Establish (1-6 months)', 'Month 3–4', self._B,
+             'Head of AI Governance', 'Operating governance standards',
+             domain_fw],
+        ]
+
+    def test_rows_that_differ_after_the_cut_are_both_kept(self):
+        out = _build(rows=self._rows('SDAIA'))
+        periods = [r[1] for r in out]
+        self.assertIn('Month 1–2', periods)
+        self.assertIn('Month 3–4', periods)
+
+    def test_same_for_the_cyber_domain(self):
+        out = _build(domain='cyber', rows=self._rows('NCA ECC'))
+        periods = [r[1] for r in out]
+        self.assertIn('Month 1–2', periods)
+        self.assertIn('Month 3–4', periods)
+
+    def test_true_duplicates_are_still_dropped(self):
+        rows = self._rows('SDAIA')
+        rows[1][2] = rows[0][2]
+        out = _build(rows=rows)
+        self.assertEqual(
+            len([r for r in out if r[2].startswith('Establish enterprise')]),
+            1)
+
+
 class TruncationHelperTests(unittest.TestCase):
     def test_short_text_is_unchanged(self):
         self.assertEqual(psr._truncate_roadmap_text('Short', 20, 'en'),

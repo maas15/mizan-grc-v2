@@ -2892,6 +2892,13 @@ def build_roadmap_render_spec(
                 'display_output': filled[4],
             })
         init_key = (filled[2] or '').strip()[:60]
+        # A shortened cell no longer identifies its row: two initiatives
+        # that differ only after the cut would look like duplicates. Use
+        # the full source text for those.
+        _raw_init = str(meta.get('raw_initiative') or '').strip()
+        if (init_key.endswith(('...', '…'))
+                and len(_raw_init) > len(init_key)):
+            init_key = _raw_init[:160]
         if init_key in seen_inits:
             continue
         seen_inits.add(init_key)
