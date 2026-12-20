@@ -6806,8 +6806,9 @@ def ensure_strategy_professional_model(
     lang_n = 'ar' if (lang or '').lower() in ('ar', 'arabic') else 'en'
     content_sections = _resolve_content_sections(
         content, sections, section_splitter=section_splitter)
-    return enrich_professional_blocks(
+    model = enrich_professional_blocks(
         model, content_sections, metadata, lang_n)
+    return localize_catalog_text_in_model(model, lang_n)
 
 
 _SAVED_SECTION_BLOCK = {
@@ -7111,8 +7112,9 @@ def build_professional_strategy_document_model(
     content_sections = _resolve_content_sections(
         content, sections, section_splitter=section_splitter)
 
-    return enrich_professional_blocks(
+    model = enrich_professional_blocks(
         model, content_sections, metadata, lang_n)
+    return localize_catalog_text_in_model(model, lang_n)
 
 
 def confidence_factor_labels_intact(
@@ -8330,3 +8332,38 @@ def run_visual_quality_gate(
     except Exception:
         pass
     return gate
+
+
+def _localize_catalog_value(value: Any, lang: str) -> Any:
+    from release_engine_v3.domain_substance_en import (
+        catalog_text_for_language,
+    )
+    if isinstance(value, str):
+        return catalog_text_for_language(value, lang)
+    if isinstance(value, list):
+        return [_localize_catalog_value(v, lang) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_localize_catalog_value(v, lang) for v in value)
+    if isinstance(value, dict):
+        return {k: _localize_catalog_value(v, lang) for k, v in value.items()}
+    return value
+
+
+def localize_catalog_text_in_model(
+        model: Optional[Dict[str, Any]], lang: str = 'ar') -> Any:
+    """Write domain-catalogue cells in the document language.
+
+    The domain catalogues (traceability capabilities, gaps, initiatives,
+    metrics, risks and default owners) are Arabic. A non-Arabic document
+    showed those cells in Arabic. Only cells that are exactly a catalogue
+    string are replaced; the strategy's own text is never touched, and
+    Arabic documents are returned unchanged.
+    """
+    if not isinstance(model, dict):
+        return model
+    if str(lang or 'ar').lower().startswith('ar'):
+        return model
+    blocks = model.get('blocks')
+    if isinstance(blocks, dict):
+        model['blocks'] = _localize_catalog_value(blocks, lang)
+    return model
