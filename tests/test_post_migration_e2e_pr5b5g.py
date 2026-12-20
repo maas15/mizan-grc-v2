@@ -236,7 +236,9 @@ def _ai_repaired_kpi_for(domain):
 
 def _ai_repaired_roadmap_for(domain):
     """English roadmap with >= consulting-floor substantive rows."""
-    n = max(getattr(_APP, '_RICHNESS_MIN_ROADMAP_ROWS', 4) + 2, 8)
+    # Non-cyber domains must also meet the export contract's minimum.
+    n = max(getattr(_APP, '_RICHNESS_MIN_ROADMAP_ROWS', 4) + 2, 8,
+            getattr(_APP, '_EXPORT_MIN_ROADMAP_ROWS', 0))
     header = (
         '## 5. Implementation Roadmap\n\n'
         '| # | Activity | Owner | Timeline | Deliverable |\n'
