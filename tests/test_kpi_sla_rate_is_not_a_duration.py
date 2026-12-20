@@ -76,6 +76,32 @@ class DurationMetricsStillDetectedTests(unittest.TestCase):
         self.assertIsNotNone(issue)
         self.assertEqual(issue['reason'], 'time_metric_percentage_target')
 
+    def test_duration_name_with_sla_marker_is_not_a_rate(self):
+        # A name that states a duration stays a duration even when it
+        # mentions an SLA: a percentage target on it is a contradiction.
+        name = 'Mean response time within SLA'
+        formula = ('Sum critical incident response times / '
+                   'critical incident count')
+        self.assertFalse(psr._is_sla_rate_metric(name, '95%'))
+        self.assertEqual(psr._derive_kpi_target(name, '95%', 'en'),
+                         '< 4 hours')
+        issue = psr._kpi_metric_semantics_row_issue(
+            name, 'KPI', '95%', formula, 'SIEM', 'en', 1)
+        self.assertIsNotNone(issue)
+        self.assertEqual(issue['reason'], 'time_metric_percentage_target')
+
+    def test_duration_name_that_states_a_rate_is_a_rate(self):
+        self.assertTrue(psr._is_sla_rate_metric(
+            'Incident response SLA compliance rate', '≥ 95%'))
+
+    def test_sla_rate_with_a_duration_formula_is_still_flagged(self):
+        # The name and target say "rate", but the formula computes an
+        # average duration: the row contradicts itself and stays flagged.
+        issue = psr._kpi_metric_semantics_row_issue(
+            'Incident response SLA compliance rate', 'KPI', '≥ 95%',
+            'Sum of response times / incident count', 'SIEM', 'en', 1)
+        self.assertIsNotNone(issue)
+
     def test_duration_target_is_not_an_sla_rate(self):
         self.assertFalse(psr._is_sla_rate_metric(
             'Incident response time', '< 4 hours'))

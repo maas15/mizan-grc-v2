@@ -4048,9 +4048,10 @@ def normalize_roadmap_table(
             'row_meta': row_meta}
 
 
-_SLA_RATE_MARKERS = (
-    'sla', 'timeliness', 'on time', 'on-time', 'within',
-    'ضمن', 'في الوقت', 'اتفاقية مستوى الخدمة',
+_SLA_RATE_MARKERS = ('sla', 'timeliness', 'on time', 'on-time', 'within')
+_RATE_NAME_WORDS = (
+    'rate', 'ratio', 'percentage', 'share', 'compliance', 'adherence',
+    'timeliness', 'on time', 'on-time',
 )
 
 
@@ -4063,12 +4064,19 @@ def _is_sla_rate_metric(name: str, target: str) -> bool:
     for a response-time metric, replaced its target with "< 4 hours", and
     the semantics gate then refused the export because a time target sat
     next to a percentage formula.
+
+    A name that states a duration ("Mean response time within SLA") is not
+    a rate unless it also says so ("... compliance rate"): a percentage
+    target on such a row is still a contradiction.
     """
     t = (target or '').strip().lower()
     if '%' not in t:
         return False
-    blob = f'{(name or "").strip().lower()} {t}'
-    return any(k in blob for k in _SLA_RATE_MARKERS)
+    n = (name or '').strip().lower()
+    if _is_time_based_metric(name) and not any(
+            k in n for k in _RATE_NAME_WORDS):
+        return False
+    return any(k in f'{n} {t}' for k in _SLA_RATE_MARKERS)
 
 
 def _is_time_based_metric(name: str) -> bool:
@@ -4794,9 +4802,11 @@ def _kpi_metric_semantics_row_issue(
     reason = ''
     # A percentage of cases handled within a time limit is a rate: its
     # percentage target and ratio formula agree with each other.
-    _duration = (
-        _is_time_based_metric(name)
-        and not _is_sla_rate_metric(name, target))
+    _sla_rate = (
+        _is_sla_rate_metric(name, target)
+        and (not str(formula or '').strip()
+             or _is_percentage_formula(formula)))
+    _duration = _is_time_based_metric(name) and not _sla_rate
     if _duration and '%' in str(target):
         reason = 'time_metric_percentage_target'
     elif _duration and _is_percentage_formula(formula):
