@@ -89402,12 +89402,18 @@ def api_generate_pdf():
                         Paragraph(_pro_text(val, 'value'), _pro_value_sty),
                     ])
                 if _rows:
-                    _gt = Table(
-                        _rows,
-                        colWidths=[_PRO_PAGE_W * 0.28, _PRO_PAGE_W * 0.72],
-                    )
+                    _es_w = [_PRO_PAGE_W * 0.28, _PRO_PAGE_W * 0.72]
+                    _es_lbl_col = 0
+                    if is_arabic:
+                        # Arabic: the label column is on the right. Cells
+                        # are still written label-first (see _RTLTable).
+                        _rows = [list(reversed(_r)) for _r in _rows]
+                        _es_w = list(reversed(_es_w))
+                        _es_lbl_col = 1
+                    _gt = (_RTLTable if is_arabic else Table)(
+                        _rows, colWidths=_es_w)
                     _gt.setStyle(TableStyle([
-                        ('BACKGROUND', (0, 0), (0, -1),
+                        ('BACKGROUND', (_es_lbl_col, 0), (_es_lbl_col, -1),
                          colors.HexColor('#F3F4F6')),
                         ('GRID', (0, 0), (-1, -1), 0.4,
                          colors.HexColor('#D1D5DB')),
