@@ -82171,6 +82171,23 @@ def api_export_status(task_id):
 _EXPORT_PREVIEW_TTL_SECONDS = 30 * 60
 
 
+def _export_preview_enabled():
+    """The preview exists on the staging site only.
+
+    ``MIZAN_EXPORT_PREVIEW`` decides when it is set (1/true/on enables,
+    anything else disables). When it is not set, the preview is on only for
+    a Render service whose name or public hostname contains "staging".
+    Production keeps no copy of an exported file and serves no preview.
+    """
+    flag = os.environ.get('MIZAN_EXPORT_PREVIEW')
+    if flag is not None and flag.strip() != '':
+        return flag.strip().lower() in ('1', 'true', 'yes', 'on')
+    for key in ('RENDER_SERVICE_NAME', 'RENDER_EXTERNAL_HOSTNAME'):
+        if 'staging' in (os.environ.get(key) or '').lower():
+            return True
+    return False
+
+
 def _export_preview_owner():
     state, owner = _docx_parse_supplied_id(
         session.get('user_id'), required=True)
@@ -82186,6 +82203,8 @@ def _export_preview_path(owner):
 
 def _export_preview_store(src_path):
     """Copy the PDF being downloaded to the current user's preview slot."""
+    if not _export_preview_enabled():
+        return
     try:
         owner = _export_preview_owner()
         if owner is None:
@@ -82202,6 +82221,8 @@ def _export_preview_store(src_path):
 def _export_preview_current():
     """Path of the current user's preview PDF, or None if absent/expired."""
     import time
+    if not _export_preview_enabled():
+        return None
     owner = _export_preview_owner()
     if owner is None:
         return None

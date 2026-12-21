@@ -12,6 +12,7 @@ def app_mod(monkeypatch, tmp_path):
     import app as app_mod
     # isolate the preview directory per test
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setenv('MIZAN_EXPORT_PREVIEW', '1')
     app_mod.app.config['TESTING'] = True
     return app_mod
 
@@ -98,3 +99,35 @@ def test_copy_expires(app_mod, tmp_path):
     _login(client, 7)
     assert client.get('/api/export-last/info').status_code == 404
     assert not os.path.exists(path)
+
+
+def test_off_by_default_outside_staging(app_mod, tmp_path, monkeypatch):
+    for key in ('MIZAN_EXPORT_PREVIEW', 'RENDER_SERVICE_NAME',
+                'RENDER_EXTERNAL_HOSTNAME'):
+        monkeypatch.delenv(key, raising=False)
+    assert app_mod._export_preview_enabled() is False
+    src = tmp_path / 'out.pdf'
+    _pdf(src)
+    _store_for(app_mod, 7, src)
+    assert not os.path.exists(app_mod._export_preview_path(7))
+    client = app_mod.app.test_client()
+    _login(client, 7)
+    assert client.get('/api/export-last/info').status_code == 404
+    assert client.get('/api/export-last/page/1').status_code == 404
+
+
+def test_on_for_a_staging_render_service(app_mod, monkeypatch):
+    monkeypatch.delenv('MIZAN_EXPORT_PREVIEW', raising=False)
+    monkeypatch.setenv('RENDER_SERVICE_NAME', 'mizan-grc')
+    monkeypatch.setenv(
+        'RENDER_EXTERNAL_HOSTNAME', 'mizan-grc-rel21-staging.onrender.com')
+    assert app_mod._export_preview_enabled() is True
+    monkeypatch.setenv('RENDER_EXTERNAL_HOSTNAME', 'mizan-grc.onrender.com')
+    assert app_mod._export_preview_enabled() is False
+
+
+def test_explicit_flag_overrides_the_hostname(app_mod, monkeypatch):
+    monkeypatch.setenv(
+        'RENDER_EXTERNAL_HOSTNAME', 'mizan-grc-rel21-staging.onrender.com')
+    monkeypatch.setenv('MIZAN_EXPORT_PREVIEW', '0')
+    assert app_mod._export_preview_enabled() is False
