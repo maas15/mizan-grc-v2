@@ -725,6 +725,15 @@ def apply_fidelity_to_blocks(
                 replacement_fw=replacement_fw,
                 replacement_owner=replacement_owner,
             )
+        kpi_guide_tables = (nb.get('kpi_guide_tables')
+                            if key == 'appendices' else None)
+        if kpi_guide_tables and strip:
+            nb['kpi_guide_tables'] = _scrub_table_cells(
+                list(kpi_guide_tables),
+                strip=strip, lang=lang,
+                replacement_fw=replacement_fw,
+                replacement_owner=replacement_owner,
+            )
         out[key] = nb
     return out
 

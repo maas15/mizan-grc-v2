@@ -228,6 +228,14 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'font_size': 8, 'header_font_size': 9, 'padding': 5,
         'max_cell_len': 90, 'render_mode': 'table',
     },
+    # KPI assessment-guide step tables (appendix): the action and the output
+    # are sentences, so both wrap inside their cells instead of being cut.
+    'kpi_guide': {
+        'col_weights': [0.08, 0.34, 0.18, 0.16, 0.24],
+        'font_size': 8, 'header_font_size': 9, 'padding': 5,
+        'max_cell_len': 120, 'render_mode': 'table',
+        'wrap_columns': (1, 2, 3, 4),
+    },
     'env': {
         'col_weights': [0.28, 0.18, 0.14, 0.40],
         'font_size': 8, 'header_font_size': 9, 'padding': 5,
@@ -279,6 +287,55 @@ SCHEMA_GAP_MAIN_AR = (
 SCHEMA_GAP_ACTION_AR = (
     'الخطوة', 'الإجراء', 'المسؤول', 'الإطار الزمني', 'الناتج',
 )
+SCHEMA_KPI_GUIDE_AR = (
+    'الخطوة', 'الإجراء', 'الأداة / النظام', 'المسؤول', 'الناتج',
+)
+SCHEMA_KPI_GUIDE_EN = (
+    'Step', 'Action', 'Tool / System', 'Owner', 'Output',
+)
+KPI_GUIDE_APPENDIX_TITLE_AR = 'ملحق د — أدلة تقييم مؤشرات الأداء'
+KPI_GUIDE_APPENDIX_TITLE_EN = 'Appendix D — KPI Assessment Guides'
+_KPI_GUIDE_COLUMN_KEYWORDS = (
+    ('خطوة', 'step'),
+    ('إجراء', 'اجراء', 'action'),
+    ('أداة', 'اداة', 'نظام', 'tool', 'system'),
+    ('مسؤول', 'مالك', 'owner', 'responsible'),
+    ('ناتج', 'مخرج', 'output', 'deliverable'),
+)
+
+
+def _kpi_guide_step_rows(tbl: List[List[str]]) -> List[List[str]]:
+    """Rows of one assessment-guide table in the five guide columns.
+
+    Cells are placed by the source header (Step, Action, Tool / System,
+    Owner, Output), so a guide written without one of the columns keeps
+    every other cell under its own heading.
+    """
+    hdr = [str(h or '').strip().lower() for h in tbl[0]]
+    idx: List[int] = []
+    for kws in _KPI_GUIDE_COLUMN_KEYWORDS:
+        found = -1
+        for i, h in enumerate(hdr):
+            if i in idx:
+                continue
+            if any(k in h for k in kws):
+                found = i
+                break
+        idx.append(found)
+    rows: List[List[str]] = []
+    for n, r in enumerate(tbl[1:], 1):
+        cells = []
+        for ci, i in enumerate(idx):
+            v = str(r[i]).strip() if 0 <= i < len(r) else ''
+            if not v or v in ('-', '--', '—'):
+                v = str(n) if ci == 0 else '—'
+            cells.append(v)
+        if all(c == '—' for c in cells[1:]):
+            continue
+        rows.append(cells)
+    return rows
+
+
 SCHEMA_GAP_ACTION_EN = (
     'Step', 'Action', 'Owner', 'Timeframe', 'Output',
 )
@@ -3139,6 +3196,10 @@ def _finalize_professional_blocks(
             blk['gap_action_tables'] = [
                 _sanitize_table_spec(t, lang) or t
                 for t in (blk.get('gap_action_tables') or [])]
+        if kind == 'appendices' and blk.get('kpi_guide_tables'):
+            blk['kpi_guide_tables'] = [
+                _sanitize_table_spec(t, lang) or t
+                for t in (blk.get('kpi_guide_tables') or [])]
         if kind == 'scope_frameworks' and blk.get('frameworks'):
             blk['frameworks'] = [
                 {**fw,
@@ -3236,7 +3297,8 @@ def get_professional_export_section_keys(
         elif kind == 'strategic_pillars' and blk.get('pillar_blocks'):
             present.append(kind)
         elif kind == 'appendices' and (
-                blk.get('entries') or blk.get('gap_action_tables')):
+                blk.get('entries') or blk.get('gap_action_tables')
+                or blk.get('kpi_guide_tables')):
             present.append(kind)
         elif kind == 'governance_ownership' and blk.get('rows'):
             present.append(kind)
@@ -5229,12 +5291,15 @@ def extract_kpi_assessment_guides(
     """Preserve KPI assessment-guide headings and formula prose in the model."""
     paras: List[str] = []
     guide_tables: List[Dict[str, Any]] = []
+    step_tables: List[Dict[str, Any]] = []
+    step_schema = list(
+        SCHEMA_KPI_GUIDE_AR if lang == 'ar' else SCHEMA_KPI_GUIDE_EN)
     src = section_text or ''
     guides_re = re.compile(
         r'(?ms)^#{2,3}\s*(?:KPI Assessment|أدلة تقييم)[^\n]*\n(.*)$')
     m = guides_re.search(src)
     if not m:
-        return {'paragraphs': [], 'guide_tables': []}
+        return {'paragraphs': [], 'guide_tables': [], 'step_tables': []}
     body = m.group(1)
     guide_heading = (
         'أدلة تقييم مؤشرات الأداء' if lang == 'ar'
@@ -5284,7 +5349,16 @@ def extract_kpi_assessment_guides(
                     'rows': rows,
                     'title': title or guide_heading,
                 })
-    return {'paragraphs': paras, 'guide_tables': guide_tables}
+            step_rows = _kpi_guide_step_rows(tbl)
+            if step_rows:
+                step_tables.append({
+                    'schema': 'kpi_guide',
+                    'header': list(step_schema),
+                    'rows': step_rows,
+                    'title': title or guide_heading,
+                })
+    return {'paragraphs': paras, 'guide_tables': guide_tables,
+            'step_tables': step_tables}
 
 
 def normalize_gap_tables(
@@ -6664,6 +6738,19 @@ def enrich_professional_blocks(
         'tables': kpi_tables + _guide_tables,
         'paragraphs': kpi_guides.get('paragraphs', []),
     }
+    # The step table of every KPI assessment guide goes to its own appendix
+    # (like the gap action plans in Appendix C). The KPI section keeps the
+    # main and formula tables, which the returned-file checks read.
+    _kpi_step_tables = list(kpi_guides.get('step_tables') or [])
+    if _main_tbls and _kpi_step_tables:
+        _appx = dict(blocks.get('appendices') or {})
+        _appx['kpi_guide_tables'] = _kpi_step_tables
+        _appx['kpi_guide_title'] = (
+            KPI_GUIDE_APPENDIX_TITLE_AR if lang_n == 'ar'
+            else KPI_GUIDE_APPENDIX_TITLE_EN)
+        if not _appx.get('title'):
+            _appx['title'] = 'الملاحق' if lang_n == 'ar' else 'Appendices'
+        blocks['appendices'] = _appx
     blocks = _normalize_kpi_tables_semantics(
         {'blocks': blocks, 'domain': domain_n}, lang_n,
         domain=domain_n)['blocks']
@@ -7371,7 +7458,8 @@ def prcy47_docmodel_professional_checks(
         if kind == 'traceability_matrix':
             return bool(blk.get('split_tables') or blk.get('rows'))
         if kind == 'appendices':
-            return bool(blk.get('entries') or blk.get('gap_action_tables'))
+            return bool(blk.get('entries') or blk.get('gap_action_tables')
+                        or blk.get('kpi_guide_tables'))
         return False
 
     pdf_docx_section_parity = all(
