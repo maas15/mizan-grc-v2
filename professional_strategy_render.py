@@ -232,6 +232,9 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'col_weights': [0.28, 0.18, 0.14, 0.40],
         'font_size': 8, 'header_font_size': 9, 'padding': 5,
         'max_cell_len': 90, 'render_mode': 'table',
+        # The proposed treatment carries the strategy's own linked action,
+        # which is a full sentence: it wraps inside its (widest) cell.
+        'wrap_columns': (3,),
     },
 }
 
@@ -5893,6 +5896,13 @@ def normalize_environment_table(
         i_impact = _col_index(hdr, ('التأثير', 'الأثر', 'impact'))
         i_prio = _col_index(hdr, ('الأولوية', 'priority'))
         i_treat = _col_index(hdr, ('المعالجة', 'treatment', 'mitigation'))
+        if i_treat < 0:
+            # The generated matrix names this column "Linked Initiative or
+            # Action" / "المبادرة أو الإجراء المرتبط"; it is the treatment.
+            i_treat = _col_index(hdr, (
+                'المبادرة', 'الإجراء', 'initiative', 'action'))
+            if i_treat in (i_threat, i_impact, i_prio):
+                i_treat = -1
         if i_threat < 0 and i_impact < 0:
             continue
         for ri, r in enumerate(tbl[1:]):

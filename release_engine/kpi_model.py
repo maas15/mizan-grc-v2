@@ -318,7 +318,13 @@ def repair_kpi_canonical_families(
     rebuilt_rows = _renumber_rows(rebuilt_rows)
     out_lines = list(lines)
     row_idx = 0
+    # Only the main KPI table is rebuilt. Numbered rows of the tables that
+    # follow it (assessment-guide steps, evidence lists) belong to other
+    # tables and must be left exactly as written.
+    main_start, main_end = _main_kpi_table_span(out_lines)
     for i, ln in enumerate(out_lines):
+        if i < main_start or i >= main_end:
+            continue
         if not ln.strip().startswith('|') or '---' in ln:
             continue
         cells = [c.strip() for c in ln.strip('|').split('|')]
@@ -439,6 +445,37 @@ def _parse_kpi_rows(text: str) -> Tuple[List[str], List[List[str]]]:
         if cells and cells[0].isdigit():
             rows.append(cells)
     return lines, rows
+
+
+def _main_kpi_table_span(lines: List[str]) -> Tuple[int, int]:
+    """Line span ``[start, end)`` of the main KPI table's data rows.
+
+    Mirrors :func:`_parse_kpi_rows`: the table starts after the first header
+    line naming the metric column and ends at the first non-table line that
+    follows a data row. Returns ``(len, len)`` when there is no such table.
+    """
+    header_idx = -1
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith('|') and ('وصف' in ln or 'Metric' in ln):
+            header_idx = i
+            break
+    if header_idx < 0:
+        return len(lines), len(lines)
+    seen_row = False
+    end = len(lines)
+    for i in range(header_idx + 1, len(lines)):
+        ln = lines[i]
+        if not ln.strip().startswith('|') or '---' in ln:
+            if seen_row:
+                end = i
+                break
+            continue
+        cells = [c.strip() for c in ln.strip('|').split('|')]
+        if cells and cells[0].isdigit():
+            seen_row = True
+    if not seen_row:
+        return len(lines), len(lines)
+    return header_idx + 1, end
 
 
 def _renumber_rows(rows: List[List[str]]) -> List[List[str]]:
