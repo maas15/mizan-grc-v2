@@ -76,3 +76,18 @@ def test_long_treatment_does_not_block_the_pdf():
     warnings = psr.collect_vertical_stack_warnings(model)
     assert not [w for w in warnings
                 if 'Proposed Treatment' in str(w)]
+
+
+def test_long_threat_and_impact_cells_do_not_block_the_pdf():
+    """Rows taken from a strategy generated on staging: the Impact column
+    raised five unresolvable stack warnings and the PDF was refused."""
+    text = """| # | Dimension / Threat | Source / Signal | Potential Impact | Linked Initiative or Action |
+|---|---|---|---|---|
+| 1 | Absence of a formal model inventory across the organization and its affiliated entities in every region | Decentralized AI adoption | Ungoverned AI systems operating outside the SDAIA AI Governance Framework, unquantifiable risk exposure | Deploy an enterprise-wide Model Inventory |
+| 2 | AI model drift causing silent degradation of decision quality | No monitoring | Progressive erosion of service accuracy, undetected discrimination in citizen-facing outputs | Implement continuous model monitoring |
+"""
+    tbl = psr.normalize_environment_table(text, 'en')
+    model = {'blocks': {'environment_context': {
+        'title': 'Environment', 'tables': [tbl]}}}
+    assert psr.collect_vertical_stack_warnings(model) == []
+    assert tbl['rows'][0][1].endswith('unquantifiable risk exposure')
