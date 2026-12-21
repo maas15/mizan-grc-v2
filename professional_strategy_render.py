@@ -5440,6 +5440,51 @@ def _pillar_blocks_export_substantive(blocks: List[Dict[str, Any]]) -> bool:
     return any((pb.get('table') or {}).get('rows') for pb in blocks)
 
 
+_PILLAR_AR_COLUMN_KEYWORDS = (
+    ('مبادرة', 'initiative'),
+    ('وصف', 'description'),
+    ('مخرج', 'deliverable', 'output'),
+    ('مسؤول', 'مالك', 'owner'),
+)
+
+
+def _align_arabic_pillar_rows(
+        src_header: List[str], rows: List[List[str]]) -> List[List[str]]:
+    """Place pillar cells under the Arabic schema by the source header.
+
+    The Arabic schema is ``# | المبادرة | الوصف | المخرج المتوقع | المسؤول``.
+    A source table written without the ``#`` column was filled positionally,
+    so the initiative name landed under ``#`` (and was then dropped), the
+    description under "المبادرة", the owner under "المخرج المتوقع" and the
+    owner column was left empty.
+    """
+    hdr = [str(h or '').strip().lower() for h in src_header]
+    idx: List[int] = []
+    for kws in _PILLAR_AR_COLUMN_KEYWORDS:
+        found = -1
+        for i, h in enumerate(hdr):
+            if i in idx:
+                continue
+            if any(k in h for k in kws):
+                found = i
+                break
+        idx.append(found)
+    if idx[0] < 0:
+        return rows
+    num_idx = -1
+    for i, h in enumerate(hdr):
+        if i not in idx and h in ('#', 'م', 'رقم', 'no', 'no.'):
+            num_idx = i
+            break
+    out: List[List[str]] = []
+    for n, r in enumerate(rows, 1):
+        def _cell(i: int) -> str:
+            return str(r[i]).strip() if 0 <= i < len(r) else ''
+        num = _cell(num_idx) or str(n)
+        out.append([num] + [_cell(i) for i in idx])
+    return out
+
+
 def _parse_pillar_block_chunks(
         section_text: str, lang: str = 'ar') -> List[Dict[str, Any]]:
     blocks: List[Dict[str, Any]] = []
@@ -5474,10 +5519,13 @@ def _parse_pillar_block_chunks(
                         schema = list(SCHEMA_PILLAR_INITIATIVES_EN)
                 else:
                     schema = list(SCHEMA_PILLAR_INITIATIVES_AR)
+                data_rows = tbl[1:]
+                if schema == list(SCHEMA_PILLAR_INITIATIVES_AR):
+                    data_rows = _align_arabic_pillar_rows(src_header, data_rows)
                 init_tbl = {
                     'schema': 'pillar_initiatives',
                     'header': schema,
-                    'rows': [_normalize_row(r, len(schema)) for r in tbl[1:]],
+                    'rows': [_normalize_row(r, len(schema)) for r in data_rows],
                 }
                 break
         blocks.append({
