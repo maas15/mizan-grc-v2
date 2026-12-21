@@ -86889,7 +86889,7 @@ def api_generate_pdf():
         # (e.g. "تهدف" appearing alone on a line).
         arabic_wrap_width = text_width - 12  # 12pt safety margin
         
-        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0):
+        def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0, wrap_width_override=None):
             """Process Arabic text for correct display in PDF.
             
             Strategy: reshape → manual word-wrap → get_display per line → join with <br/>
@@ -86910,7 +86910,7 @@ def api_generate_pdf():
                     from reportlab.pdfbase.pdfmetrics import stringWidth
                     wrap_font = font_name_for_wrap or arabic_font_name
                     # Use tighter width to prevent ReportLab re-wrapping
-                    wrap_width = arabic_wrap_width - extra_indent
+                    wrap_width = (wrap_width_override or arabic_wrap_width) - extra_indent
                     
                     # Handle mixed content with HTML bold tags
                     if '<b>' in text or '</b>' in text:
@@ -88653,6 +88653,24 @@ def api_generate_pdf():
                         Paragraph(
                             f"<b>{_pro_text(label, 'label')}</b>", _hdr_sty))
             tbl_rows = [_hdr_cells]
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _cell_sw
+            _one_line_cols = set(
+                (prof or {}).get('single_line_columns') or ())
+            _ONE_LINE_MIN_FS = 5.5
+
+            def _cell_text_width(_t, _size):
+                # Width of the cell text as it will be drawn.
+                if str(_t).isascii():
+                    return _cell_sw(str(_t), 'Helvetica', _size)
+                if is_arabic:
+                    try:
+                        return _cell_sw(
+                            arabic_reshaper.reshape(str(_t)),
+                            arabic_font_name, _size)
+                    except Exception:
+                        pass
+                return _cell_sw(str(_t), _val_sty.fontName, _size)
+
             for r in rows:
                 cells = list(r) + [''] * (ncols - len(r))
                 row_cells = []
@@ -88664,13 +88682,45 @@ def api_generate_pdf():
                     # Sanitize before truncate so family:* markers never
                     # survive as ASCII leftovers (English cells previously
                     # skipped _pro_text and leaked family:gov / family:soc_siem).
-                    txt = _pro_text(str(c), 'value')
+                    # Sanitize and truncate the logical text first, then
+                    # shape it for the width of this cell. Shaping the whole
+                    # cell for the page width left ReportLab to re-wrap the
+                    # visual string, which put the first Arabic words of a
+                    # wrapped cell on its last line.
+                    _lang_c = 'ar' if is_arabic else 'en'
+                    txt = str(_prepare_final_render_text(
+                        str(c), _lang_c) or '').replace('\u00a0', ' ')
                     if prof and _ci not in _wrap_cols:
                         txt = _truncate_cell_for_profile(txt, prof)
-                    if str(txt).isascii():
-                        row_cells.append(Paragraph(str(txt), _ascii_val_sty))
-                    else:
-                        row_cells.append(Paragraph(str(txt), _val_sty))
+                    _inner_w = max(20.0, col_widths[_ci] - 2 * pad - 2)
+                    _cell_fs = fs
+                    if _ci in _one_line_cols and txt:
+                        # A calculation formula reads as one expression:
+                        # shrink it (down to a legible minimum) until it
+                        # fits on a single line; only a formula too long
+                        # even then is wrapped.
+                        while (_cell_fs > _ONE_LINE_MIN_FS
+                               and _cell_text_width(txt, _cell_fs) > _inner_w):
+                            _cell_fs -= 0.5
+                        if _cell_text_width(txt, _cell_fs) > _inner_w:
+                            # Too long for one line at any legible size:
+                            # keep the normal size and let it wrap.
+                            _cell_fs = fs
+                    _is_ascii = str(txt).isascii()
+                    if is_arabic and txt and not _is_ascii:
+                        try:
+                            txt = process_arabic(
+                                txt, arabic_font_name, _cell_fs,
+                                wrap_width_override=_inner_w)
+                        except Exception:
+                            txt = _pro_text(str(c), 'value')
+                    _base_sty = _ascii_val_sty if _is_ascii else _val_sty
+                    if _cell_fs != fs:
+                        _base_sty = ParagraphStyle(
+                            f'{_base_sty.name}Fit{int(_cell_fs * 10)}',
+                            parent=_base_sty, fontSize=_cell_fs,
+                            leading=_cell_fs + 3)
+                    row_cells.append(Paragraph(str(txt), _base_sty))
                 tbl_rows.append(row_cells)
             tbl = Table(
                 tbl_rows, colWidths=col_widths,

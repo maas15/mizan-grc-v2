@@ -360,6 +360,8 @@ def repair_kpi_canonical_families(
         if s.startswith('###') and ('صيغة' in s or 'formula' in s.lower()):
             in_formula = True
             continue
+        if in_formula and s.startswith('#'):
+            in_formula = False
         if in_formula and s.startswith('|') and '---' not in s:
             cells = [c.strip() for c in s.strip('|').split('|')]
             if cells and str(cells[0]).isdigit():
@@ -505,7 +507,11 @@ def _split_kpi_main_and_tail(text: str) -> Tuple[str, str]:
     tail_start = len(lines)
     for j in range(formula_idx + 1, len(lines)):
         s = lines[j].strip()
-        if s.startswith('## ') and not s.startswith('###'):
+        # Any heading ends the formula subsection. The KPI assessment
+        # guides ("### أدلة تقييم مؤشرات الأداء" and its "####" guides)
+        # follow it; they used to be treated as part of the formula table
+        # and were discarded whenever the formula table was rebuilt.
+        if s.startswith('#'):
             tail_start = j
             break
         if ('مؤشر المخاطر' in s or 'Risk Indicators' in s) and (
