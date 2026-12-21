@@ -88211,9 +88211,9 @@ def api_generate_pdf():
                 _HRF_PRO(width=_PRO_PAGE_W, thickness=2,
                          color=_PRO_ACC, spaceAfter=10),
             ]
-            # A section title never stays alone at the foot of a page.
-            for _h in out:
-                _h.keepWithNext = 1
+            # No keepWithNext here: a section starts on a fresh page, and
+            # chaining the title to a table taller than the page made
+            # ReportLab break once more, leaving a blank page before it.
             return out
 
         def _pro_render_doc_control(block):
@@ -88847,20 +88847,25 @@ def api_generate_pdf():
                     flow.append(Spacer(1, 0.05 * inch))
             _gap_title = block.get('gap_action_title') or ''
             _gap_tbls = block.get('gap_action_tables') or []
+            from reportlab.platypus import CondPageBreak as _AppxCPB
+
             def _appx_keep(_fl):
-                # a title stays on the page of the table it introduces
-                _fl.keepWithNext = 1
                 flow.append(_fl)
 
             if _gap_tbls:
                 if _gap_title:
+                    # room for the appendix title, a table title and the
+                    # first rows; otherwise start on the next page
+                    flow.append(_AppxCPB(2.4 * inch))
                     flow.append(Spacer(1, 0.12 * inch))
                     _appx_keep(Paragraph(
                         f"<b>{_pro_text(_gap_title, 'label')}</b>",
                         _pro_label_sty))
                     _appx_keep(Spacer(1, 0.08 * inch))
-                for _gt in _gap_tbls:
+                for _gi, _gt in enumerate(_gap_tbls):
                     if _gt.get('title'):
+                        if _gi or not _gap_title:
+                            flow.append(_AppxCPB(1.7 * inch))
                         _appx_keep(Paragraph(
                             _pro_text(_gt['title'], 'label'),
                             _pro_label_sty))
@@ -89649,10 +89654,17 @@ def api_generate_pdf():
                         'ProKpiSubhead', parent=_pro_label_sty,
                         fontSize=11, leading=15, spaceBefore=4)
 
+                    from reportlab.platypus import CondPageBreak as _KpiCPB
+
                     def _kpi_keep(_fl):
-                        # sub-headings travel with the table they introduce
-                        _fl.keepWithNext = 1
                         story.append(_fl)
+
+                    def _kpi_room(_inches):
+                        # Start a new page unless this much room is left, so
+                        # a sub-heading is followed by the first rows of its
+                        # table. (Chaining with keepWithNext would move a
+                        # table taller than the page and strand the title.)
+                        story.append(_KpiCPB(_inches * inch))
 
                     for para in (blk.get('paragraphs') or []):
                         if not (para and str(para).strip()):
@@ -89663,6 +89675,7 @@ def api_generate_pdf():
                             # table, in the appendix
                             continue
                         if _guide_head_re.search(_ptxt):
+                            _kpi_room(3.0)
                             _kpi_keep(Paragraph(
                                 f"<b>{_pro_text(_ptxt, 'label')}</b>",
                                 _kpi_sub_sty))
@@ -89680,6 +89693,7 @@ def api_generate_pdf():
                         _kpi_keep(Spacer(1, 0.08 * inch))
                     for tbl in (blk.get('tables') or []):
                         if tbl.get('title'):
+                            _kpi_room(2.2)
                             _kpi_keep(Paragraph(
                                 f"<b>{_pro_text(tbl['title'], 'label')}</b>",
                                 _kpi_sub_sty))
@@ -89716,6 +89730,11 @@ def api_generate_pdf():
                 # governance/traceability page breaks. Skip the extra
                 # break so we do not leave a blank page.
                 if kind != 'confidence_risk_register':
+                    # A trailing spacer that no longer fits is carried to
+                    # the next page; the section break after it then left
+                    # that page blank. Drop it before breaking.
+                    while story and isinstance(story[-1], Spacer):
+                        story.pop()
                     story.append(PageBreak())
             return tracker
 
@@ -89882,6 +89901,8 @@ def api_generate_pdf():
                         continue
                     for _fl in _renderer(_blk):
                         story.append(_fl)
+                    while story and isinstance(story[-1], Spacer):
+                        story.pop()
                     story.append(PageBreak())
             except Exception as _pre_err:
                 print(f'[STRATEGY-DOC-MODEL] pre-body non-fatal: '
