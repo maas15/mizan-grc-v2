@@ -183,19 +183,23 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
     'kpi_main': {
         # REL3.3 — denser safe table layout (never cards): smaller font/padding,
         # wider formula/source wrap budget so forced table lock produces bytes.
-        'col_weights': [0.05, 0.15, 0.07, 0.13, 0.19, 0.12, 0.13, 0.16],
+        # The formula column is the widest: a calculation formula is kept
+        # on one line whenever it fits (see ``single_line_columns``).
+        'col_weights': [0.04, 0.15, 0.05, 0.13, 0.27, 0.11, 0.10, 0.15],
         'font_size': 7, 'header_font_size': 7, 'padding': 3,
         'max_cell_len': 96, 'render_mode': 'table',
         'allow_page_break_inside': True,
         'wrap_columns': (4, 5),  # formula, source
+        'single_line_columns': (4,),  # formula
         'nowrap_headers': True,
     },
     'kpi_formula': {
-        'col_weights': [0.06, 0.28, 0.36, 0.30],
+        'col_weights': [0.05, 0.24, 0.47, 0.24],
         'font_size': 8, 'header_font_size': 8, 'padding': 5,
         'max_cell_len': 140, 'render_mode': 'table',
         'allow_page_break_inside': True,
         'wrap_columns': (2, 3),
+        'single_line_columns': (2,),  # formula
     },
     'conf_factor': {
         'col_weights': [0.34, 0.14, 0.22, 0.30],
@@ -294,7 +298,10 @@ SCHEMA_KPI_GUIDE_AR = (
 SCHEMA_KPI_GUIDE_EN = (
     'Step', 'Action', 'Tool / System', 'Owner', 'Output',
 )
-KPI_GUIDE_APPENDIX_TITLE_AR = 'ملحق د — أدلة تقييم مؤشرات الأداء'
+# Worded differently from the KPI section's own sub-heading
+# ("أدلة تقييم مؤشرات الأداء"), which the visible-quality checks require to
+# appear exactly once in the document.
+KPI_GUIDE_APPENDIX_TITLE_AR = 'ملحق د — جداول خطوات تقييم المؤشرات'
 KPI_GUIDE_APPENDIX_TITLE_EN = 'Appendix D — KPI Assessment Guides'
 _KPI_GUIDE_COLUMN_KEYWORDS = (
     ('خطوة', 'step'),
