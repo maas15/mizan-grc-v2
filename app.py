@@ -87064,6 +87064,40 @@ def api_generate_pdf():
                     return _BaseParagraph.wrap(
                         self, availWidth, availHeight)
 
+        class _RTLTable(Table):
+            """Table whose columns were reversed for Arabic reading order.
+
+            The first logical column is the rightmost one on the page, but
+            the cells of each row are still written to the PDF in logical
+            order (first column first). Text extracted from the file
+            therefore reads exactly as it did before the columns were
+            mirrored, which is what the returned-file checks parse.
+            """
+
+            def draw(self):
+                if self._spanCmds or getattr(self, '_renderCB', None):
+                    return Table.draw(self)
+                c = self.canv
+                c.saveState()
+                self._curweight = self._curcolor = self._curcellstyle = None
+                self._makeShadow()
+                self._makeRoundedCornersClip()
+                self._drawBkgrnd()
+                for row, rowstyle, rowpos, rowheight in zip(
+                        self._cellvalues, self._cellStyles,
+                        self._rowpositions[1:], self._rowHeights):
+                    _cols = list(zip(
+                        row, rowstyle, self._colpositions[:-1],
+                        self._colWidths))
+                    for cellval, cellstyle, colpos, colwidth in reversed(_cols):
+                        self._drawCell(
+                            cellval, cellstyle, (colpos, rowpos),
+                            (colwidth, rowheight))
+                self._drawLines()
+                if self._roundingRectDef:
+                    self._restoreRoundingObscuredLines()
+                c.restoreState()
+
         # PR-5B.8O: PDF-only display map for common English role/title labels.
         # When an Arabic strategy table cell contains one of these short English
         # role names verbatim, the bidi engine + narrow column wrapping cause
@@ -88435,7 +88469,8 @@ def api_generate_pdf():
                     if is_arabic:
                         sub_rows = [list(reversed(_r)) for _r in sub_rows]
                         sub_w = list(reversed(sub_w))
-                    sub_tbl = Table(sub_rows, colWidths=sub_w, repeatRows=1)
+                    sub_tbl = (_RTLTable if is_arabic else Table)(
+                        sub_rows, colWidths=sub_w, repeatRows=1)
                     sub_tbl.setStyle(TableStyle([
                         ('BACKGROUND', (0, 0), (-1, 0), _PRO_NAVY),
                         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
@@ -88471,7 +88506,8 @@ def api_generate_pdf():
             if is_arabic:
                 tbl_rows = [list(reversed(_r)) for _r in tbl_rows]
                 col_widths = list(reversed(col_widths))
-            tbl = Table(tbl_rows, colWidths=col_widths)
+            tbl = (_RTLTable if is_arabic else Table)(
+                tbl_rows, colWidths=col_widths)
             tbl.setStyle(TableStyle([
                 ('BACKGROUND',    (0, 0), (-1, 0), _PRO_NAVY),
                 ('TEXTCOLOR',     (0, 0), (-1, 0), colors.white),
@@ -88590,7 +88626,8 @@ def api_generate_pdf():
                 if is_arabic:
                     _tbl_rows = [list(reversed(_r)) for _r in _tbl_rows]
                     _col_w = list(reversed(_col_w))
-                _tbl = Table(_tbl_rows, colWidths=_col_w, repeatRows=1)
+                _tbl = (_RTLTable if is_arabic else Table)(
+                    _tbl_rows, colWidths=_col_w, repeatRows=1)
                 _tbl.setStyle(TableStyle([
                     ('BACKGROUND',    (0, 0), (-1, 0), _PRO_NAVY),
                     ('TEXTCOLOR',     (0, 0), (-1, 0), colors.white),
@@ -88873,7 +88910,7 @@ def api_generate_pdf():
                 # the rightmost one.
                 tbl_rows = [list(reversed(_r)) for _r in tbl_rows]
                 col_widths = list(reversed(col_widths))
-            tbl = Table(
+            tbl = (_RTLTable if is_arabic else Table)(
                 tbl_rows, colWidths=col_widths,
                 repeatRows=1 if repeat_header else 0,
             )
