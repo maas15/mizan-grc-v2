@@ -237,12 +237,13 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'wrap_columns': (1, 2, 3, 4),
     },
     'env': {
-        'col_weights': [0.28, 0.18, 0.14, 0.40],
+        'col_weights': [0.27, 0.25, 0.10, 0.38],
         'font_size': 8, 'header_font_size': 9, 'padding': 5,
         'max_cell_len': 90, 'render_mode': 'table',
-        # The proposed treatment carries the strategy's own linked action,
-        # which is a full sentence: it wraps inside its (widest) cell.
-        'wrap_columns': (3,),
+        # Threat, impact and treatment are the strategy's own sentences and
+        # this table has no card fallback, so a long cell could never be
+        # resolved and the PDF was refused. They wrap inside their cells.
+        'wrap_columns': (0, 1, 3),
     },
 }
 
