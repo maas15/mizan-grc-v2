@@ -88624,12 +88624,16 @@ def api_generate_pdf():
             for r in rows:
                 cells = list(r) + [''] * (ncols - len(r))
                 row_cells = []
-                for c in cells[:ncols]:
+                # Columns the profile declares as wrapping (KPI formula and
+                # source) keep their full text and wrap inside the cell;
+                # cutting them dropped the end of a formula ("... x 100").
+                _wrap_cols = set((prof or {}).get('wrap_columns') or ())
+                for _ci, c in enumerate(cells[:ncols]):
                     # Sanitize before truncate so family:* markers never
                     # survive as ASCII leftovers (English cells previously
                     # skipped _pro_text and leaked family:gov / family:soc_siem).
                     txt = _pro_text(str(c), 'value')
-                    if prof:
+                    if prof and _ci not in _wrap_cols:
                         txt = _truncate_cell_for_profile(txt, prof)
                     if str(txt).isascii():
                         row_cells.append(Paragraph(str(txt), _ascii_val_sty))
