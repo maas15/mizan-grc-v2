@@ -15042,6 +15042,12 @@ def _prepare_final_render_text(text, lang='ar'):
         out = prepare_final_render_text(text or '', lang)
     except Exception:  # noqa: BLE001
         out = text or ''
+    # A model stutter such as "الشخصية وووووووووالمعلومات" is one "و".
+    try:
+        import re as _re_waw
+        out = _re_waw.sub('\u0648{3,}', '\u0648', str(out or ''))
+    except Exception:  # noqa: BLE001
+        pass
     # REL34 — visible-export only: strip family:* and apply Arabic cleanup.
     # In-memory validators still see internal stamps / pre-cleanup tokens.
     try:
@@ -58699,6 +58705,15 @@ def _ensure_arabic_pdf_font(required=False):
             if not bold_registered:
                 # Reuse regular as bold — Arabic glyphs still render.
                 _ARABIC_PDF_FONT_BOLD = 'ArabicFont'
+            try:
+                # Make <b> inside an Arabic paragraph select the bold face.
+                from reportlab.lib.fonts import addMapping as _add_map
+                _add_map('ArabicFont', 0, 0, 'ArabicFont')
+                _add_map('ArabicFont', 1, 0, _ARABIC_PDF_FONT_BOLD)
+                _add_map('ArabicFont', 0, 1, 'ArabicFont')
+                _add_map('ArabicFont', 1, 1, _ARABIC_PDF_FONT_BOLD)
+            except Exception:
+                pass
             _ARABIC_PDF_FONT_PATH = font_path
             _ARABIC_PDF_FONT_REGISTERED = True
             print(f'[FONT-REG] Arabic PDF font registered: {font_path} '
@@ -86889,6 +86904,12 @@ def api_generate_pdf():
         # (e.g. "تهدف" appearing alone on a line).
         arabic_wrap_width = text_width - 12  # 12pt safety margin
         
+        # Shaped (visual-order) Arabic text -> its logical source. A shaped
+        # string is only correct for the width it was wrapped to; the
+        # paragraph class below uses this to re-wrap it for the width the
+        # paragraph is actually given (a table cell, a card, a column).
+        _AR_VIS2LOG = {}
+
         def process_arabic(text, font_name_for_wrap=None, font_size_for_wrap=11, extra_indent=0, wrap_width_override=None):
             """Process Arabic text for correct display in PDF.
             
@@ -86934,7 +86955,9 @@ def api_generate_pdf():
                     total_width = stringWidth(reshaped, wrap_font, font_size_for_wrap)
                     if total_width <= wrap_width:
                         # Single line — just get_display the whole thing
-                        return get_display(reshaped)
+                        _one = get_display(reshaped)
+                        _AR_VIS2LOG[_one] = (text, wrap_font)
+                        return _one
                     
                     # Step 3: Manual word-wrap for multi-line text
                     words = reshaped.split(' ')
@@ -86964,8 +86987,11 @@ def api_generate_pdf():
                     
                     # Step 4: Join with <br/> for ReportLab Paragraph
                     if len(lines) > 1:
-                        return '<br/>'.join(lines)
+                        _multi = '<br/>'.join(lines)
+                        _AR_VIS2LOG[_multi] = (text, wrap_font)
+                        return _multi
                     elif lines:
+                        _AR_VIS2LOG[lines[0]] = (text, wrap_font)
                         return lines[0]
                     else:
                         return get_display(reshaped)
@@ -86975,6 +87001,103 @@ def api_generate_pdf():
                     return text
             return text
         
+        if is_arabic:
+            import re as _re_arp
+            _BaseParagraph = Paragraph
+            _AR_TAG_SPLIT = _re_arp.compile(r'(<(?!br\s*/?>)[^>]+>)')
+
+            def _ar_reflow(markup, width, style):
+                """Re-wrap every shaped Arabic run of ``markup`` for ``width``."""
+                changed = False
+                parts = _AR_TAG_SPLIT.split(markup)
+                for _i, _part in enumerate(parts):
+                    if not _part or _part.startswith('<'):
+                        continue
+                    _key = _part.strip()
+                    _ent = _AR_VIS2LOG.get(_key)
+                    if not _ent:
+                        continue
+                    _new = process_arabic(
+                        _ent[0], _ent[1], style.fontSize,
+                        wrap_width_override=max(20.0, width - 1.0))
+                    if _new and _new != _key:
+                        parts[_i] = _part.replace(_key, _new)
+                        changed = True
+                return ''.join(parts) if changed else markup
+
+            class Paragraph(_BaseParagraph):
+                """Paragraph that wraps Arabic in reading order.
+
+                Arabic text reaches ReportLab already shaped into visual
+                order. When ReportLab then wraps that string to a narrower
+                width (a table cell), the first words of the sentence end
+                up on the last line. This class re-wraps the logical text
+                for the width it is actually laid out in.
+                """
+
+                def __init__(self, text, style=None, *args, **kwargs):
+                    self._ar_src = text if isinstance(text, str) else None
+                    self._ar_init = (style, args, kwargs)
+                    self._ar_width = None
+                    _BaseParagraph.__init__(
+                        self, text, style, *args, **kwargs)
+
+                def wrap(self, availWidth, availHeight):
+                    if self._ar_src:
+                        try:
+                            _sty = self.style
+                            _w = (availWidth
+                                  - getattr(_sty, 'leftIndent', 0)
+                                  - getattr(_sty, 'rightIndent', 0))
+                            if self._ar_width != round(_w, 1):
+                                self._ar_width = round(_w, 1)
+                                _new = _ar_reflow(self._ar_src, _w, _sty)
+                                if _new != self._ar_src:
+                                    _st, _a, _k = self._ar_init
+                                    _kwn = getattr(self, 'keepWithNext', None)
+                                    _BaseParagraph.__init__(
+                                        self, _new, _st, *_a, **_k)
+                                    if _kwn is not None:
+                                        self.keepWithNext = _kwn
+                        except Exception:
+                            pass
+                    return _BaseParagraph.wrap(
+                        self, availWidth, availHeight)
+
+        class _RTLTable(Table):
+            """Table whose columns were reversed for Arabic reading order.
+
+            The first logical column is the rightmost one on the page, but
+            the cells of each row are still written to the PDF in logical
+            order (first column first). Text extracted from the file
+            therefore reads exactly as it did before the columns were
+            mirrored, which is what the returned-file checks parse.
+            """
+
+            def draw(self):
+                if self._spanCmds or getattr(self, '_renderCB', None):
+                    return Table.draw(self)
+                c = self.canv
+                c.saveState()
+                self._curweight = self._curcolor = self._curcellstyle = None
+                self._makeShadow()
+                self._makeRoundedCornersClip()
+                self._drawBkgrnd()
+                for row, rowstyle, rowpos, rowheight in zip(
+                        self._cellvalues, self._cellStyles,
+                        self._rowpositions[1:], self._rowHeights):
+                    _cols = list(zip(
+                        row, rowstyle, self._colpositions[:-1],
+                        self._colWidths))
+                    for cellval, cellstyle, colpos, colwidth in reversed(_cols):
+                        self._drawCell(
+                            cellval, cellstyle, (colpos, rowpos),
+                            (colwidth, rowheight))
+                self._drawLines()
+                if self._roundingRectDef:
+                    self._restoreRoundingObscuredLines()
+                c.restoreState()
+
         # PR-5B.8O: PDF-only display map for common English role/title labels.
         # When an Arabic strategy table cell contains one of these short English
         # role names verbatim, the bidi engine + narrow column wrapping cause
@@ -87950,6 +88073,9 @@ def api_generate_pdf():
                 _HRF_PRO(width=_PRO_PAGE_W, thickness=2,
                          color=_PRO_ACC, spaceAfter=10),
             ]
+            # A section title never stays alone at the foot of a page.
+            for _h in out:
+                _h.keepWithNext = 1
             return out
 
         def _pro_render_doc_control(block):
@@ -87978,20 +88104,55 @@ def api_generate_pdf():
                 # its own row the extractor returns
                 # ``label_text\n value_text\n`` so the forbidden
                 # adjacent pair is structurally impossible.
-                tbl_rows.append([
-                    Paragraph(f"<b>{_pro_text('بطاقة ضبط الوثيقة',
-                                              'label')}</b>",
-                              _pro_label_sty),
-                ])
-                for label, value in rows:
-                    tbl_rows.append([
-                        Paragraph(f"<b>{_pro_text(label, 'label')}</b>",
-                                  _pro_label_sty),
-                    ])
-                    tbl_rows.append([
-                        Paragraph(_pro_text(value, 'value'),
-                                  _pro_value_sty),
-                    ])
+                # Two fields per row, each as a small card with its label
+                # above its value. Label and value still never share a
+                # horizontal text run (the constraint described above), but
+                # the card is half as tall and reads as a grid.
+                _dc_lbl_sty = ParagraphStyle(
+                    'ProDocCtlLabel', parent=_pro_label_sty,
+                    fontSize=8, leading=11,
+                    textColor=colors.HexColor('#6B7280'))
+                _dc_val_sty = ParagraphStyle(
+                    'ProDocCtlValue', parent=_pro_label_sty,
+                    fontSize=10, leading=14, textColor=_PRO_NAVY)
+
+                def _dc_cell(_label, _value):
+                    return [
+                        Paragraph(_pro_text(_label, 'label'), _dc_lbl_sty),
+                        Spacer(1, 2),
+                        Paragraph(
+                            f"<b>{_pro_text(_value, 'label')}</b>",
+                            _dc_val_sty),
+                    ]
+
+                _dc_rows = []
+                _pairs = list(rows)
+                for _i in range(0, len(_pairs), 2):
+                    _right = _dc_cell(*_pairs[_i][:2])
+                    _left = (_dc_cell(*_pairs[_i + 1][:2])
+                             if _i + 1 < len(_pairs) else '')
+                    _dc_rows.append([_left, _right])
+                if not _dc_rows:
+                    return flow
+                _dc_tbl = Table(
+                    _dc_rows,
+                    colWidths=[_PRO_PAGE_W * 0.5, _PRO_PAGE_W * 0.5])
+                _dc_tbl.setStyle(TableStyle([
+                    ('BOX',           (0, 0), (-1, -1), 0.6,
+                                      colors.HexColor('#D1D5DB')),
+                    ('INNERGRID',     (0, 0), (-1, -1), 0.4,
+                                      colors.HexColor('#E5E7EB')),
+                    ('BACKGROUND',    (0, 0), (-1, -1),
+                                      colors.HexColor('#F9FAFB')),
+                    ('TOPPADDING',    (0, 0), (-1, -1), 7),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
+                    ('LEFTPADDING',   (0, 0), (-1, -1), 10),
+                    ('RIGHTPADDING',  (0, 0), (-1, -1), 10),
+                    ('VALIGN',        (0, 0), (-1, -1), 'TOP'),
+                ]))
+                flow.append(_dc_tbl)
+                flow.append(Spacer(1, 0.3 * inch))
+                return flow
                 col_widths = [_PRO_PAGE_W * 1.0]
                 _label_col_idx = 0
             else:
@@ -88124,8 +88285,13 @@ def api_generate_pdf():
         def _pro_render_methodology(block):
             flow = list(_pro_section_heading(block.get('title', '')))
             for label, body in (block.get('rows') or []):
-                flow.append(Paragraph(
-                    f"<b>{_pro_text(label, 'label')}</b>", _pro_body_sty))
+                _ph = Paragraph(
+                    f"<b>{_pro_text(label, 'label')}</b>",
+                    ParagraphStyle(
+                        'ProPhaseTitle', parent=_pro_label_sty,
+                        fontSize=11, leading=15, spaceBefore=4))
+                _ph.keepWithNext = 1
+                flow.append(_ph)
                 flow.append(Paragraph(_pro_text(body, 'body'), _pro_body_sty))
                 flow.append(Spacer(1, 0.05 * inch))
             return flow
@@ -88300,7 +88466,11 @@ def api_generate_pdf():
                 w1 = [_PRO_PAGE_W * 0.18, _PRO_PAGE_W * 0.42, _PRO_PAGE_W * 0.40]
                 w2 = [_PRO_PAGE_W * 0.18, _PRO_PAGE_W * 0.42, _PRO_PAGE_W * 0.40]
                 for sub_rows, sub_w in ((tbl1_rows, w1), (tbl2_rows, w2)):
-                    sub_tbl = Table(sub_rows, colWidths=sub_w, repeatRows=1)
+                    if is_arabic:
+                        sub_rows = [list(reversed(_r)) for _r in sub_rows]
+                        sub_w = list(reversed(sub_w))
+                    sub_tbl = (_RTLTable if is_arabic else Table)(
+                        sub_rows, colWidths=sub_w, repeatRows=1)
                     sub_tbl.setStyle(TableStyle([
                         ('BACKGROUND', (0, 0), (-1, 0), _PRO_NAVY),
                         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
@@ -88333,7 +88503,11 @@ def api_generate_pdf():
                 col_widths = [_PRO_PAGE_W * 0.30,
                               _PRO_PAGE_W * 0.30,
                               _PRO_PAGE_W * 0.40]
-            tbl = Table(tbl_rows, colWidths=col_widths)
+            if is_arabic:
+                tbl_rows = [list(reversed(_r)) for _r in tbl_rows]
+                col_widths = list(reversed(col_widths))
+            tbl = (_RTLTable if is_arabic else Table)(
+                tbl_rows, colWidths=col_widths)
             tbl.setStyle(TableStyle([
                 ('BACKGROUND',    (0, 0), (-1, 0), _PRO_NAVY),
                 ('TEXTCOLOR',     (0, 0), (-1, 0), colors.white),
@@ -88449,7 +88623,11 @@ def api_generate_pdf():
                     _tbl_rows.append(_cells)
                 _n = len(_hdr)
                 _col_w = [_PRO_PAGE_W / _n] * _n
-                _tbl = Table(_tbl_rows, colWidths=_col_w, repeatRows=1)
+                if is_arabic:
+                    _tbl_rows = [list(reversed(_r)) for _r in _tbl_rows]
+                    _col_w = list(reversed(_col_w))
+                _tbl = (_RTLTable if is_arabic else Table)(
+                    _tbl_rows, colWidths=_col_w, repeatRows=1)
                 _tbl.setStyle(TableStyle([
                     ('BACKGROUND',    (0, 0), (-1, 0), _PRO_NAVY),
                     ('TEXTCOLOR',     (0, 0), (-1, 0), colors.white),
@@ -88531,19 +88709,24 @@ def api_generate_pdf():
                     flow.append(Spacer(1, 0.05 * inch))
             _gap_title = block.get('gap_action_title') or ''
             _gap_tbls = block.get('gap_action_tables') or []
+            def _appx_keep(_fl):
+                # a title stays on the page of the table it introduces
+                _fl.keepWithNext = 1
+                flow.append(_fl)
+
             if _gap_tbls:
                 if _gap_title:
                     flow.append(Spacer(1, 0.12 * inch))
-                    flow.append(Paragraph(
+                    _appx_keep(Paragraph(
                         f"<b>{_pro_text(_gap_title, 'label')}</b>",
                         _pro_label_sty))
-                    flow.append(Spacer(1, 0.08 * inch))
+                    _appx_keep(Spacer(1, 0.08 * inch))
                 for _gt in _gap_tbls:
                     if _gt.get('title'):
-                        flow.append(Paragraph(
+                        _appx_keep(Paragraph(
                             _pro_text(_gt['title'], 'label'),
                             _pro_label_sty))
-                        flow.append(Spacer(1, 0.06 * inch))
+                        _appx_keep(Spacer(1, 0.06 * inch))
                     for fl in _pro_render_table_adaptive(
                             _gt, _strategy_doc_model or {},
                             tracker=_p41_pdf_tracker):
@@ -88656,7 +88839,7 @@ def api_generate_pdf():
             from reportlab.pdfbase.pdfmetrics import stringWidth as _cell_sw
             _one_line_cols = set(
                 (prof or {}).get('single_line_columns') or ())
-            _ONE_LINE_MIN_FS = 5.5
+            _ONE_LINE_MIN_FS = 6.5
 
             def _cell_text_width(_t, _size):
                 # Width of the cell text as it will be drawn.
@@ -88722,7 +88905,12 @@ def api_generate_pdf():
                             leading=_cell_fs + 3)
                     row_cells.append(Paragraph(str(txt), _base_sty))
                 tbl_rows.append(row_cells)
-            tbl = Table(
+            if is_arabic:
+                # Arabic reads right to left: the first column ("#") is
+                # the rightmost one.
+                tbl_rows = [list(reversed(_r)) for _r in tbl_rows]
+                col_widths = list(reversed(col_widths))
+            tbl = (_RTLTable if is_arabic else Table)(
                 tbl_rows, colWidths=col_widths,
                 repeatRows=1 if repeat_header else 0,
             )
@@ -89214,12 +89402,18 @@ def api_generate_pdf():
                         Paragraph(_pro_text(val, 'value'), _pro_value_sty),
                     ])
                 if _rows:
-                    _gt = Table(
-                        _rows,
-                        colWidths=[_PRO_PAGE_W * 0.28, _PRO_PAGE_W * 0.72],
-                    )
+                    _es_w = [_PRO_PAGE_W * 0.28, _PRO_PAGE_W * 0.72]
+                    _es_lbl_col = 0
+                    if is_arabic:
+                        # Arabic: the label column is on the right. Cells
+                        # are still written label-first (see _RTLTable).
+                        _rows = [list(reversed(_r)) for _r in _rows]
+                        _es_w = list(reversed(_es_w))
+                        _es_lbl_col = 1
+                    _gt = (_RTLTable if is_arabic else Table)(
+                        _rows, colWidths=_es_w)
                     _gt.setStyle(TableStyle([
-                        ('BACKGROUND', (0, 0), (0, -1),
+                        ('BACKGROUND', (_es_lbl_col, 0), (_es_lbl_col, -1),
                          colors.HexColor('#F3F4F6')),
                         ('GRID', (0, 0), (-1, -1), 0.4,
                          colors.HexColor('#D1D5DB')),
@@ -89302,17 +89496,56 @@ def api_generate_pdf():
                                 tbl, model, tracker=tracker):
                             story.append(fl)
                 elif kind == 'kpi_kri_framework':
+                    import re as _re_kpi
+                    _guides_in_appendix = bool(
+                        (blocks.get('appendices') or {}).get(
+                            'kpi_guide_tables'))
+                    _guide_line_re = _re_kpi.compile(
+                        r'^\s*(?:دليل\s+تقييم\s+المؤشر|KPI\s*#?\s*\d+\s+'
+                        r'Assessment\s+Guide|الصيغة\s*:|Formula\s*:)',
+                        _re_kpi.I)
+                    _guide_head_re = _re_kpi.compile(
+                        r'(?:أدلة\s+تقييم|KPI\s+Assessment\s+Guidelines)',
+                        _re_kpi.I)
+                    _kpi_sub_sty = ParagraphStyle(
+                        'ProKpiSubhead', parent=_pro_label_sty,
+                        fontSize=11, leading=15, spaceBefore=4)
+
+                    def _kpi_keep(_fl):
+                        # sub-headings travel with the table they introduce
+                        _fl.keepWithNext = 1
+                        story.append(_fl)
+
                     for para in (blk.get('paragraphs') or []):
-                        if para and str(para).strip():
-                            story.append(Paragraph(
-                                _pro_text(para, 'body'), _pro_body_sty))
-                            story.append(Spacer(1, 0.08 * inch))
+                        if not (para and str(para).strip()):
+                            continue
+                        _ptxt = str(para).strip()
+                        if _guides_in_appendix and _guide_line_re.match(_ptxt):
+                            # each guide is printed in full, with its step
+                            # table, in the appendix
+                            continue
+                        if _guide_head_re.search(_ptxt):
+                            _kpi_keep(Paragraph(
+                                f"<b>{_pro_text(_ptxt, 'label')}</b>",
+                                _kpi_sub_sty))
+                            if _guides_in_appendix:
+                                _kpi_keep(Paragraph(_pro_text(
+                                    'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
+                                    if is_arabic else
+                                    'The assessment steps for each KPI are '
+                                    'set out in Appendix D.', 'body'),
+                                    _pro_body_sty))
+                            _kpi_keep(Spacer(1, 0.08 * inch))
+                            continue
+                        _kpi_keep(Paragraph(
+                            _pro_text(_ptxt, 'body'), _pro_body_sty))
+                        _kpi_keep(Spacer(1, 0.08 * inch))
                     for tbl in (blk.get('tables') or []):
                         if tbl.get('title'):
-                            story.append(Paragraph(
-                                _pro_text(tbl['title'], 'label'),
-                                _pro_label_sty))
-                            story.append(Spacer(1, 0.10 * inch))
+                            _kpi_keep(Paragraph(
+                                f"<b>{_pro_text(tbl['title'], 'label')}</b>",
+                                _kpi_sub_sty))
+                            _kpi_keep(Spacer(1, 0.10 * inch))
                         tracker.kpi_tables_rendered += 1
                         for fl in _pro_render_table_adaptive(
                                 tbl, model, tracker=tracker):

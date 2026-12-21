@@ -302,6 +302,18 @@ def _kpi_rows_from_pdf_tables(raw: bytes) -> List[List[str]]:
                     continue
             if not extracted:
                 continue
+            # An Arabic PDF lays the table out right to left, so geometric
+            # extraction returns each row with the "#" cell last. Read such
+            # a table in its logical order.
+            def _is_row_number(_c: str) -> bool:
+                _c = str(_c or '').replace('.', '').strip()
+                return bool(_c) and _c.isdigit()
+            _num_first = sum(
+                1 for r in extracted if r and _is_row_number(r[0]))
+            _num_last = sum(
+                1 for r in extracted if r and _is_row_number(r[-1]))
+            if _num_last > _num_first:
+                extracted = [list(reversed(r)) for r in extracted]
             ncol = max((len(r) for r in extracted), default=0)
             if ncol < len(expected_en):
                 continue
