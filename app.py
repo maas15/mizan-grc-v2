@@ -82161,6 +82161,139 @@ def api_export_status(task_id):
     return jsonify({'status': 'pending'})
 
 
+# ---------------------------------------------------------------------------
+# Last exported PDF, viewable in the browser by its owner
+# ---------------------------------------------------------------------------
+# The export download is an attachment and its temp file is removed once it
+# has been sent, so the returned file could only be inspected by opening the
+# download. A copy of the last PDF each user downloaded is kept for a short
+# time and served back, page by page as images, to that user only.
+_EXPORT_PREVIEW_TTL_SECONDS = 30 * 60
+
+
+def _export_preview_enabled():
+    """The preview exists on the staging site only.
+
+    ``MIZAN_EXPORT_PREVIEW`` decides when it is set (1/true/on enables,
+    anything else disables). When it is not set, the preview is on only for
+    a Render service whose name or public hostname contains "staging".
+    Production keeps no copy of an exported file and serves no preview.
+    """
+    flag = os.environ.get('MIZAN_EXPORT_PREVIEW')
+    if flag is not None and flag.strip() != '':
+        return flag.strip().lower() in ('1', 'true', 'yes', 'on')
+    for key in ('RENDER_SERVICE_NAME', 'RENDER_EXTERNAL_HOSTNAME'):
+        if 'staging' in (os.environ.get(key) or '').lower():
+            return True
+    return False
+
+
+def _export_preview_owner():
+    state, owner = _docx_parse_supplied_id(
+        session.get('user_id'), required=True)
+    return owner if state == 'ok' else None
+
+
+def _export_preview_path(owner):
+    import tempfile
+    base = os.path.join(tempfile.gettempdir(), 'mizan_export_preview')
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, f'user_{int(owner)}.pdf')
+
+
+def _export_preview_store(src_path):
+    """Copy the PDF being downloaded to the current user's preview slot."""
+    if not _export_preview_enabled():
+        return
+    try:
+        owner = _export_preview_owner()
+        if owner is None:
+            return
+        import shutil
+        dst = _export_preview_path(owner)
+        tmp = dst + '.part'
+        shutil.copyfile(src_path, tmp)
+        os.replace(tmp, dst)
+    except Exception:  # noqa: BLE001 - a preview copy never blocks a download
+        app.logger.exception('Export preview copy failed')
+
+
+def _export_preview_current():
+    """Path of the current user's preview PDF, or None if absent/expired."""
+    import time
+    if not _export_preview_enabled():
+        return None
+    owner = _export_preview_owner()
+    if owner is None:
+        return None
+    path = _export_preview_path(owner)
+    try:
+        age = time.time() - os.path.getmtime(path)
+    except OSError:
+        return None
+    if age > _EXPORT_PREVIEW_TTL_SECONDS:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None
+    return path
+
+
+@app.route('/api/export-last/info')
+@login_required
+def api_export_last_info():
+    """Page count and age of the current user's last exported PDF."""
+    import time
+    path = _export_preview_current()
+    if not path:
+        return jsonify({'available': False}), 404
+    try:
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            pages = doc.page_count
+    except Exception:  # noqa: BLE001
+        app.logger.exception('Export preview could not be opened')
+        return jsonify({'available': False}), 404
+    return jsonify({
+        'available': True,
+        'pages': pages,
+        'age_seconds': int(time.time() - os.path.getmtime(path)),
+        'expires_after_seconds': _EXPORT_PREVIEW_TTL_SECONDS,
+    })
+
+
+@app.route('/api/export-last/page/<int:page_no>')
+@login_required
+def api_export_last_page(page_no):
+    """One page of the current user's last exported PDF, as a PNG image."""
+    path = _export_preview_current()
+    if not path:
+        return jsonify({'error': 'No recent PDF export'}), 404
+    try:
+        zoom = float(request.args.get('zoom', '1.2'))
+    except (TypeError, ValueError):
+        zoom = 1.2
+    zoom = max(0.5, min(zoom, 2.5))
+    try:
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            if page_no < 1 or page_no > doc.page_count:
+                return jsonify({
+                    'error': 'Page out of range',
+                    'pages': doc.page_count,
+                }), 404
+            pix = doc[page_no - 1].get_pixmap(
+                matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            png = pix.tobytes('png')
+    except Exception:  # noqa: BLE001
+        app.logger.exception('Export preview page render failed')
+        return jsonify({'error': 'Preview unavailable'}), 500
+    resp = Response(png, mimetype='image/png')
+    resp.headers['Cache-Control'] = 'no-store, private'
+    return resp
+
+
 @app.route('/api/export-download/<task_id>')
 @login_required
 def api_export_download(task_id):
@@ -82194,6 +82327,11 @@ def api_export_download(task_id):
     else:
         mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         dl_name = f'{safe_name}.docx'
+
+    if fmt == 'pdf':
+        # Keep a short-lived copy so the owner can look at the exact file
+        # that was returned (see /api/export-last/*).
+        _export_preview_store(tmp_path)
 
     try:
         response = _send_file(
