@@ -59,6 +59,25 @@ REL32_TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
              'keywords': ('حالة', 'status')},
         ),
     },
+    # The environment / threat table keeps its own four columns. It used to
+    # be aliased to ``gap_main``, which relabelled it as a gap table and
+    # dropped the impact and proposed-treatment cells.
+    'environment': {
+        'table_id': 'environment',
+        'section_title_ar': 'البيئة التنظيمية والتهديدات',
+        'columns': (
+            {'key': 'threat', 'label_ar': 'التهديد / الفجوة',
+             'label_en': 'Threat / Gap',
+             'keywords': ('تهديد', 'فجوة', 'threat', 'gap')},
+            {'key': 'impact', 'label_ar': 'الأثر', 'label_en': 'Impact',
+             'keywords': ('أثر', 'تأثير', 'impact')},
+            {'key': 'priority', 'label_ar': 'الأولوية', 'label_en': 'Priority',
+             'keywords': ('أولوية', 'priority')},
+            {'key': 'treatment', 'label_ar': 'المعالجة المقترحة',
+             'label_en': 'Proposed Treatment',
+             'keywords': ('معالجة', 'treatment', 'mitigation')},
+        ),
+    },
     'gap_action': {
         'table_id': 'gap_action',
         'section_title_ar': 'أدلة تطبيق الفجوات',
@@ -252,7 +271,6 @@ _SCHEMA_ALIASES = {
     'gap_table': 'gap_main',
     'kpi_summary': 'kpi_main',
     'kpi_details': 'kpi_formula',
-    'environment': 'gap_main',
     'traceability': 'trace_fw_gap',
 }
 

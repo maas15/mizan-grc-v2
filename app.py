@@ -84808,6 +84808,14 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     if _gt.get('title'):
                         _docx_pro_heading(_gt['title'])
                     _docx_pro_grid_table(_gt.get('header'), _gt.get('rows'))
+            if blk.get('kpi_guide_tables'):
+                _k_title = blk.get('kpi_guide_title') or ''
+                if _k_title:
+                    _docx_pro_heading(_k_title)
+                for _kt in (blk.get('kpi_guide_tables') or []):
+                    if _kt.get('title'):
+                        _docx_pro_heading(_kt['title'])
+                    _docx_pro_grid_table(_kt.get('header'), _kt.get('rows'))
             return
         # Default body sections: vision, environment, gaps, roadmap, kpis, confidence
         if blk.get('title'):
@@ -88541,6 +88549,30 @@ def api_generate_pdf():
                             tracker=_p41_pdf_tracker):
                         flow.append(fl)
                     flow.append(Spacer(1, 0.08 * inch))
+            _kpi_g_title = block.get('kpi_guide_title') or ''
+            _kpi_g_tbls = block.get('kpi_guide_tables') or []
+            for _ki, _kt in enumerate(_kpi_g_tbls):
+                # A guide is a short table: its title (and, for the first
+                # guide, the appendix title) stays on the table's page.
+                _grp = []
+                if _ki == 0 and _kpi_g_title:
+                    _grp.append(Spacer(1, 0.12 * inch))
+                    _grp.append(Paragraph(
+                        f"<b>{_pro_text(_kpi_g_title, 'label')}</b>",
+                        _pro_label_sty))
+                    _grp.append(Spacer(1, 0.08 * inch))
+                if _kt.get('title'):
+                    _grp.append(Paragraph(
+                        _pro_text(_kt['title'], 'label'),
+                        _pro_label_sty))
+                    _grp.append(Spacer(1, 0.06 * inch))
+                _grp.extend(_pro_render_schema_table(
+                    _kt, tracker=_p41_pdf_tracker))
+                if len(_kt.get('rows') or []) <= 8:
+                    flow.append(KeepTogether(_grp))
+                else:
+                    flow.extend(_grp)
+                flow.append(Spacer(1, 0.08 * inch))
             if flow:
                 keep_n = min(4, len(flow))
                 return [KeepTogether(head + flow[:keep_n])] + flow[keep_n:]
