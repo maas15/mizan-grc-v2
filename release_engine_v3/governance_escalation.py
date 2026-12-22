@@ -178,7 +178,9 @@ AI_ACCOUNTABILITY_EN: Dict[str, str] = {
 # When the strategy selects SDAIA the structure above replaces the generic
 # one for the roles it covers; the other (operational) roles keep their
 # lines. Platform role names are kept; the official role each one maps to is
-# named in its reporting line.
+# named in its reporting line. The Responsible AI Officer is written in
+# Arabic as «مسؤول أخلاقيات الذكاء الاصطناعي» (product owner's wording), which
+# is the platform's existing AI Ethics Officer role.
 # ---------------------------------------------------------------------------
 SDAIA_HEAD_AR = 'رئيس الجهة / مسؤول إدارة البيانات'
 SDAIA_HEAD_EN = 'Head of the Entity / Chief Data Officer'
@@ -224,14 +226,14 @@ SDAIA_EXTRA_ROWS_EN = {
 
 SDAIA_ESCALATION_AR = {
     'رئيس حوكمة الذكاء الاصطناعي':
-        'يقابل دور «مسؤول الذكاء الاصطناعي المسؤول» (RAIO) في مبادئ سدايا؛ '
         'يرفع تقاريره إلى ' + SDAIA_HEAD_AR,
     'قائد امتثال الذكاء الاصطناعي':
         'يقابل دور «مسؤول الالتزام» في مبادئ سدايا؛ يتبع ' + SDAIA_HEAD_AR +
         ' مباشرة ويرفع إليه حالات عدم الالتزام',
     'مسؤول أخلاقيات الذكاء الاصطناعي':
-        'يرفع تقاريره إلى رئيس حوكمة الذكاء الاصطناعي، ويصعّد حالات '
-        'الاستخدام الحساسة إلى ' + SDAIA_HEAD_AR,
+        'يقابل دور Responsible AI Officer (RAIO) في مبادئ سدايا؛ يرفع '
+        'تقاريره إلى رئيس حوكمة الذكاء الاصطناعي، ويصعّد حالات الاستخدام '
+        'الحساسة إلى ' + SDAIA_HEAD_AR,
     'مدير مخاطر النماذج':
         'يرفع تقاريره إلى رئيس حوكمة الذكاء الاصطناعي، ويصعّد المخاطر '
         'العالية إلى ' + SDAIA_HEAD_AR,
@@ -241,30 +243,29 @@ SDAIA_ESCALATION_AR = {
 }
 SDAIA_ESCALATION_EN = {
     'head of ai governance':
-        'Maps to the Responsible AI Officer (RAIO) in the SDAIA '
-        'principles; reports to the ' + SDAIA_HEAD_EN,
+        'Reports to the ' + SDAIA_HEAD_EN,
     'ai compliance lead':
         'Maps to the Chief Compliance Officer / Compliance Officer in the '
         'SDAIA principles; reports directly to the ' + SDAIA_HEAD_EN +
         ' and raises non-compliance to them',
     'ai ethics officer':
-        'Reports to the Head of AI Governance; escalates sensitive use '
-        'cases to the ' + SDAIA_HEAD_EN,
+        'Maps to the Responsible AI Officer (RAIO) in the SDAIA '
+        'principles; reports to the Head of AI Governance and escalates '
+        'sensitive use cases to the ' + SDAIA_HEAD_EN,
     'model risk manager':
         'Reports to the Head of AI Governance; escalates high risks to '
         'the ' + SDAIA_HEAD_EN,
 }
 SDAIA_ACCOUNTABILITY_AR = {
     'رئيس حوكمة الذكاء الاصطناعي':
-        'مساءَل عن قيادة تطبيق الذكاء الاصطناعي المسؤول تشغيليًا وإعداد '
-        'إطار حوكمة الذكاء الاصطناعي وسياساته ورفعها للاعتماد ومتابعة '
-        'الالتزام بها',
+        'مساءَل عن إعداد إطار حوكمة الذكاء الاصطناعي وسياساته ورفعها '
+        'للاعتماد ومتابعة الالتزام بها على مستوى المنظمة',
 }
 SDAIA_ACCOUNTABILITY_EN = {
     'head of ai governance':
-        'Accountable for the operational lead of Responsible AI, for '
-        'preparing the AI governance framework and its policies and '
-        'submitting them for approval, and for adherence to them',
+        'Accountable for preparing the AI governance framework and its '
+        'policies, submitting them for approval, and for adherence to '
+        'them across the organization',
 }
 
 _SDAIA_MARK = re.compile(r'sdaia|سدايا', re.IGNORECASE)

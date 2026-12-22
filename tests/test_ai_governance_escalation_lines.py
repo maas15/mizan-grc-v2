@@ -129,3 +129,16 @@ def test_sdaia_rows_are_not_duplicated_when_already_present():
             ('رئيس حوكمة الذكاء الاصطناعي', 'ب', 'عام')]
     out = g.add_escalation_to_rows(rows, 'ar', 'ai', 'SDAIA')
     assert [r[0] for r in out].count(g.SDAIA_HEAD_AR) == 1
+
+
+def test_sdaia_raio_is_the_ai_ethics_officer():
+    from release_engine_v3 import governance_escalation as g
+    rows = [('مسؤول أخلاقيات الذكاء الاصطناعي', 'أ', 'عام'),
+            ('رئيس حوكمة الذكاء الاصطناعي', 'ب', 'عام')]
+    by_role = {r[0]: r for r in
+               g.add_escalation_to_rows(rows, 'ar', 'ai', 'SDAIA')}
+    assert 'RAIO' in by_role['مسؤول أخلاقيات الذكاء الاصطناعي'][3]
+    assert 'RAIO' not in by_role['رئيس حوكمة الذكاء الاصطناعي'][3]
+    en = g.add_escalation_to_rows(
+        [('AI Ethics Officer', 'a', 'g')], 'en', 'ai', 'SDAIA')
+    assert 'Responsible AI Officer' in [r for r in en if r[0] == 'AI Ethics Officer'][0][3]
