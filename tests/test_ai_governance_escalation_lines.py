@@ -43,3 +43,27 @@ def test_rows_are_extended_only_for_known_roles():
 def test_five_cell_rows_are_never_touched():
     row = ('CISO', 'scope', 'acc', 'Reports to the board', 'NCA ECC')
     assert ge.add_escalation_to_rows([row], 'en', 'ai') == [row]
+
+
+def test_every_role_has_an_accountability_statement_in_both_languages():
+    assert set(ge.AI_ACCOUNTABILITY_AR) == set(ge.AI_ESCALATION_AR)
+    assert set(ge.AI_ACCOUNTABILITY_EN) == set(ge.AI_ESCALATION_EN)
+    for role, text in ge.AI_ACCOUNTABILITY_AR.items():
+        assert text.startswith('مساءَل عن'), role
+    for role, text in ge.AI_ACCOUNTABILITY_EN.items():
+        assert text.startswith('Accountable for'), role
+
+
+def test_statements_are_specific_to_each_role():
+    assert len(set(ge.AI_ACCOUNTABILITY_AR.values())) == 12
+    assert len(set(ge.AI_ACCOUNTABILITY_EN.values())) == 12
+
+
+def test_known_role_gets_its_own_statement_in_the_row():
+    generic = 'مساءَل عن تنفيذ ومتابعة البند المحدد ضمن الإطار العام للحوكمة.'
+    rows = [('مهندس MLOps', 'نسبة نماذج بانحراف مقبول', generic),
+            ('مالك غير معروف', 'بند', generic)]
+    out = ge.add_escalation_to_rows(rows, 'ar', 'ai', framework_label='SDAIA')
+    assert out[0][2] == ge.AI_ACCOUNTABILITY_AR['مهندس MLOps']
+    assert out[0][2] != generic
+    assert out[1][2] == generic
