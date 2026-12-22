@@ -87163,6 +87163,18 @@ def api_generate_pdf():
                         changed = True
                 return ''.join(parts) if changed else markup
 
+            _AR_SIGN_RE = _re_arp.compile('[\u2264\u2265]')
+
+            def _ar_math_signs(markup):
+                # The Arabic fonts have no glyph for the "at least" and
+                # "at most" signs (they printed as an empty box); draw
+                # them with the built-in Symbol font instead.
+                if not isinstance(markup, str) or not _AR_SIGN_RE.search(markup):
+                    return markup
+                return _AR_SIGN_RE.sub(
+                    lambda _m: '<font name="Symbol">%s</font>' % _m.group(0),
+                    markup)
+
             class Paragraph(_BaseParagraph):
                 """Paragraph that wraps Arabic in reading order.
 
@@ -87178,7 +87190,7 @@ def api_generate_pdf():
                     self._ar_init = (style, args, kwargs)
                     self._ar_width = None
                     _BaseParagraph.__init__(
-                        self, text, style, *args, **kwargs)
+                        self, _ar_math_signs(text), style, *args, **kwargs)
 
                 def wrap(self, availWidth, availHeight):
                     if self._ar_src:
@@ -87194,7 +87206,8 @@ def api_generate_pdf():
                                     _st, _a, _k = self._ar_init
                                     _kwn = getattr(self, 'keepWithNext', None)
                                     _BaseParagraph.__init__(
-                                        self, _new, _st, *_a, **_k)
+                                        self, _ar_math_signs(_new),
+                                        _st, *_a, **_k)
                                     if _kwn is not None:
                                         self.keepWithNext = _kwn
                         except Exception:
@@ -88603,7 +88616,18 @@ def api_generate_pdf():
                     ])
                 w1 = [_PRO_PAGE_W * 0.18, _PRO_PAGE_W * 0.42, _PRO_PAGE_W * 0.40]
                 w2 = [_PRO_PAGE_W * 0.18, _PRO_PAGE_W * 0.42, _PRO_PAGE_W * 0.40]
-                for sub_rows, sub_w in ((tbl1_rows, w1), (tbl2_rows, w2)):
+                def _gov_has_value(_v):
+                    return str(_v or '').strip() not in (
+                        '', '—', '-', '--', '–', 'N/A', 'n/a')
+                # The second table (reporting line, linked framework) is
+                # printed only when at least one role has a value for it;
+                # a grid of dashes carries no information.
+                _gov_subs = [(tbl1_rows, w1)]
+                if any(_gov_has_value(r[3] if len(r) > 3 else '')
+                       or _gov_has_value(r[4] if len(r) > 4 else '')
+                       for r in rows):
+                    _gov_subs.append((tbl2_rows, w2))
+                for sub_rows, sub_w in _gov_subs:
                     if is_arabic:
                         sub_rows = [list(reversed(_r)) for _r in sub_rows]
                         sub_w = list(reversed(sub_w))
