@@ -5371,9 +5371,24 @@ def extract_kpi_assessment_guides(
 
 def normalize_gap_tables(
         section_text: str, lang: str = 'ar') -> List[Dict[str, Any]]:
-    tables = parse_markdown_tables(section_text)
+    # Each action table is introduced by its own heading ("#### دليل تطبيق
+    # الفجوة 1: …"). Keep that heading as the table's title; without it the
+    # appendix printed the tables one after another with nothing to say
+    # which gap each one treats.
+    titled: List[Tuple[str, List[List[str]]]] = []
+    for chunk in re.split(r'(?m)(?=^#{1,6}\s+)', section_text or ''):
+        if not chunk.strip():
+            continue
+        first = chunk.strip().split('\n', 1)[0]
+        title = ''
+        if first.lstrip().startswith('#'):
+            head = first.lstrip('#').strip().strip('*').strip()
+            if re.search(r'دليل|guide|implementation', head, re.I):
+                title = head
+        for _i, _t in enumerate(parse_markdown_tables(chunk)):
+            titled.append((title if _i == 0 else '', _t))
     result = []
-    for tbl in tables:
+    for _title, tbl in titled:
         if len(tbl) < 2:
             continue
         hdr_blob = ' '.join(tbl[0]).lower()
@@ -5395,11 +5410,14 @@ def normalize_gap_tables(
                     row[0] = 'الخطوة'
                 row[0] = _normalize_gap_cell(row[0])
                 fixed_rows.append(row)
-            result.append(ensure_gap_action_table_min_rows({
+            _spec = ensure_gap_action_table_min_rows({
                 'schema': 'gap_action',
                 'header': list(schema),
                 'rows': fixed_rows,
-            }, lang))
+            }, lang)
+            if _title and not _spec.get('title'):
+                _spec['title'] = _title
+            result.append(_spec)
     return result
 
 
