@@ -88937,17 +88937,32 @@ def api_generate_pdf():
                         _pro_label_sty))
                     _appx_keep(Spacer(1, 0.08 * inch))
                 for _gi, _gt in enumerate(_gap_tbls):
+                    _gt_fls = list(_pro_render_table_adaptive(
+                        _gt, _strategy_doc_model or {},
+                        tracker=_p41_pdf_tracker))
+                    _gt_head = []
                     if _gt.get('title'):
-                        if _gi or not _gap_title:
-                            flow.append(_AppxCPB(1.7 * inch))
-                        _appx_keep(Paragraph(
+                        _gt_head.append(Paragraph(
                             _pro_text(_gt['title'], 'label'),
                             _pro_label_sty))
-                        _appx_keep(Spacer(1, 0.06 * inch))
-                    for fl in _pro_render_table_adaptive(
-                            _gt, _strategy_doc_model or {},
-                            tracker=_p41_pdf_tracker):
-                        flow.append(fl)
+                        _gt_head.append(Spacer(1, 0.06 * inch))
+                    # A guide is a short table: its title stays on the
+                    # table's page. A table taller than half a page flows.
+                    _gt_short = False
+                    for _gf in _gt_fls:
+                        if isinstance(_gf, Table):
+                            try:
+                                _gh = _gf.wrap(
+                                    sum(_gf._colWidths), 10000)[1]
+                            except Exception:  # noqa: BLE001
+                                _gh = 0
+                            _gt_short = 0 < _gh <= 5.0 * inch
+                            break
+                    if _gt_head and _gt_short:
+                        flow.append(KeepTogether(_gt_head + _gt_fls))
+                    else:
+                        flow.extend(_gt_head)
+                        flow.extend(_gt_fls)
                     flow.append(Spacer(1, 0.08 * inch))
             _kpi_g_title = block.get('kpi_guide_title') or ''
             _kpi_g_tbls = block.get('kpi_guide_tables') or []
