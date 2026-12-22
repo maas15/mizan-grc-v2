@@ -161,3 +161,162 @@ def cite_iso27001_in_blocks(blocks: Dict[str, Any]) -> Dict[str, Any]:
     if trace:
         out['traceability_matrix'] = trace
     return out
+
+
+# ---------------------------------------------------------------------------
+# ISO/IEC 27001:2022 — management-system requirements (clauses 4 to 10).
+#
+# The cyber catalogue describes security capabilities; it does not cover
+# what makes an ISMS certifiable: scope, risk assessment and treatment with a
+# Statement of Applicability, objectives, competence, internal audit,
+# management review and corrective action. With ISO 27001 selected the
+# document carries these as an appendix table.
+#
+# Clause numbers and titles follow the 2022 edition's table of contents
+# (6.3 Planning of changes is new; 10.1 is Continual improvement and 10.2
+# Nonconformity and corrective action). The "output" column names the
+# documented information each clause asks the organisation to keep; the
+# owner column is a proposal for the product owner to review.
+# ---------------------------------------------------------------------------
+ISO27001_ISMS_CLAUSES_AR: Tuple[Tuple[str, str, str, str], ...] = (
+    ('4.1 / 4.2', 'فهم سياق المنظمة واحتياجات الأطراف المعنية',
+     'قائمة القضايا الداخلية والخارجية ومتطلبات الأطراف المعنية', 'الإدارة العليا'),
+    ('4.3', 'تحديد نطاق نظام إدارة أمن المعلومات',
+     'وثيقة نطاق نظام إدارة أمن المعلومات', 'الإدارة العليا'),
+    ('5.1 / 5.3', 'القيادة والالتزام وتحديد الأدوار والمسؤوليات والصلاحيات',
+     'تكليفات موثقة بأدوار أمن المعلومات', 'الإدارة العليا'),
+    ('5.2', 'سياسة أمن المعلومات', 'سياسة أمن المعلومات المعتمدة', 'الإدارة العليا'),
+    ('6.1.2', 'تقييم مخاطر أمن المعلومات',
+     'منهجية تقييم المخاطر الموثقة', 'مسؤول أمن المعلومات'),
+    ('6.1.3', 'معالجة مخاطر أمن المعلومات',
+     'خطة معالجة المخاطر وبيان قابلية التطبيق', 'مسؤول أمن المعلومات'),
+    ('6.2', 'أهداف أمن المعلومات والتخطيط لتحقيقها',
+     'أهداف أمن المعلومات الموثقة', 'مسؤول أمن المعلومات'),
+    ('6.3', 'التخطيط للتغييرات', 'سجل التغييرات المخططة على النظام',
+     'مسؤول أمن المعلومات'),
+    ('7.2 / 7.3', 'الكفاءة والتوعية', 'أدلة الكفاءة وسجلات التوعية',
+     'الموارد البشرية'),
+    ('7.5', 'المعلومات الموثقة', 'إجراء ضبط الوثائق والسجلات',
+     'مسؤول أمن المعلومات'),
+    ('8.1', 'التخطيط والضبط التشغيلي', 'أدلة تنفيذ العمليات المخططة',
+     'مسؤول أمن المعلومات'),
+    ('8.2 / 8.3', 'تنفيذ تقييم المخاطر ومعالجتها دورياً',
+     'نتائج تقييم المخاطر ونتائج معالجتها', 'مسؤول أمن المعلومات'),
+    ('9.1', 'المراقبة والقياس والتحليل والتقييم',
+     'نتائج المراقبة والقياس', 'مسؤول أمن المعلومات'),
+    ('9.2', 'التدقيق الداخلي', 'برنامج التدقيق الداخلي ونتائجه',
+     'التدقيق الداخلي'),
+    ('9.3', 'مراجعة الإدارة', 'نتائج مراجعات الإدارة', 'الإدارة العليا'),
+    ('10.1', 'التحسين المستمر', 'سجل إجراءات التحسين', 'مسؤول أمن المعلومات'),
+    ('10.2', 'عدم المطابقة والإجراءات التصحيحية',
+     'سجل حالات عدم المطابقة والإجراءات التصحيحية', 'مسؤول أمن المعلومات'),
+)
+ISO27001_ISMS_CLAUSES_EN: Tuple[Tuple[str, str, str, str], ...] = (
+    ('4.1 / 4.2', 'Context of the organization and interested parties',
+     'List of internal and external issues and interested-party requirements',
+     'Top management'),
+    ('4.3', 'Scope of the information security management system',
+     'ISMS scope document', 'Top management'),
+    ('5.1 / 5.3', 'Leadership, roles, responsibilities and authorities',
+     'Documented information security role assignments', 'Top management'),
+    ('5.2', 'Information security policy', 'Approved information security policy',
+     'Top management'),
+    ('6.1.2', 'Information security risk assessment',
+     'Documented risk assessment process', 'Information security officer'),
+    ('6.1.3', 'Information security risk treatment',
+     'Risk treatment plan and Statement of Applicability',
+     'Information security officer'),
+    ('6.2', 'Information security objectives and planning to achieve them',
+     'Documented information security objectives', 'Information security officer'),
+    ('6.3', 'Planning of changes', 'Record of planned changes to the ISMS',
+     'Information security officer'),
+    ('7.2 / 7.3', 'Competence and awareness',
+     'Evidence of competence and awareness records', 'Human resources'),
+    ('7.5', 'Documented information', 'Document and record control procedure',
+     'Information security officer'),
+    ('8.1', 'Operational planning and control',
+     'Evidence that planned processes were carried out',
+     'Information security officer'),
+    ('8.2 / 8.3', 'Risk assessment and risk treatment in operation',
+     'Risk assessment results and risk treatment results',
+     'Information security officer'),
+    ('9.1', 'Monitoring, measurement, analysis and evaluation',
+     'Monitoring and measurement results', 'Information security officer'),
+    ('9.2', 'Internal audit', 'Internal audit programme and results',
+     'Internal audit'),
+    ('9.3', 'Management review', 'Management review results', 'Top management'),
+    ('10.1', 'Continual improvement', 'Improvement action log',
+     'Information security officer'),
+    ('10.2', 'Nonconformity and corrective action',
+     'Nonconformity and corrective action log', 'Information security officer'),
+)
+
+
+def iso27001_isms_table(lang: str = 'ar') -> Dict[str, Any]:
+    """Appendix table of the ISMS management-system requirements."""
+    en = str(lang or '').strip().lower().startswith('en')
+    if en:
+        return {
+            'title': ('ISO/IEC 27001:2022 — management-system requirements '
+                      '(clauses 4 to 10)'),
+            'header': ['Clause', 'Requirement', 'Documented output',
+                       'Proposed owner'],
+            'rows': [list(r) for r in ISO27001_ISMS_CLAUSES_EN],
+            'col_weights': [0.12, 0.36, 0.32, 0.20],
+        }
+    return {
+        'title': ('متطلبات نظام إدارة أمن المعلومات وفق ISO/IEC 27001:2022 '
+                  '(البنود 4 إلى 10)'),
+        'header': ['البند', 'المتطلب', 'المخرج الموثق', 'المسؤول المقترح'],
+        'rows': [list(r) for r in ISO27001_ISMS_CLAUSES_AR],
+        'col_weights': [0.12, 0.36, 0.32, 0.20],
+    }
+
+
+def cite_iso27001_in_pillar_titles(blocks: Dict[str, Any]) -> Dict[str, Any]:
+    """Each pillar title lists the Annex A controls its initiatives map to."""
+    out = dict(blocks or {})
+    pil = dict(out.get('strategic_pillars') or {})
+    pbs = pil.get('pillar_blocks')
+    if not isinstance(pbs, list):
+        return out
+    new = []
+    for pb in pbs:
+        pb2 = dict(pb) if isinstance(pb, dict) else pb
+        title = str((pb2 or {}).get('title') or '') if isinstance(pb2, dict) else ''
+        rows = ((pb2.get('table') or {}).get('rows') or []) if isinstance(pb2, dict) else []
+        if title and rows and 'A.' not in title:
+            controls: List[str] = []
+            for r in rows:
+                for c in iso27001_controls_for(' | '.join(str(x) for x in r[:2])):
+                    if c not in controls:
+                        controls.append(c)
+            if controls:
+                base = re.sub(r'\s*—\s*ISO[^—]*$', '', title).strip()
+                shown = controls[:8]
+                more = ' …' if len(controls) > 8 else ''
+                pb2['title'] = f'{base} — ISO 27001: {", ".join(shown)}{more}'
+        new.append(pb2)
+    pil['pillar_blocks'] = new
+    out['strategic_pillars'] = pil
+    return out
+
+
+def add_iso27001_isms_appendix(blocks: Dict[str, Any], lang: str = 'ar') -> Dict[str, Any]:
+    out = dict(blocks or {})
+    appx = dict(out.get('appendices') or {})
+    tables = [t for t in (appx.get('framework_tables') or [])
+              if 'ISO/IEC 27001' not in str((t or {}).get('title', ''))]
+    table = iso27001_isms_table(lang)
+    # the appendix takes the letter after the ones already used
+    used = 2 + bool(appx.get('gap_action_tables')) + bool(
+        appx.get('kpi_guide_tables'))
+    en = str(lang or '').strip().lower().startswith('en')
+    letters = 'ABCDEF' if en else ('أ', 'ب', 'ج', 'د', 'هـ', 'و')
+    letter = letters[min(used, len(letters) - 1)]
+    table['title'] = (f'Appendix {letter} — {table["title"]}' if en
+                      else f'ملحق {letter} — {table["title"]}')
+    tables.append(table)
+    appx['framework_tables'] = tables
+    out['appendices'] = appx
+    return out

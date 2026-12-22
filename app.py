@@ -15110,7 +15110,16 @@ def _build_professional_strategy_document_model(*args, **kwargs):
         except Exception:  # noqa: BLE001
             _dom2_code = ''
         if isinstance(model, dict) and iso27001_selected(_dom2_code, _sel2):
-            model['blocks'] = cite_iso27001_in_blocks(model.get('blocks') or {})
+            from release_engine_v3.framework_control_maps import (
+                add_iso27001_isms_appendix, cite_iso27001_in_pillar_titles,
+            )
+            _lang2 = kwargs.get('lang')
+            if _lang2 is None and len(args) > 4:
+                _lang2 = args[4]
+            _b2 = cite_iso27001_in_blocks(model.get('blocks') or {})
+            _b2 = cite_iso27001_in_pillar_titles(_b2)
+            _b2 = add_iso27001_isms_appendix(_b2, _lang2 or 'ar')
+            model['blocks'] = _b2
             model['_framework_control_map'] = 'iso27001'
     except Exception as _fcm_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] framework_control_map_skipped: {_fcm_err}',
@@ -85154,6 +85163,12 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     if _kt.get('title'):
                         _docx_pro_heading(_kt['title'])
                     _docx_pro_grid_table(_kt.get('header'), _kt.get('rows'))
+            # tables that belong to the selected framework (e.g. the
+            # ISO/IEC 27001 management-system requirements)
+            for _ft in (blk.get('framework_tables') or []):
+                if _ft.get('title'):
+                    _docx_pro_heading(_ft['title'])
+                _docx_pro_grid_table(_ft.get('header'), _ft.get('rows'))
             return
         # Default body sections: vision, environment, gaps, roadmap, kpis, confidence
         if blk.get('title'):
@@ -89129,6 +89144,21 @@ def api_generate_pdf():
                     flow.append(KeepTogether(_grp))
                 else:
                     flow.extend(_grp)
+                flow.append(Spacer(1, 0.08 * inch))
+            # tables that belong to the selected framework (e.g. the
+            # ISO/IEC 27001 management-system requirements)
+            for _ft in (block.get('framework_tables') or []):
+                flow.append(_AppxCPB(2.4 * inch))
+                flow.append(Spacer(1, 0.12 * inch))
+                if _ft.get('title'):
+                    flow.append(Paragraph(
+                        f"<b>{_pro_text(_ft['title'], 'label')}</b>",
+                        _pro_label_sty))
+                    flow.append(Spacer(1, 0.08 * inch))
+                flow.extend(_pro_render_schema_table(
+                    {'schema': '', 'header': _ft.get('header'),
+                     'rows': _ft.get('rows')},
+                    col_weights=_ft.get('col_weights')))
                 flow.append(Spacer(1, 0.08 * inch))
             if flow:
                 keep_n = min(4, len(flow))
