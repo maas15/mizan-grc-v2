@@ -6344,6 +6344,34 @@ def ensure_gap_action_table_min_rows(
              owner, 'Monthly', 'Gap closure report'),
         )
     pads = pads_ar if lang == 'ar' else pads_en
+    # The same two filler steps under every gap read as padding. When the
+    # guide has its own first step, the added steps name that action and
+    # keep its owner, so each guide stays about its own gap.
+    _first = rows[0] if rows else []
+    _act = re.sub(r'\s+', ' ', str(_first[1] if len(_first) > 1 else '')).strip(' .،')
+    _own = str(_first[2] if len(_first) > 2 else '').strip()
+    if _act and not _is_dash_cell(_act):
+        if len(_act) > 70:
+            _act = _act[:69].rstrip() + '…'
+        _o = _own if (_own and not _is_dash_cell(_own)) else pads[0][1]
+        if lang == 'ar':
+            pads = (
+                (f'اعتماد خطة تنفيذ «{_act}» وتحديد المسؤوليات والموارد',
+                 _o, '1-2 شهر', 'خطة تنفيذ معتمدة'),
+                (f'تنفيذ «{_act}» ومتابعة التقدم شهرياً',
+                 _o, '2-4 أشهر', 'تقارير تقدم شهرية'),
+                (f'التحقق من فاعلية «{_act}» وإغلاق الفجوة رسمياً',
+                 _o, 'شهري', 'تقرير إغلاق الفجوة'),
+            )
+        else:
+            pads = (
+                (f'Approve the plan for "{_act}" with owners and resources',
+                 _o, 'Month 1-2', 'Approved delivery plan'),
+                (f'Deliver "{_act}" and report progress monthly',
+                 _o, 'Months 2-4', 'Monthly progress reports'),
+                (f'Verify that "{_act}" is effective and close the gap',
+                 _o, 'Monthly', 'Gap closure report'),
+            )
     pad_i = 0
     while len(rows) < min_rows:
         step = str(len(rows) + 1)

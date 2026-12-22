@@ -16188,6 +16188,12 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "    Start each section directly with content."
     )
     system_prompt += table_format_rule
+
+    # ── Grounding: no invented organisational facts ──
+    # A generated vision cited "asset register INV-01" and "eight critical
+    # assets" for an organisation that had registered no assets. The request
+    # is the only source of facts about the organisation.
+    system_prompt += GROUNDING_RULE_AR if lang_key == 'ar' else GROUNDING_RULE_EN
     
     # ── Silence all AI conversational chatter ──
     silence_rule = (
@@ -18861,6 +18867,31 @@ def api_get_usage(domain):
     """Get user's remaining usage for a specific domain."""
     usage = get_remaining_usage(session['user_id'], domain)
     return jsonify({'success': True, 'usage': usage, 'domain': domain})
+
+GROUNDING_RULE_EN = (
+    "\n\nGROUNDING — ABSOLUTE RULES (facts about the organisation):\n"
+    "1. The request is the only source of facts about the organisation.\n"
+    "2. NEVER cite a register, inventory, document or reference number, "
+    "system name, or a count of assets, systems, staff or incidents that "
+    "the request does not contain (for example \"asset register INV-01\" "
+    "or \"the eight critical assets\").\n"
+    "3. When a fact is not given, write it as something to be established "
+    "or measured, never as something that already exists.\n"
+    "4. Targets and timeframes you propose are proposals; do not present "
+    "them as the organisation's current figures.\n"
+)
+GROUNDING_RULE_AR = (
+    "\n\nقواعد الاستناد إلى المدخلات (حقائق المنظمة) — إلزامية:\n"
+    "1. الطلب هو المصدر الوحيد للحقائق عن المنظمة.\n"
+    "2. لا تذكر أبداً سجلاً أو جرداً أو رقم وثيقة أو رقماً مرجعياً أو اسم "
+    "نظام أو عدد أصول أو أنظمة أو موظفين أو حوادث لم يرد في الطلب "
+    "(مثل «سجل الأصول INV-01» أو «الأصول الحرجة الثمانية»).\n"
+    "3. إذا لم تُذكر معلومة فاكتبها بوصفها أمراً سيُنشأ أو يُقاس، لا أمراً "
+    "قائماً.\n"
+    "4. المستهدفات والمدد التي تقترحها مقترحات، فلا تعرضها كأرقام حالية "
+    "للمنظمة.\n"
+)
+
 
 def get_sector_intelligence(sector: str, domain: str, lang: str = 'en') -> str:
     """Return sector-specific prompt enrichment for consulting-grade strategy generation.
