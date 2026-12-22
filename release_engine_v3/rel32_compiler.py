@@ -1036,6 +1036,18 @@ def compile_canonical_strategy_document(
         legacy, lang=lang, domain=domain, backend=backend)
     repairs.extend(post_rep)
 
+    # The catalogue is written for NCA ECC + DCC. When the user selected
+    # ECC alone, the document names ECC only.
+    try:
+        from release_engine_v3.framework_selection_projection import (
+            dcc_out_of_scope, project_sections,
+        )
+        if dcc_out_of_scope(domain, backend.get('selected_frameworks')):
+            legacy = project_sections(legacy)
+            repairs.append('framework_selection:dcc_attributed_to_ecc')
+    except Exception as _fsp_err:  # noqa: BLE001
+        repairs.append(f'framework_selection:skipped:{_fsp_err!s:.60}')
+
     doc.metadata['_compiled_sections'] = legacy
     doc.roadmap = tuple(_parse_roadmap_rows(legacy.get('roadmap', '')))
     schema_blockers = doc.validate_schema()
