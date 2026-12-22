@@ -14535,6 +14535,22 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
         )
     governance_rows  = _extract_owners_from_content(
         content_sections, lang_n, domain_code=_domain_code)
+    if _domain_code == 'ai' and governance_rows:
+        # Derived AI governance rows have no reporting line; add the
+        # reviewed escalation line for each known role, and the strategy's
+        # own selected frameworks as the linked framework.
+        try:
+            from release_engine_v3.governance_escalation import (
+                add_escalation_to_rows as _add_escalation,
+            )
+            _gov_fw = ' / '.join(
+                str(_k).strip() for _k in list(fws_keys or [])[:3]
+                if str(_k).strip())
+            governance_rows = _add_escalation(
+                governance_rows, lang_n, 'ai', framework_label=_gov_fw)
+        except Exception as _gov_esc_err:  # noqa: BLE001
+            print(f'[EXPORT-DIAG] governance_escalation_skipped: '
+                  f'{_gov_esc_err}', flush=True)
     traceability     = _build_traceability_matrix(
         content_sections, fws_keys, lang_n, domain_code=_domain_code)
     appendices       = _build_appendices_block(
