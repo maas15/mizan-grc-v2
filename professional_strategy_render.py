@@ -5422,6 +5422,104 @@ def normalize_pillar_blocks(
     return blocks
 
 
+def fill_roadmap_linked_framework(
+        table_spec: Optional[Dict[str, Any]],
+        selected_frameworks: Any, domain: str = '') -> Optional[Dict[str, Any]]:
+    """Fill empty "Linked Framework" roadmap cells outside the cyber domain.
+
+    Cyber rows are mapped to NCA ECC / DCC row by row. The other domains
+    have no per-row mapping, so the column printed a dash on every row
+    although the strategy names the frameworks it follows. An empty cell
+    takes the strategy's selected frameworks (at most three); a cell that
+    already names a framework is kept.
+    """
+    if not table_spec or not table_spec.get('rows'):
+        return table_spec
+    if str(domain or '').strip().lower() in ('cyber', 'cybersecurity', ''):
+        return table_spec
+    names = [
+        re.sub(r'^(ISO|IEC)\s*(?=\d)', r'\1 ',
+               str(f).strip().replace('_', ' '))
+        for f in (selected_frameworks or []) if str(f).strip()][:3]
+    if not names:
+        return table_spec
+    label = ' / '.join(names)
+    header = [str(h).strip().lower() for h in (table_spec.get('header') or [])]
+    idx = next((i for i, h in enumerate(header)
+                if 'الإطار' in h or 'framework' in h), None)
+    if idx is None:
+        return table_spec
+    rows = []
+    for row in table_spec.get('rows') or []:
+        cells = list(row)
+        if len(cells) > idx and _is_dash_cell(cells[idx]):
+            cells[idx] = label
+        rows.append(cells)
+    out = dict(table_spec)
+    out['rows'] = rows
+    return out
+
+
+def current_state_summary_from_gaps(gaps_text: str, lang: str = 'ar') -> str:
+    """One-paragraph current-state summary built from the gap table.
+
+    The current-state block used to repeat the opening paragraphs of the
+    environment section, so the same text was printed twice. The gap table
+    is the document's own statement of where the organisation stands; the
+    summary counts its rows and names the first high-priority gaps. Returns
+    '' when the section has no gap table (the caller keeps its fallback).
+    """
+    en = str(lang or '').strip().lower().startswith('en')
+    for tbl in parse_markdown_tables(gaps_text or ''):
+        if len(tbl) < 2:
+            continue
+        header = [str(c).strip().lower() for c in tbl[0]]
+        name_i = next((i for i, h in enumerate(header)
+                       if ('فجوة' in h or 'gap' in h) and h != '#'), None)
+        if name_i is None:
+            continue
+        prio_i = next((i for i, h in enumerate(header)
+                       if any(k in h for k in (
+                           'أولوية', 'الأولوية', 'priority', 'severity',
+                           'الخطورة'))), None)
+        rows = [r for r in tbl[1:]
+                if len(r) > name_i and str(r[name_i]).strip()]
+        if not rows:
+            continue
+        high_words = ('عالي', 'حرج', 'high', 'critical')
+
+        def _is_high(r):
+            if prio_i is None or len(r) <= prio_i:
+                return False
+            v = str(r[prio_i]).strip().lower()
+            return any(w in v for w in high_words)
+
+        high = [r for r in rows if _is_high(r)]
+        lead = [re.sub(r'\s+', ' ', str(r[name_i])).strip(' .،؛')
+                for r in (high or rows)[:3]]
+        lead = [x for x in lead if x]
+        n, h = len(rows), len(high)
+        if en:
+            out = f'The gap analysis in this document lists {n} gaps'
+            if prio_i is not None:
+                out += f', {h} of them rated high or critical priority'
+            out += '.'
+            if lead:
+                out += (' The leading gaps are: ' + '; '.join(lead) + '.')
+            out += (' Each gap and its treatment are detailed in the gap '
+                    'analysis and the roadmap.')
+            return out
+        out = f'عدد الفجوات المحددة في تحليل الفجوات: {n}'
+        if prio_i is not None:
+            out += f'، منها {h} بأولوية عالية أو حرجة'
+        out += '.'
+        if lead:
+            out += ' أبرز الفجوات: ' + '؛ '.join(lead) + '.'
+        out += ' تفاصيل كل فجوة ومعالجتها في تحليل الفجوات وخارطة الطريق.'
+        return out
+    return ''
+
+
 def _pillar_blocks_export_substantive(blocks: List[Dict[str, Any]]) -> bool:
     if not blocks:
         return False
@@ -5499,6 +5597,17 @@ def _parse_pillar_block_chunks(
         lines = chunk.split('\n')
         title = lines[0].lstrip('#').strip() if lines else ''
         body = '\n'.join(lines[1:])
+        # The text before the first pillar opens with the section's own
+        # heading ("## 2. Strategic Pillars"). The section title is drawn
+        # by the renderer; it is not a pillar title and is not repeated.
+        _is_section_intro = bool(
+            lines and re.match(r'^#{1,2}\s', lines[0]))
+        if _is_section_intro:
+            title = ''
+        elif lines and not lines[0].lstrip().startswith('#'):
+            # intro text with no heading line at all
+            title = ''
+            body = chunk
         paras = [p.strip() for p in body.split('\n\n')
                  if p.strip() and not p.strip().startswith('|')]
         tables = parse_markdown_tables(chunk)
@@ -5528,6 +5637,8 @@ def _parse_pillar_block_chunks(
                     'rows': [_normalize_row(r, len(schema)) for r in data_rows],
                 }
                 break
+        if not title and not paras and not init_tbl:
+            continue
         blocks.append({
             'title': title,
             'paragraphs': paras[:2],
@@ -6759,6 +6870,8 @@ def enrich_professional_blocks(
             road_tbl['rows'] = _expanded
     except Exception:  # noqa: BLE001
         pass
+    road_tbl = fill_roadmap_linked_framework(
+        road_tbl, model.get('selected_frameworks') or [], domain_n)
     road_tbl = _sanitize_table_spec(road_tbl, lang_n) or road_tbl
     emit_roadmap_framework_mapping_diag(
         {'blocks': {**blocks, 'roadmap': {'tables': [road_tbl]}}},
