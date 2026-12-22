@@ -33,10 +33,10 @@ def test_rows_are_extended_only_for_known_roles():
         ('مدير مخاطر النماذج', 'نسبة اكتمال جرد النماذج', 'مساءل'),
         ('مالك غير معروف', 'بند', 'مساءل'),
     ]
-    out = ge.add_escalation_to_rows(rows, 'ar', 'ai', framework_label='SDAIA')
+    out = ge.add_escalation_to_rows(rows, 'ar', 'ai', framework_label='NIST AI RMF')
     assert len(out[0]) == 5
     assert out[0][3].startswith('يرفع تقاريره إلى رئيس حوكمة')
-    assert out[0][4] == 'SDAIA'
+    assert out[0][4] == 'NIST AI RMF'
     assert out[1] == rows[1]
 
 
@@ -63,7 +63,82 @@ def test_known_role_gets_its_own_statement_in_the_row():
     generic = 'مساءَل عن تنفيذ ومتابعة البند المحدد ضمن الإطار العام للحوكمة.'
     rows = [('مهندس MLOps', 'نسبة نماذج بانحراف مقبول', generic),
             ('مالك غير معروف', 'بند', generic)]
-    out = ge.add_escalation_to_rows(rows, 'ar', 'ai', framework_label='SDAIA')
+    out = ge.add_escalation_to_rows(rows, 'ar', 'ai', framework_label='NIST AI RMF')
     assert out[0][2] == ge.AI_ACCOUNTABILITY_AR['مهندس MLOps']
     assert out[0][2] != generic
     assert out[1][2] == generic
+
+
+# --- SDAIA AI Ethics Principles structure ---------------------------------
+
+def _sdaia_rows(lang='ar'):
+    from release_engine_v3 import governance_escalation as g
+    if lang == 'ar':
+        rows = [('رئيس حوكمة الذكاء الاصطناعي', 'أ', 'عام'),
+                ('قائد امتثال الذكاء الاصطناعي', 'ب', 'عام'),
+                ('مهندس MLOps', 'ج', 'عام'),
+                ('دور غير معروف', 'د', 'عام')]
+    else:
+        rows = [('Head of AI Governance', 'a', 'generic'),
+                ('AI Compliance Lead', 'b', 'generic'),
+                ('MLOps Engineer', 'c', 'generic'),
+                ('Unknown role', 'd', 'generic')]
+    return g, g.add_escalation_to_rows(rows, lang, 'ai', 'SDAIA / NIST AI RMF')
+
+
+def test_sdaia_adds_head_of_entity_first_and_assessor_last():
+    for lang in ('ar', 'en'):
+        g, out = _sdaia_rows(lang)
+        head = g.SDAIA_HEAD_AR if lang == 'ar' else g.SDAIA_HEAD_EN
+        assessor = g.SDAIA_ASSESSOR_AR if lang == 'ar' else g.SDAIA_ASSESSOR_EN
+        assert out[0][0] == head and len(out[0]) == 5
+        assert out[-1][0] == assessor and len(out[-1]) == 5
+        assert ('سدايا' in out[0][3]) or ('SDAIA' in out[0][3])
+
+
+def test_sdaia_compliance_reports_directly_to_head_of_entity_not_committee():
+    g, out = _sdaia_rows('ar')
+    by_role = {r[0]: r for r in out}
+    comp = by_role['قائد امتثال الذكاء الاصطناعي']
+    assert g.SDAIA_HEAD_AR in comp[3] and 'لجنة' not in comp[3]
+    top = by_role['رئيس حوكمة الذكاء الاصطناعي']
+    assert g.SDAIA_HEAD_AR in top[3] and 'لجنة' not in top[3]
+    # approval belongs to the head of the entity, not the governance head
+    assert 'اعتماد' in by_role[g.SDAIA_HEAD_AR][2]
+    assert 'مساءَل عن اعتماد' not in top[2]
+
+
+def test_sdaia_structure_keeps_operational_and_unknown_rows():
+    g, out = _sdaia_rows('ar')
+    by_role = {r[0]: r for r in out}
+    assert by_role['مهندس MLOps'][3] == g.AI_ESCALATION_AR['مهندس MLOps']
+    assert len(by_role['دور غير معروف']) == 3
+
+
+def test_without_sdaia_nothing_is_added_and_committee_lines_stay():
+    from release_engine_v3 import governance_escalation as g
+    rows = [('رئيس حوكمة الذكاء الاصطناعي', 'أ', 'عام')]
+    out = g.add_escalation_to_rows(rows, 'ar', 'ai', 'NIST AI RMF')
+    assert len(out) == 1
+    assert out[0][3] == g.AI_ESCALATION_AR['رئيس حوكمة الذكاء الاصطناعي']
+
+
+def test_sdaia_rows_are_not_duplicated_when_already_present():
+    from release_engine_v3 import governance_escalation as g
+    rows = [(g.SDAIA_HEAD_AR, 'أ', 'عام'),
+            ('رئيس حوكمة الذكاء الاصطناعي', 'ب', 'عام')]
+    out = g.add_escalation_to_rows(rows, 'ar', 'ai', 'SDAIA')
+    assert [r[0] for r in out].count(g.SDAIA_HEAD_AR) == 1
+
+
+def test_sdaia_raio_is_the_ai_ethics_officer():
+    from release_engine_v3 import governance_escalation as g
+    rows = [('مسؤول أخلاقيات الذكاء الاصطناعي', 'أ', 'عام'),
+            ('رئيس حوكمة الذكاء الاصطناعي', 'ب', 'عام')]
+    by_role = {r[0]: r for r in
+               g.add_escalation_to_rows(rows, 'ar', 'ai', 'SDAIA')}
+    assert 'RAIO' in by_role['مسؤول أخلاقيات الذكاء الاصطناعي'][3]
+    assert 'RAIO' not in by_role['رئيس حوكمة الذكاء الاصطناعي'][3]
+    en = g.add_escalation_to_rows(
+        [('AI Ethics Officer', 'a', 'g')], 'en', 'ai', 'SDAIA')
+    assert 'Responsible AI Officer' in [r for r in en if r[0] == 'AI Ethics Officer'][0][3]

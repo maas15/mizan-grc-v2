@@ -166,6 +166,116 @@ AI_ACCOUNTABILITY_EN: Dict[str, str] = {
         'following up their contractual obligations',
 }
 
+# ---------------------------------------------------------------------------
+# SDAIA AI Ethics Principles (Version 1.0, September 2023) — entity roles.
+#
+# The principles name four entity-level roles: Head of the Entity / Chief
+# Data Officer, Chief Compliance Officer / Compliance Officer, Responsible AI
+# Officer and AI System Assessor. They name no committee; the Compliance
+# Officer reports directly to the CDO, and the Head of the Entity / CDO
+# resolves pending issues and escalates them to SDAIA when necessary.
+#
+# When the strategy selects SDAIA the structure above replaces the generic
+# one for the roles it covers; the other (operational) roles keep their
+# lines. Platform role names are kept; the official role each one maps to is
+# named in its reporting line. The Responsible AI Officer is written in
+# Arabic as «مسؤول أخلاقيات الذكاء الاصطناعي» (product owner's wording), which
+# is the platform's existing AI Ethics Officer role.
+# ---------------------------------------------------------------------------
+SDAIA_HEAD_AR = 'رئيس الجهة / مسؤول إدارة البيانات'
+SDAIA_HEAD_EN = 'Head of the Entity / Chief Data Officer'
+SDAIA_ASSESSOR_AR = 'مقيّم نظام الذكاء الاصطناعي'
+SDAIA_ASSESSOR_EN = 'AI System Assessor'
+
+SDAIA_EXTRA_ROWS_AR = {
+    'head': (
+        SDAIA_HEAD_AR,
+        'ممارسة أخلاقيات الذكاء الاصطناعي في الجهة',
+        'مساءَل عن ممارسة أخلاقيات الذكاء الاصطناعي في الجهة واعتماد خطة '
+        'أخلاقيات الذكاء الاصطناعي وتقريرها السنوي',
+        'يحلّ القضايا العالقة المتعلقة بأخلاقيات الذكاء الاصطناعي ويصعّدها '
+        'إلى سدايا عند الحاجة',
+    ),
+    'assessor': (
+        SDAIA_ASSESSOR_AR,
+        'تدقيق أنظمة الذكاء الاصطناعي',
+        'مساءَل عن تدقيق أنظمة الذكاء الاصطناعي ومراجعة عملية أخلاقيات '
+        'الذكاء الاصطناعي ووثائقها دوريًا وإصدار تقارير التدقيق',
+        'يرفع نتائج التدقيق إلى ' + SDAIA_HEAD_AR + '، بصورة مستقلة عن '
+        'الفرق التي طوّرت النظام أو تشغّله',
+    ),
+}
+SDAIA_EXTRA_ROWS_EN = {
+    'head': (
+        SDAIA_HEAD_EN,
+        'AI Ethics practice within the entity',
+        'Accountable for the AI Ethics practice within the entity and for '
+        'approving the AI Ethics Plan and its annual report',
+        'Resolves pending AI Ethics issues and escalates them to SDAIA '
+        'whenever necessary',
+    ),
+    'assessor': (
+        SDAIA_ASSESSOR_EN,
+        'Audit of AI systems',
+        'Accountable for auditing AI systems, periodically reviewing the AI '
+        'Ethics process and documentation, and issuing the audit reports',
+        'Reports audit results to the ' + SDAIA_HEAD_EN + ', independently '
+        'of the teams that built or operate the system',
+    ),
+}
+
+SDAIA_ESCALATION_AR = {
+    'رئيس حوكمة الذكاء الاصطناعي':
+        'يرفع تقاريره إلى ' + SDAIA_HEAD_AR,
+    'قائد امتثال الذكاء الاصطناعي':
+        'يقابل دور «مسؤول الالتزام» في مبادئ سدايا؛ يتبع ' + SDAIA_HEAD_AR +
+        ' مباشرة ويرفع إليه حالات عدم الالتزام',
+    'مسؤول أخلاقيات الذكاء الاصطناعي':
+        'يقابل دور Responsible AI Officer (RAIO) في مبادئ سدايا؛ يرفع '
+        'تقاريره إلى رئيس حوكمة الذكاء الاصطناعي، ويصعّد حالات الاستخدام '
+        'الحساسة إلى ' + SDAIA_HEAD_AR,
+    'مدير مخاطر النماذج':
+        'يرفع تقاريره إلى رئيس حوكمة الذكاء الاصطناعي، ويصعّد المخاطر '
+        'العالية إلى ' + SDAIA_HEAD_AR,
+    'مدير المشتريات':
+        'يرفع تقاريره إلى الإدارة التنفيذية، وينسّق تقييم موردي الذكاء '
+        'الاصطناعي مع قائد امتثال الذكاء الاصطناعي',
+}
+SDAIA_ESCALATION_EN = {
+    'head of ai governance':
+        'Reports to the ' + SDAIA_HEAD_EN,
+    'ai compliance lead':
+        'Maps to the Chief Compliance Officer / Compliance Officer in the '
+        'SDAIA principles; reports directly to the ' + SDAIA_HEAD_EN +
+        ' and raises non-compliance to them',
+    'ai ethics officer':
+        'Maps to the Responsible AI Officer (RAIO) in the SDAIA '
+        'principles; reports to the Head of AI Governance and escalates '
+        'sensitive use cases to the ' + SDAIA_HEAD_EN,
+    'model risk manager':
+        'Reports to the Head of AI Governance; escalates high risks to '
+        'the ' + SDAIA_HEAD_EN,
+}
+SDAIA_ACCOUNTABILITY_AR = {
+    'رئيس حوكمة الذكاء الاصطناعي':
+        'مساءَل عن إعداد إطار حوكمة الذكاء الاصطناعي وسياساته ورفعها '
+        'للاعتماد ومتابعة الالتزام بها على مستوى المنظمة',
+}
+SDAIA_ACCOUNTABILITY_EN = {
+    'head of ai governance':
+        'Accountable for preparing the AI governance framework and its '
+        'policies, submitting them for approval, and for adherence to '
+        'them across the organization',
+}
+
+_SDAIA_MARK = re.compile(r'sdaia|سدايا', re.IGNORECASE)
+
+
+def is_sdaia(framework_label: object) -> bool:
+    """True when the selected frameworks include SDAIA."""
+    return bool(_SDAIA_MARK.search(str(framework_label or '')))
+
+
 _WS = re.compile(r'\s+')
 
 
@@ -209,22 +319,46 @@ def add_escalation_to_rows(rows, lang: str = 'ar', domain: str = 'ai',
     A row whose role has a defined line becomes a 5-tuple
     ``(role, scope, accountability, escalation, framework_label)``, with
     the role's own accountability statement in place of the generic
-    sentence; the other rows are returned unchanged. Rows that already carry five cells
-    (the cyber table) are never touched.
+    sentence; the other rows are returned unchanged. Rows that already
+    carry five cells (the cyber table) are never touched.
+
+    When the selected frameworks include SDAIA, the reporting structure of
+    the SDAIA AI Ethics Principles applies: the Head of the Entity / CDO
+    row is placed first, the AI System Assessor row last, and the roles the
+    principles cover report to the Head of the Entity / CDO instead of a
+    committee.
     """
+    en = str(lang or '').strip().lower().startswith('en')
+    sdaia = (str(domain or '').strip().lower() == 'ai'
+             and is_sdaia(framework_label))
+    esc_over = (SDAIA_ESCALATION_EN if en else SDAIA_ESCALATION_AR) if sdaia else {}
+    acc_over = (SDAIA_ACCOUNTABILITY_EN if en else SDAIA_ACCOUNTABILITY_AR) if sdaia else {}
     out = []
+    touched = False
+    seen = set()
     for row in rows or []:
         cells = list(row)
+        key = _role_key(cells[0] if cells else '', lang)
+        seen.add(key)
         if len(cells) != 3:
             out.append(row)
             continue
-        line = escalation_line(cells[0], lang, domain)
+        line = esc_over.get(key) or escalation_line(cells[0], lang, domain)
         if not line:
             out.append(row)
             continue
         # the role-specific statement replaces the generic sentence
-        statement = accountability_statement(cells[0], lang, domain)
+        statement = (acc_over.get(key)
+                     or accountability_statement(cells[0], lang, domain))
         if statement:
             cells[2] = statement
         out.append(tuple(cells + [line, framework_label or '']))
+        touched = True
+    if sdaia and touched:
+        extra = SDAIA_EXTRA_ROWS_EN if en else SDAIA_EXTRA_ROWS_AR
+        head, assessor = extra['head'], extra['assessor']
+        if _role_key(head[0], lang) not in seen:
+            out.insert(0, tuple(list(head) + [framework_label or '']))
+        if _role_key(assessor[0], lang) not in seen:
+            out.append(tuple(list(assessor) + [framework_label or '']))
     return out
