@@ -1036,15 +1036,16 @@ def compile_canonical_strategy_document(
         legacy, lang=lang, domain=domain, backend=backend)
     repairs.extend(post_rep)
 
-    # The catalogue is written for NCA ECC + DCC. When the user selected
-    # ECC alone, the document names ECC only.
+    # The catalogue names its domain's default frameworks. With an explicit
+    # selection the document names only what the user selected.
     try:
         from release_engine_v3.framework_selection_projection import (
-            dcc_out_of_scope, project_sections,
+            projection_for,
         )
-        if dcc_out_of_scope(domain, backend.get('selected_frameworks')):
-            legacy = project_sections(legacy)
-            repairs.append('framework_selection:dcc_attributed_to_ecc')
+        _fsp = projection_for(domain, backend.get('selected_frameworks'))
+        if _fsp is not None and getattr(_fsp, 'same_family', False):
+            legacy = _fsp.sections(legacy)
+            repairs.append('framework_selection:unselected_defaults_removed')
     except Exception as _fsp_err:  # noqa: BLE001
         repairs.append(f'framework_selection:skipped:{_fsp_err!s:.60}')
 
