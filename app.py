@@ -15047,6 +15047,51 @@ def _build_professional_strategy_document_model(
                 return base
 
 
+_build_professional_strategy_document_model_unprojected = (
+    _build_professional_strategy_document_model)
+
+
+def _build_professional_strategy_document_model(*args, **kwargs):
+    """Export model that follows the user's framework selection.
+
+    The builders that fill the model (roadmap framework inference, cyber
+    governance roles, traceability registry, glossary) are written for NCA
+    ECC + DCC. When the user selected ECC alone, DCC mentions are attributed
+    to NCA ECC and the DCC glossary entry is left out, for PDF and Word.
+    """
+    model = _build_professional_strategy_document_model_unprojected(
+        *args, **kwargs)
+    try:
+        from release_engine_v3.framework_selection_projection import (
+            dcc_out_of_scope, project_obj,
+        )
+        _sel = kwargs.get('selected_frameworks')
+        if _sel is None and len(args) > 3:
+            _sel = args[3]
+        _dom = kwargs.get('domain')
+        if _dom is None and len(args) > 5:
+            _dom = args[5]
+        try:
+            _dom_code = normalize_domain(_dom or '')
+        except Exception:  # noqa: BLE001
+            _dom_code = ''
+        if isinstance(model, dict) and dcc_out_of_scope(_dom_code, _sel):
+            blocks = dict(model.get('blocks') or {})
+            appx = dict(blocks.get('appendices') or {})
+            if appx.get('entries'):
+                appx['entries'] = [
+                    e for e in appx['entries']
+                    if not str(e[0] if e else '').strip().startswith('• DCC')]
+                blocks['appendices'] = appx
+            model['blocks'] = project_obj(blocks)
+            model['_framework_selection_projection'] = 'dcc_attributed_to_ecc'
+    except Exception as _fsp_err:  # noqa: BLE001
+        print(f'[EXPORT-DIAG] framework_selection_projection_skipped: '
+              f'{_fsp_err}', flush=True)
+    return model
+
+
+
 def _prcy41_prepare_export_content(text, lang='ar'):
     """Render-time Arabic spacing + markdown residue cleanup (PR-CY41)."""
     try:
@@ -89789,6 +89834,12 @@ def api_generate_pdf():
                             story.extend(_ptbl_fls)
                 elif kind == 'roadmap':
                     for tbl in (blk.get('tables') or []):
+                        if model.get('_framework_selection_projection'):
+                            # the roadmap rows are re-inferred while the
+                            # PDF model is prepared; keep the selection
+                            from release_engine_v3.framework_selection_projection import (
+                                project_obj as _fsp_obj)
+                            tbl = _fsp_obj(tbl)
                         nrows = len(tbl.get('rows') or [])
                         tracker.roadmap_rows_rendered += nrows
                         for fl in _pro_render_table_adaptive(
