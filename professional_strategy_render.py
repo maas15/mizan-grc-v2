@@ -5460,6 +5460,22 @@ def fill_roadmap_linked_framework(
     return out
 
 
+def _prose_inline_pipes_to_slash(paragraph: str) -> str:
+    """Replace pipes inside a prose paragraph with " / ".
+
+    Lines that are still table rows (they start with a pipe) are dropped;
+    they are rendered from the structured tables, never as text.
+    """
+    lines = []
+    for line in str(paragraph or '').split('\n'):
+        if line.lstrip().startswith('|'):
+            continue
+        if '|' in line:
+            line = re.sub(r'\s*\|\s*', ' / ', line).strip(' /')
+        lines.append(line)
+    return '\n'.join(l for l in lines if l.strip()).strip()
+
+
 def current_state_summary_from_gaps(gaps_text: str, lang: str = 'ar') -> str:
     """One-paragraph current-state summary built from the gap table.
 
@@ -6777,6 +6793,13 @@ def enrich_professional_blocks(
         if diag.get('action_taken') == 'sanitized':
             _cleanup['action_taken'] = 'sanitized'
         paras = [p.strip() for p in clean.split('\n\n') if p.strip()]
+        # A pipe left inside a sentence ("ISO 27001 | NIST CSF") is a
+        # separator the writer typed, not a table: the cleanup above has
+        # already removed table rows. The PDF gate counts any pipe in a
+        # paragraph as markdown residue and refuses the export, so write
+        # the separator as a slash.
+        paras = [_prose_inline_pipes_to_slash(p) for p in paras]
+        paras = [p for p in paras if p]
         return paras[:limit]
 
     # Vision / objectives
