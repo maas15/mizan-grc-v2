@@ -15063,7 +15063,7 @@ def _build_professional_strategy_document_model(*args, **kwargs):
         *args, **kwargs)
     try:
         from release_engine_v3.framework_selection_projection import (
-            dcc_out_of_scope, project_obj,
+            projection_for,
         )
         _sel = kwargs.get('selected_frameworks')
         if _sel is None and len(args) > 3:
@@ -15075,16 +15075,22 @@ def _build_professional_strategy_document_model(*args, **kwargs):
             _dom_code = normalize_domain(_dom or '')
         except Exception:  # noqa: BLE001
             _dom_code = ''
-        if isinstance(model, dict) and dcc_out_of_scope(_dom_code, _sel):
+        _proj = projection_for(_dom_code, _sel)
+        if isinstance(model, dict) and _proj is not None:
             blocks = dict(model.get('blocks') or {})
             appx = dict(blocks.get('appendices') or {})
             if appx.get('entries'):
+                # glossary / framework-list lines of unselected defaults
                 appx['entries'] = [
                     e for e in appx['entries']
-                    if not str(e[0] if e else '').strip().startswith('• DCC')]
+                    if not (str(e[0] if e else '').strip().startswith('•')
+                            and _proj.names(e[0]))]
                 blocks['appendices'] = appx
-            model['blocks'] = project_obj(blocks)
-            model['_framework_selection_projection'] = 'dcc_attributed_to_ecc'
+            model['blocks'] = _proj.obj(blocks)
+            model['_framework_selection_projection'] = {
+                'domain': _dom_code,
+                'selected': [str(f) for f in (_sel or [])],
+            }
     except Exception as _fsp_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] framework_selection_projection_skipped: '
               f'{_fsp_err}', flush=True)
@@ -19412,6 +19418,17 @@ def _run_strategy_generation_task(task_id, user_id, data):
             'pipe': result.get('pipe') if result else None,
             'error': result.get('error') if result else None,
         }
+        # The preview is projected by the user's framework selection when
+        # the page polls the task; keep the selection with the result.
+        try:
+            _sel_fw = data.get('frameworks') or data.get(
+                'selected_frameworks') or []
+            if isinstance(_sel_fw, str):
+                _sel_fw = [_sel_fw]
+            compact['frameworks'] = [str(f) for f in _sel_fw if str(f).strip()]
+            compact['domain'] = str(data.get('domain') or '')
+        except Exception:  # noqa: BLE001
+            pass
         # ── PR-CY37 — Contract-first guard around ``task_completed
         # success=True``. Re-runs ``_cyber_final_export_contract`` in
         # read-only mode against the persisted bytes so the async
@@ -20080,6 +20097,34 @@ def api_strategy_status(task_id):
             # No strategy_id — generation failed before the DB INSERT
             result = compact
 
+        # The preview follows the user's framework selection, like the
+        # exports: an unselected default framework is never shown.
+        try:
+            from release_engine_v3.framework_selection_projection import (
+                projection_for as _prev_fsp_for)
+            _prev_sel = (compact.get('frameworks')
+                         or compact.get('selected_frameworks') or [])
+            _prev_dom = ''
+            try:
+                _prev_dom_raw = compact.get('domain') or ''
+                if not _prev_dom_raw:
+                    try:
+                        _prev_dom_raw = task['callback_domain'] or ''
+                    except Exception:  # noqa: BLE001
+                        _prev_dom_raw = ''
+                _prev_dom = (normalize_domain(_prev_dom_raw)
+                             if _prev_dom_raw else '')
+            except Exception:  # noqa: BLE001
+                _prev_dom = ''
+            _prev_proj = _prev_fsp_for(_prev_dom, _prev_sel)
+            if _prev_proj is not None and isinstance(result, dict):
+                result = dict(result)
+                for _pk in ('sections', 'content_json', 'content'):
+                    if result.get(_pk):
+                        result[_pk] = _prev_proj.obj(result[_pk])
+        except Exception as _prev_fsp_err:  # noqa: BLE001
+            print(f'[STRATEGY-STATUS] framework_selection_preview_skipped: '
+                  f'{_prev_fsp_err}', flush=True)
         return jsonify(_with_progress({'status': 'done', 'result': result}))
     if status == 'error':
         # Return HTTP 200 so the frontend's fetch().then().json() chain
@@ -89834,12 +89879,17 @@ def api_generate_pdf():
                             story.extend(_ptbl_fls)
                 elif kind == 'roadmap':
                     for tbl in (blk.get('tables') or []):
-                        if model.get('_framework_selection_projection'):
+                        _fsp_meta = model.get(
+                            '_framework_selection_projection')
+                        if isinstance(_fsp_meta, dict):
                             # the roadmap rows are re-inferred while the
                             # PDF model is prepared; keep the selection
                             from release_engine_v3.framework_selection_projection import (
-                                project_obj as _fsp_obj)
-                            tbl = _fsp_obj(tbl)
+                                projection_for as _fsp_for)
+                            _fsp_p = _fsp_for(_fsp_meta.get('domain'),
+                                              _fsp_meta.get('selected'))
+                            if _fsp_p is not None:
+                                tbl = _fsp_p.obj(tbl)
                         nrows = len(tbl.get('rows') or [])
                         tracker.roadmap_rows_rendered += nrows
                         for fl in _pro_render_table_adaptive(

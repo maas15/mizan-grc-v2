@@ -68,3 +68,166 @@ def project_obj(obj: Any) -> Any:
     if isinstance(obj, dict):
         return {k: project_obj(v) for k, v in obj.items()}
     return obj
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 — every domain: a document names only the selected frameworks.
+#
+# Each domain's catalogue is written around its default frameworks (cyber:
+# NCA ECC / DCC, data: NDMO / PDPL, AI: SDAIA, digital transformation: DGA,
+# enterprise risk: ISO 31000 / COSO ERM) and names them in its fixed text.
+# With an explicit selection, a default the user did not select is never
+# printed:
+#   * an attribution inside a sentence ("… وفق NDMO", "per NCA ECC") is
+#     dropped — the catalogue statement is not claimed for another framework;
+#   * a remaining mention (a framework cell, a heading suffix, a compliance
+#     objective) takes the user's selection.
+# The catalogue content itself stays generic to the domain.
+# ---------------------------------------------------------------------------
+_DOMAIN_ALIASES = {
+    'cyber': 'cyber', 'cybersecurity': 'cyber', 'cyber security': 'cyber',
+    'الأمن السيبراني': 'cyber',
+    'data': 'data', 'data management': 'data', 'إدارة البيانات': 'data',
+    'ai': 'ai', 'artificial intelligence': 'ai', 'الذكاء الاصطناعي': 'ai',
+    'dt': 'dt', 'digital transformation': 'dt', 'التحول الرقمي': 'dt',
+    'erm': 'erm', 'enterprise risk management': 'erm',
+    'enterprise_risk_management': 'erm', 'إدارة المخاطر المؤسسية': 'erm',
+}
+
+# (name, how a selection names it, how the catalogue text names it)
+_DEFAULTS = {
+    'cyber': (
+        ('NCA ECC', r'\bECC\b|essential\s+cybersecurity',
+         r'NCA\s*ECC|\bECC\b'),
+        ('NCA DCC', r'\bDCC\b|data\s+cybersecurity\s+controls',
+         r'NCA\s*DCC|\bDCC\b'),
+    ),
+    'data': (
+        ('NDMO', r'\bNDMO\b|national\s+data\s+management',
+         r'\bNDMO\b|مكتب\s+إدارة\s+البيانات\s+الوطنية'),
+        ('PDPL', r'\bPDPL\b|personal\s+data\s+protection\s+law',
+         r'\bPDPL\b|نظام\s+حماية\s+البيانات\s+الشخصية'),
+    ),
+    'ai': (
+        ('SDAIA', r'\bSDAIA\b|سدايا', r'\bSDAIA\b|سدايا'),
+    ),
+    'dt': (
+        ('DGA', r'\bDGA\b|digital\s+government\s+authority',
+         r'\bDGA\b|هيئة\s+الحكومة\s+الرقمية'),
+    ),
+    'erm': (
+        ('ISO 31000', r'31000', r'ISO\s*31000|ISO31000|أيزو\s*31000'),
+        ('COSO ERM', r'\bCOSO\b', r'COSO\s*ERM|\bCOSO\b'),
+    ),
+}
+
+_ATTRIBUTION_LEAD = (
+    r'(?:\s*[،,]?\s*)(?:وفقاً\s+ل[ـ]?|وفقًا\s+ل[ـ]?|وفق|حسب|بموجب|طبقاً\s+ل[ـ]?|'
+    r'بما\s+يتوافق\s+مع|per|in\s+line\s+with|in\s+accordance\s+with|'
+    r'as\s+per|under)\s+')
+_JOIN = r'\s*(?:و\s*|/\s*|,\s*|،\s*|and\s+|&\s*)'
+
+
+def _short_name(framework: object) -> str:
+    name = str(framework or '').strip()
+    name = name.split(' (')[0].strip()
+    return re.sub(r'\s+', ' ', name)
+
+
+def domain_code(domain: object) -> str:
+    return _DOMAIN_ALIASES.get(str(domain or '').strip().lower(), '')
+
+
+class FrameworkProjection:
+    """Rewrites the unselected default frameworks of one domain."""
+
+    def __init__(self, unselected, label: str, drop_attribution: bool = True):
+        self.unselected = tuple(unselected)        # (name, text_pattern)
+        self.label = label
+        # "… وفق NCA DCC": dropped when the rows move to another framework
+        # family (the statement is not claimed for it); kept and renamed
+        # when they stay in the same family (DCC rows under NCA ECC).
+        self.drop_attribution = drop_attribution
+        alt = '|'.join(f'(?:{p})' for _n, p in self.unselected)
+        self._any = re.compile(alt)
+        self._attribution = re.compile(
+            _ATTRIBUTION_LEAD + f'(?:{alt})(?:{_JOIN}(?:{alt}))*')
+        self._run = re.compile(f'(?:{alt})(?:{_JOIN}(?:{alt}))*')
+        lab = re.escape(label)
+        self._dup = re.compile(f'{lab}(?:{_JOIN}{lab})+')
+
+    def text(self, value: object) -> str:
+        out = str(value or '')
+        if not self._any.search(out):
+            return out
+        if self.drop_attribution:
+            out = self._attribution.sub('', out)
+        # "لنظام حماية البيانات الشخصية" → "لـ <label>": keep the
+        # preposition apart from the name that replaces the Arabic title
+        out = re.sub(r'(?<![\u0600-\u06FF])ل(?=(?:نظام\s+حماية\s+البيانات'
+                     r'\s+الشخصية|هيئة\s+الحكومة\s+الرقمية|مكتب\s+إدارة'
+                     r'\s+البيانات\s+الوطنية))', 'لـ ', out)
+        out = self._run.sub(self.label, out)
+        out = self._dup.sub(self.label, out)
+        return re.sub(r'[ \t]{2,}', ' ', out)
+
+    def obj(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, list):
+            return [self.obj(x) for x in value]
+        if isinstance(value, tuple):
+            return tuple(self.obj(x) for x in value)
+        if isinstance(value, dict):
+            return {k: self.obj(v) for k, v in value.items()}
+        return value
+
+    def sections(self, sections: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: (self.text(v) if isinstance(v, str) else v)
+                for k, v in (sections or {}).items()}
+
+    def names(self, value: object) -> bool:
+        """True when ``value`` names an unselected default framework."""
+        return bool(self._any.search(str(value or '')))
+
+
+def projection_for(domain: object,
+                   selected_frameworks: Optional[Iterable[Any]]
+                   ) -> Optional[FrameworkProjection]:
+    """Projection for ``domain`` and an explicit selection, or None.
+
+    None when nothing is selected, the domain has no default frameworks, or
+    every default the catalogue names is among the selected ones.
+    """
+    code = domain_code(domain)
+    defaults = _DEFAULTS.get(code)
+    names = [str(f) for f in (selected_frameworks or []) if str(f).strip()]
+    if not defaults or not names:
+        return None
+    unselected = [
+        (name, text_pat) for name, sel_pat, text_pat in defaults
+        if not any(re.search(sel_pat, n, re.I) for n in names)]
+    if not unselected:
+        return None
+    selected_defaults = [
+        name for name, sel_pat, _t in defaults
+        if any(re.search(sel_pat, n, re.I) for n in names)]
+    # A selected default of the same domain is the natural home of the
+    # catalogue rows (ECC for the DCC rows); otherwise the selection itself.
+    if selected_defaults:
+        label = ' / '.join(selected_defaults)
+    else:
+        shorts = list(dict.fromkeys(_short_name(n) for n in names))[:3]
+        label = ' / '.join(s for s in shorts if s)
+    if not label:
+        return None
+    proj = FrameworkProjection(
+        unselected, label,
+        drop_attribution=not (bool(selected_defaults) and code == 'cyber'))
+    # True when the rows move to a selected default of the same domain
+    # (ECC for the DCC rows). Only then may the canonical sections be
+    # rewritten: the structural gates recognise the catalogue tables by
+    # the domain's default framework names, so for any other selection the
+    # canonical text is kept and only what the reader sees is projected.
+    proj.same_family = bool(selected_defaults) and code == 'cyber'
+    return proj
