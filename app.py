@@ -15094,6 +15094,27 @@ def _build_professional_strategy_document_model(*args, **kwargs):
     except Exception as _fsp_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] framework_selection_projection_skipped: '
               f'{_fsp_err}', flush=True)
+    # Phase 2 — rows cite the selected framework's own controls.
+    try:
+        from release_engine_v3.framework_control_maps import (
+            cite_iso27001_in_blocks, iso27001_selected,
+        )
+        _sel2 = kwargs.get('selected_frameworks')
+        if _sel2 is None and len(args) > 3:
+            _sel2 = args[3]
+        _dom2 = kwargs.get('domain')
+        if _dom2 is None and len(args) > 5:
+            _dom2 = args[5]
+        try:
+            _dom2_code = normalize_domain(_dom2 or '')
+        except Exception:  # noqa: BLE001
+            _dom2_code = ''
+        if isinstance(model, dict) and iso27001_selected(_dom2_code, _sel2):
+            model['blocks'] = cite_iso27001_in_blocks(model.get('blocks') or {})
+            model['_framework_control_map'] = 'iso27001'
+    except Exception as _fcm_err:  # noqa: BLE001
+        print(f'[EXPORT-DIAG] framework_control_map_skipped: {_fcm_err}',
+              flush=True)
     return model
 
 
@@ -89890,6 +89911,10 @@ def api_generate_pdf():
                                               _fsp_meta.get('selected'))
                             if _fsp_p is not None:
                                 tbl = _fsp_p.obj(tbl)
+                        if model.get('_framework_control_map') == 'iso27001':
+                            from release_engine_v3.framework_control_maps import (
+                                cite_iso27001_in_table as _fcm_cite)
+                            tbl = _fcm_cite(tbl)
                         nrows = len(tbl.get('rows') or [])
                         tracker.roadmap_rows_rendered += nrows
                         for fl in _pro_render_table_adaptive(
