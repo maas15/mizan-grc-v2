@@ -5788,8 +5788,11 @@ def emit_docmodel_professional_failure(**kwargs) -> Dict[str, Any]:
 PRCY47_HEADING_RESIDUE_RE = re.compile(r'(?m)^\s*#{1,6}\s*\.?\d*[\s\.\)]*')
 PRCY47_TABLE_SEP_RE = re.compile(r'(?m)^\s*\|?\s*:?-{2,}.*$')
 PRCY47_GUIDE_HEADER_RE = re.compile(r'####\s*دليل\s*تنفيذ', re.IGNORECASE)
-# Avoid matching ``مسؤول ال`` inside ``المسؤول التنفيذي`` (``ال`` starts ``التنفيذ``).
-PRCY47_MASOUL_AL_FRAGMENT_RE = re.compile(r'مسؤول ال(?!ت)')
+# ``مسؤول ال`` is a split-word fragment only when the article stands alone
+# (followed by a space, a cell border or the end of the text). When a letter
+# follows, ``ال`` begins the next word (``مسؤول الالتزام``, ``مسؤول الذكاء
+# الاصطناعي``, ``المسؤول التنفيذي``) and the text is left as written.
+PRCY47_MASOUL_AL_FRAGMENT_RE = re.compile(r'مسؤول ال(?=\s|\||$)')
 
 
 def prcy47_fix_ar_fragments(text: str) -> str:
