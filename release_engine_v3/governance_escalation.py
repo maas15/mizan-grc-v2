@@ -312,6 +312,89 @@ def escalation_line(role: object, lang: str = 'ar',
     return AI_ESCALATION_AR.get(key, '')
 
 
+# ---------------------------------------------------------------------------
+# Data, digital transformation and enterprise risk: the reviewed governance
+# registries already state, for each role, whom it answers to, how it
+# reports and which framework it serves. The derived governance table did
+# not use them and printed one generic sentence for every role.
+# ---------------------------------------------------------------------------
+_REGISTRY_DOMAINS = ('data', 'dt', 'erm')
+
+
+def _registry_entry(role: object, domain: str):
+    try:
+        from release_engine_v3.rel33_domain_substance import (
+            DOMAIN_GOVERNANCE_REGISTRIES)
+    except Exception:  # noqa: BLE001
+        return None
+    key = _WS.sub(' ', str(role or '').strip())
+    if not key:
+        return None
+    registry = DOMAIN_GOVERNANCE_REGISTRIES.get(domain) or {}
+    for entry in registry.values():
+        name = _WS.sub(' ', str(entry.get('role') or '').strip())
+        if not name:
+            continue
+        # "مسؤول حماية البيانات الشخصية" matches the registry's
+        # "مسؤول حماية البيانات الشخصية DPO"; a shorter, different role
+        # ("مدير البيانات") never matches a longer one by prefix alone.
+        if key == name or name.startswith(key + ' ') or key.startswith(name + ' '):
+            return entry
+    return None
+
+
+def _framework_cell(entry_fw: str, selected: list, label: str) -> str:
+    fw = str(entry_fw or '').strip()
+    if not selected:
+        return fw
+    for name in selected:
+        if fw and (fw.lower() in name.lower() or name.lower() in fw.lower()):
+            return name
+    return label
+
+
+def add_registry_lines_to_rows(rows, lang: str = 'ar', domain: str = '',
+                               selected_frameworks=None):
+    """Arabic data / dt / erm governance rows from the reviewed registry.
+
+    A derived ``(role, scope, accountability)`` row whose role is in the
+    domain's registry becomes ``(role, scope, accountability, escalation,
+    framework)``: the accountability cell names whom the role answers to
+    and for what, the escalation cell is the registry's reporting line, and
+    the framework is the registry's when the strategy selected it, else the
+    strategy's own selection. Unknown roles and five-cell rows are returned
+    unchanged; English documents are not changed (the registry is Arabic).
+    """
+    d = str(domain or '').strip().lower()
+    if d not in _REGISTRY_DOMAINS:
+        return list(rows or [])
+    if str(lang or '').strip().lower().startswith('en'):
+        return list(rows or [])
+    selected = [str(f).strip() for f in (selected_frameworks or [])
+                if str(f).strip()]
+    label = ' / '.join(selected[:3])
+    out = []
+    for row in rows or []:
+        cells = list(row)
+        if len(cells) != 3:
+            out.append(row)
+            continue
+        entry = _registry_entry(cells[0], d)
+        if not entry:
+            out.append(row)
+            continue
+        answers_to = str(entry.get('accountability') or '').strip()
+        scope = str(entry.get('scope') or '').strip()
+        if answers_to and scope:
+            cells[2] = f'مساءَل أمام {answers_to} عن {scope}'
+        elif scope:
+            cells[2] = f'مساءَل عن {scope}'
+        out.append(tuple(cells + [
+            str(entry.get('escalation') or '').strip(),
+            _framework_cell(entry.get('framework'), selected, label)]))
+    return out
+
+
 def add_escalation_to_rows(rows, lang: str = 'ar', domain: str = 'ai',
                            framework_label: str = ''):
     """Extend derived ``(role, scope, accountability)`` rows.

@@ -14533,6 +14533,18 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
             (content_sections or {}).get('gaps', ''),
             max_paras=1, max_chars=600,
         )
+    # The environment paragraphs are printed again in the environment
+    # section; summarise the gap table instead so nothing is repeated.
+    try:
+        from professional_strategy_render import (
+            current_state_summary_from_gaps as _cs_from_gaps)
+        _cs_gap_summary = _cs_from_gaps(
+            (content_sections or {}).get('gaps', ''), lang_n)
+        if _cs_gap_summary:
+            current_state_paras = [_cs_gap_summary]
+    except Exception as _cs_err:  # noqa: BLE001
+        print(f'[EXPORT-DIAG] current_state_gap_summary_skipped: {_cs_err}',
+              flush=True)
     governance_rows  = _extract_owners_from_content(
         content_sections, lang_n, domain_code=_domain_code)
     if _domain_code == 'ai' and governance_rows:
@@ -14551,6 +14563,21 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
         except Exception as _gov_esc_err:  # noqa: BLE001
             print(f'[EXPORT-DIAG] governance_escalation_skipped: '
                   f'{_gov_esc_err}', flush=True)
+    if _domain_code in ('data', 'dt', 'erm') and governance_rows:
+        # The reviewed governance registry states each role's reporting
+        # line; use it instead of one generic sentence for every role.
+        try:
+            from release_engine_v3.governance_escalation import (
+                add_registry_lines_to_rows as _add_registry_lines,
+            )
+            governance_rows = _add_registry_lines(
+                governance_rows, lang_n, _domain_code,
+                selected_frameworks=[
+                    _GLOSSARY_DISPLAY_ACRONYM.get(str(_k), str(_k))
+                    for _k in list(fws_keys or [])])
+        except Exception as _gov_reg_err:  # noqa: BLE001
+            print(f'[EXPORT-DIAG] governance_registry_skipped: '
+                  f'{_gov_reg_err}', flush=True)
     traceability     = _build_traceability_matrix(
         content_sections, fws_keys, lang_n, domain_code=_domain_code)
     appendices       = _build_appendices_block(
@@ -88876,8 +88903,15 @@ def api_generate_pdf():
             flow = []
             for label, body in (block.get('entries') or []):
                 if label.startswith('•'):
+                    # An entry that begins with a Latin acronym would take
+                    # a left-to-right base direction and print the Arabic
+                    # definition before its term; a right-to-left mark
+                    # keeps the bullet and the term on the right.
+                    _bul = f'{label}: {body}'
+                    if is_arabic:
+                        _bul = '\u200f' + _bul
                     flow.append(Paragraph(
-                        _pro_text(f'{label}: {body}', 'body'),
+                        _pro_text(_bul, 'body'),
                         _pro_body_sty))
                 else:
                     flow.append(Paragraph(
@@ -89109,6 +89143,22 @@ def api_generate_pdf():
                 ('VALIGN',        (0, 0), (-1, -1), 'TOP'),
                 ('FONTSIZE',      (0, 1), (-1, -1), fs),
             ]))
+            _n_tbl_rows = len(tbl_rows)
+            if _n_tbl_rows >= 7:
+                # never leave one or two closing rows alone on a page
+                tbl.setStyle(TableStyle([
+                    ('NOSPLIT', (0, _n_tbl_rows - 3),
+                     (-1, _n_tbl_rows - 1))]))
+            elif _n_tbl_rows >= 2:
+                # A short table stays in one piece when it is well under
+                # a page; a taller one may still split.
+                try:
+                    _tbl_h = tbl.wrap(sum(col_widths), 10000)[1]
+                except Exception:  # noqa: BLE001
+                    _tbl_h = 10000
+                if _tbl_h <= 5.0 * inch:
+                    tbl.setStyle(TableStyle([
+                        ('NOSPLIT', (0, 0), (-1, _n_tbl_rows - 1))]))
             return [tbl, Spacer(1, 0.15 * inch)]
 
         def _pro_render_conf_factor_cards(table_spec, tracker=None):
@@ -89653,10 +89703,17 @@ def api_generate_pdf():
                     _pillar_fb = (
                         model.get('_pdf_stack_fallbacks') or {}
                     ).get('pillar_initiatives')
+                    from reportlab.platypus import (
+                        KeepTogether as _PillarKT)
                     for pb in (blk.get('pillar_blocks') or []):
                         pt = pb.get('title', '')
+                        _ptbl_fls = []
+                        if pb.get('table'):
+                            _ptbl_fls = list(_pro_render_table_adaptive(
+                                pb.get('table'), model, tracker=tracker))
+                        _grp = []
                         if pt:
-                            story.append(Paragraph(
+                            _grp.append(Paragraph(
                                 _pro_text(pt, 'label'), _pro_label_sty))
                         _paras = pb.get('paragraphs') or []
                         # REL34.1 — when a pillar table is present, skip
@@ -89664,13 +89721,26 @@ def api_generate_pdf():
                         if pb.get('table'):
                             _paras = []
                         for para in _paras:
-                            story.append(Paragraph(
+                            _grp.append(Paragraph(
                                 _pro_text(para, 'body'), _pro_body_sty))
-                        ptbl = pb.get('table')
-                        if ptbl:
-                            for fl in _pro_render_table_adaptive(
-                                    ptbl, model, tracker=tracker):
-                                story.append(fl)
+                        # A pillar title is kept on the page of its table
+                        # when the table is well under a page; a taller
+                        # table flows and may split.
+                        _short = False
+                        for _pf in _ptbl_fls:
+                            if isinstance(_pf, Table):
+                                try:
+                                    _ph = _pf.wrap(
+                                        sum(_pf._colWidths), 10000)[1]
+                                except Exception:  # noqa: BLE001
+                                    _ph = 0
+                                _short = 0 < _ph <= 5.0 * inch
+                                break
+                        if pt and _short:
+                            story.append(_PillarKT(_grp + _ptbl_fls))
+                        else:
+                            story.extend(_grp)
+                            story.extend(_ptbl_fls)
                 elif kind == 'roadmap':
                     for tbl in (blk.get('tables') or []):
                         nrows = len(tbl.get('rows') or [])
@@ -89706,10 +89776,35 @@ def api_generate_pdf():
                         # table taller than the page and strand the title.)
                         story.append(_KpiCPB(_inches * inch))
 
+                    # A guides sub-heading with nothing under it (no guide
+                    # in the section and none in the appendix) is left out,
+                    # and the sub-headings after it take the earlier letter.
+                    _kpi_paras = [str(_p).strip()
+                                  for _p in (blk.get('paragraphs') or [])
+                                  if _p and str(_p).strip()]
+                    _guide_body_present = _guides_in_appendix or any(
+                        not _guide_head_re.search(_p) for _p in _kpi_paras)
+                    _kpi_reletter = bool(
+                        not _guide_body_present
+                        and any(_guide_head_re.search(_p)
+                                for _p in _kpi_paras))
+
+                    def _kpi_title(_t):
+                        _t = str(_t or '')
+                        if not _kpi_reletter:
+                            return _t
+                        for _a, _b in (('ب. ', 'أ. '), ('ج. ', 'ب. '),
+                                       ('B. ', 'A. '), ('C. ', 'B. ')):
+                            if _t.startswith(_a):
+                                return _b + _t[len(_a):]
+                        return _t
+
                     for para in (blk.get('paragraphs') or []):
                         if not (para and str(para).strip()):
                             continue
                         _ptxt = str(para).strip()
+                        if _kpi_reletter and _guide_head_re.search(_ptxt):
+                            continue
                         if _guides_in_appendix and _guide_line_re.match(_ptxt):
                             # each guide is printed in full, with its step
                             # table, in the appendix
@@ -89735,7 +89830,7 @@ def api_generate_pdf():
                         if tbl.get('title'):
                             _kpi_room(2.2)
                             _kpi_keep(Paragraph(
-                                f"<b>{_pro_text(tbl['title'], 'label')}</b>",
+                                f"<b>{_pro_text(_kpi_title(tbl['title']), 'label')}</b>",
                                 _kpi_sub_sty))
                             _kpi_keep(Spacer(1, 0.10 * inch))
                         tracker.kpi_tables_rendered += 1
@@ -89775,7 +89870,17 @@ def api_generate_pdf():
                     # that page blank. Drop it before breaking.
                     while story and isinstance(story[-1], Spacer):
                         story.pop()
-                    story.append(PageBreak())
+                    if (kind == 'environment_context'
+                            and not (blk.get('tables') or [])):
+                        # A narrative-only environment section is a few
+                        # lines; the next section follows on the same page
+                        # instead of leaving the page almost empty.
+                        from reportlab.platypus import (
+                            CondPageBreak as _EnvCPB)
+                        story.append(Spacer(1, 0.3 * inch))
+                        story.append(_EnvCPB(3.0 * inch))
+                    else:
+                        story.append(PageBreak())
             return tracker
 
         # Inject document control (only for strategy exports with model)
@@ -89924,6 +90029,7 @@ def api_generate_pdf():
         _p41_pdf_tracker = None
         if _strategy_doc_model is not None:
             try:
+                from reportlab.platypus import CondPageBreak as _PreCPB
                 _blocks = _strategy_doc_model['blocks']
                 _exec_renderer = (
                     _pro_render_executive_summary_prcy41
@@ -89939,10 +90045,28 @@ def api_generate_pdf():
                     # Skip current_state block when no paragraphs exist.
                     if _kind == 'current_state' and not (_blk.get('paragraphs') or []):
                         continue
-                    for _fl in _renderer(_blk):
+                    _pre_fls = list(_renderer(_blk))
+                    if _kind == 'current_state' and _pre_fls:
+                        # a short block: heading and text stay together
+                        from reportlab.platypus import (
+                            KeepTogether as _PreKT)
+                        _pre_fls = [_PreKT(_pre_fls)]
+                    for _fl in _pre_fls:
                         story.append(_fl)
                     while story and isinstance(story[-1], Spacer):
                         story.pop()
+                    if _kind in ('scope_frameworks', 'methodology'):
+                        # short sections: the next one follows on the same
+                        # page when a heading and a few lines still fit
+                        story.append(Spacer(1, 0.3 * inch))
+                        story.append(_PreCPB(2.2 * inch))
+                    else:
+                        story.append(PageBreak())
+                # the last front section always ends its page
+                while story and (isinstance(story[-1], Spacer)
+                                 or isinstance(story[-1], _PreCPB)):
+                    story.pop()
+                if story and not isinstance(story[-1], PageBreak):
                     story.append(PageBreak())
             except Exception as _pre_err:
                 print(f'[STRATEGY-DOC-MODEL] pre-body non-fatal: '
