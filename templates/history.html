@@ -249,7 +249,7 @@ function viewDocument(type, id){
             var renderedHTML='';
             if(typeof marked!=='undefined'){
                 if(typeof marked.use==='function')marked.use({gfm:true,breaks:false});
-                renderedHTML=marked.parse(content);
+                renderedHTML=marked.parse(d.display_content || content);
             }else{
                 renderedHTML=content.replace(/^### (.*$)/gm,'<h3>$1</h3>').replace(/^## (.*$)/gm,'<h2>$1</h2>').replace(/^# (.*$)/gm,'<h1>$1</h1>').replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/\n/g,'<br>');
             }

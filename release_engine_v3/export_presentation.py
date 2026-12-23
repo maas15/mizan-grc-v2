@@ -184,10 +184,11 @@ def voluntary_wording(text: object, lang: str = 'ar') -> str:
             r'محدّ?دة على',
             r'تعتمد \1 المعايير المرجعية \2 اختيارًا في \3، وهي تضع '
             r'متطلبات محددة على', s)
-        s = s.replace('الأطر التنظيمية المختارة الملزمة ل',
-                      'المعايير المرجعية المختارة ل')
-        s = s.replace('الأطر التنظيمية المختارة المُلزِمة ل',
-                      'المعايير المرجعية المختارة ل')
+        _d = '[\u064B-\u0652]*'   # optional short vowels
+        s = re.sub(
+            f'الأ{_d}ط{_d}ر{_d} التنظيمية المختارة '
+            f'الم{_d}ل{_d}ز{_d}م{_d}ة',
+            'المعايير المرجعية المختارة', s)
     else:
         s = re.sub(r'selected regulatory frameworks binding\s+',
                    'reference standards adopted by ', s, flags=re.I)
@@ -246,7 +247,8 @@ def align_kpi_guide_thresholds(guide_tables: Iterable[Dict[str, Any]],
         m = _KPI_NUM_RE.search(str(t.get('title') or ''))
         target = (targets_by_number.get(m.group(1)) if m else '') or ''
         target = str(target).strip()
-        if not target or not re.match(r'^\s*[≤≥<>]', target):
+        if not target or not re.match(
+                r'^\s*(?:[≤≥<>]|أقل من|أكثر من|لا يقل عن|لا يتجاوز)', target):
             out.append(t)
             continue
         rows = []
@@ -273,6 +275,146 @@ def join_label_line(paragraph: object) -> str:
     """"مبررات التقييم:\\nتقييم مبني…" reads as one sentence."""
     s = str(paragraph or '')
     return re.sub(r'^([^\n:：]{2,40}[:：])\s*\n\s*', r'\1 ', s, count=1)
+
+
+# --- 10. roadmap rows in phase order ---------------------------------------
+
+_PHASE_RE = re.compile(r'(?:المرحلة|Phase)\s*(\d+)', re.I)
+
+
+def sort_roadmap_rows_by_phase(table: Dict[str, Any]) -> Dict[str, Any]:
+    """Phase 1 rows, then phase 2, then phase 3 (order inside a phase kept).
+
+    Seen: a phase-3 initiative printed between phase-2 rows."""
+    if not isinstance(table, dict):
+        return table
+    rows = list(table.get('rows') or [])
+    keys = []
+    for r in rows:
+        m = _PHASE_RE.search(str(r[0]) if r else '')
+        if not m:
+            return table            # unknown layout: leave it alone
+        keys.append(int(m.group(1)))
+    if keys == sorted(keys):
+        return table
+    order = sorted(range(len(rows)), key=lambda i: (keys[i], i))
+    out = dict(table)
+    out['rows'] = [rows[i] for i in order]
+    if (isinstance(table.get('bound_rows'), list)
+            and len(table['bound_rows']) == len(rows)):
+        out['bound_rows'] = [table['bound_rows'][i] for i in order]
+    return out
+
+
+# --- 11. KPI table and KPI guides say the same thing -----------------------
+
+_GUIDE_FORMULA_RE = re.compile(
+    r'^\s*(?:تطبيق صيغة الاحتساب|Apply the formula)\s*[:：]\s*(.+)$', re.I)
+_PHISHING_FAIL_FORMULA_AR = ('(عدد الموظفين الذين فشلوا في اختبار التصيد ÷ '
+                             'إجمالي الموظفين المختبَرين) × 100')
+_PHISHING_FAIL_FORMULA_EN = ('(Employees failing phishing test ÷ employees '
+                             'tested) × 100')
+
+
+def _guide_formula(guide: Dict[str, Any]) -> str:
+    for r in (guide.get('rows') or []):
+        if len(r) > 1:
+            m = _GUIDE_FORMULA_RE.match(str(r[1]))
+            if m:
+                # "… × 100 — منع تسرب البيانات وفق …" : the formula only
+                return re.split(r'\s+[—–]\s+', m.group(1).strip())[0].strip()
+    return ''
+
+
+def reconcile_kpis(kpi_block: Dict[str, Any], guides: List[Dict[str, Any]],
+                   lang: str = 'ar'):
+    """Make the KPI table, the formula table and the guides agree.
+
+    Seen on staging:
+    * KPI 7 named "phishing failure rate, < 5%" with a formula counting the
+      employees who passed, and a guide still titled "success rate";
+    * KPIs 10 and 11 (encryption, DLP) carrying one identical formula.
+    The KPI table is the reference for names and targets; a formula shared
+    by two KPIs is replaced by each KPI's own formula from its guide.
+    Returns ``(kpi_block, guides)``."""
+    if not isinstance(kpi_block, dict):
+        return kpi_block, guides
+    ar = str(lang or '').lower().startswith('ar')
+    tables = [dict(t) if isinstance(t, dict) else t
+              for t in (kpi_block.get('tables') or [])]
+    main = next((t for t in tables if isinstance(t, dict)
+                 and t.get('schema') == 'kpi_main'), None)
+    if not main:
+        return kpi_block, guides
+    rows = [list(r) for r in (main.get('rows') or [])]
+    by_num: Dict[str, Dict[str, Any]] = {}
+    for g in guides or []:
+        if isinstance(g, dict):
+            m = _KPI_NUM_RE.search(str(g.get('title') or ''))
+            if m:
+                by_num[m.group(1)] = g
+    # a formula used by more than one KPI → each KPI's own formula
+    seen: Dict[str, int] = {}
+    for r in rows:
+        if len(r) > 4:
+            seen[str(r[4]).strip()] = seen.get(str(r[4]).strip(), 0) + 1
+    for r in rows:
+        if len(r) > 4 and seen.get(str(r[4]).strip(), 0) > 1:
+            own = _guide_formula(by_num.get(str(r[0]).strip(), {}))
+            if own:
+                r[4] = own
+    # phishing failure KRI: the formula counts failures too
+    for r in rows:
+        if len(r) > 4:
+            name, formula = str(r[1]), str(r[4])
+            if (('فشل' in name and 'ناجح' in formula)
+                    or ('failure' in name.lower()
+                        and ('success' in formula.lower()
+                             or 'passing' in formula.lower()))):
+                r[4] = (_PHISHING_FAIL_FORMULA_AR if ar
+                        else _PHISHING_FAIL_FORMULA_EN)
+    main['rows'] = rows
+    formulas = {str(r[0]).strip(): (str(r[1]), str(r[4]))
+                for r in rows if len(r) > 4}
+    for t in tables:
+        if isinstance(t, dict) and t.get('schema') == 'kpi_formula':
+            frows = []
+            for r in (t.get('rows') or []):
+                r = list(r)
+                ref = formulas.get(str(r[0]).strip() if r else '')
+                if ref and len(r) > 2:
+                    r[2] = ref[1]
+                frows.append(r)
+            t['rows'] = frows
+    out_block = dict(kpi_block)
+    out_block['tables'] = tables
+    # guides follow the table: name in the title, formula in the step
+    out_guides = []
+    for g in guides or []:
+        if not isinstance(g, dict):
+            out_guides.append(g)
+            continue
+        m = _KPI_NUM_RE.search(str(g.get('title') or ''))
+        ref = formulas.get(m.group(1)) if m else None
+        if not ref:
+            out_guides.append(g)
+            continue
+        g = dict(g)
+        title = str(g.get('title') or '')
+        head = re.split(r'[:：]', title, maxsplit=1)[0]
+        g['title'] = f'{head}: {ref[0]}'
+        grows = []
+        for r in (g.get('rows') or []):
+            r = list(r)
+            if len(r) > 1:
+                fm = _GUIDE_FORMULA_RE.match(str(r[1]))
+                if fm and fm.group(1).strip() != ref[1].strip():
+                    lead = str(r[1])[:fm.start(1)]
+                    r[1] = lead + ref[1]
+            grows.append(r)
+        g['rows'] = grows
+        out_guides.append(g)
+    return out_block, out_guides
 
 
 # --- the pass over the whole model -----------------------------------------
@@ -333,10 +475,17 @@ def polish_export_blocks(blocks: Dict[str, Any],
                                  for p in env['paragraphs']]
             out['environment_context'] = env
 
-    # 7, 8 — appendix guides
+    # (10 — roadmap phase order is applied by the renderers: the PDF
+    # roadmap gate maps frameworks to the model rows by position)
+
+    # 7, 8, 11 — appendix guides
     appx = out.get('appendices')
     if isinstance(appx, dict):
         appx = dict(appx)
+        if appx.get('kpi_guide_tables') and isinstance(
+                out.get('kpi_kri_framework'), dict):
+            out['kpi_kri_framework'], appx['kpi_guide_tables'] = reconcile_kpis(
+                out['kpi_kri_framework'], appx['kpi_guide_tables'], lang)
         gap_names: List[str] = []
         for t in ((out.get('gap_analysis') or {}).get('tables') or []):
             if isinstance(t, dict) and t.get('schema') in ('gap_main', 'gap'):
