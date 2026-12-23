@@ -37522,6 +37522,16 @@ def _prcy19_kpi_rtl_fix(sections, lang):
     # source/tool content. Detected later (after row scan) so that
     # rename is applied once.
     header_cells = rows[hdr_idx]['cells'] or []
+    # This repair was written for the six-column table without a Type column
+    # (# | description | target | formula | rationale | timeframe) and reads
+    # the cells by position. On the current eight-column table
+    # (# | description | type | target | formula | source | frequency | owner)
+    # the same positions hold other columns: it replaced every type with a
+    # dash and every target with the formula, so the export lost the targets
+    # of the document and printed targets derived from the KPI names instead.
+    if any((h or '').strip().lower() in ('النوع', 'type', 'نوع المؤشر')
+           for h in header_cells):
+        return 0
     tf_re = _re_kp.compile(
         r'^\s*(?:\d+\s*(?:months?|years?|weeks?|days?|أشهر|شهراً?|سنوات?|سنة|ساعة|ساعات?|hours?)'
         r'|(?:within|خلال)\s+\d+|Q[1-4]\s*\d{4})\s*$',

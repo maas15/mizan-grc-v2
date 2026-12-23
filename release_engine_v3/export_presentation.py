@@ -353,6 +353,13 @@ def reconcile_kpis(kpi_block: Dict[str, Any], guides: List[Dict[str, Any]],
             m = _KPI_NUM_RE.search(str(g.get('title') or ''))
             if m:
                 by_num[m.group(1)] = g
+    # "… × 100 — منع تسرب البيانات وفق ضوابط …": the cell holds the formula
+    # only; the remark after the dash is not part of the calculation
+    for r in rows:
+        if len(r) > 4:
+            head = re.split(r'\s+[—–]\s+', str(r[4]).strip())[0].strip()
+            if head != str(r[4]).strip() and re.search(r'[÷/×]', head):
+                r[4] = head
     # a formula used by more than one KPI → each KPI's own formula
     seen: Dict[str, int] = {}
     for r in rows:
@@ -415,6 +422,72 @@ def reconcile_kpis(kpi_block: Dict[str, Any], guides: List[Dict[str, Any]],
         g['rows'] = grows
         out_guides.append(g)
     return out_block, out_guides
+
+
+# --- 11b. a guide for every KPI ----------------------------------------------
+
+def ensure_guide_for_every_kpi(kpi_block: Dict[str, Any],
+                               guides: List[Dict[str, Any]],
+                               lang: str = 'ar') -> List[Dict[str, Any]]:
+    """Every row of the KPI table has an assessment guide in the appendix.
+
+    A KPI the document has beyond the usual set arrives without a guide; its
+    guide is written from its own row (source, formula, target, owner)."""
+    ar = str(lang or '').lower().startswith('ar')
+    main = next((t for t in (kpi_block.get('tables') or [])
+                 if isinstance(t, dict) and t.get('schema') == 'kpi_main'),
+                None)
+    guides = [g for g in (guides or [])]
+    if not main or not guides:
+        return guides
+    have = set()
+    for g in guides:
+        if isinstance(g, dict):
+            title = str(g.get('title') or '')
+            m = (_KPI_NUM_RE.search(title)
+                 or re.search(r'\bKPI\s+(\d+)\b', title, re.I))
+            if m:
+                have.add(m.group(1))
+    if not have:
+        # guide titles that carry no number cannot be matched to rows
+        return guides
+    header = list((guides[0] or {}).get('header') or (
+        ['الخطوة', 'الإجراء', 'الأداة / النظام', 'المسؤول', 'الناتج'] if ar
+        else ['Step', 'Action', 'Tool / System', 'Owner', 'Output']))
+    template = {k: v for k, v in (guides[0] or {}).items()
+                if k not in ('title', 'rows', 'header')}
+    for r in (main.get('rows') or []):
+        if len(r) < 8 or str(r[0]).strip() in have:
+            continue
+        num, name, target, formula, source, owner = (
+            str(r[0]).strip(), str(r[1]).strip(), str(r[3]).strip(),
+            str(r[4]).strip(), str(r[5]).strip(), str(r[7]).strip())
+        if ar:
+            title = f'دليل تقييم المؤشر رقم {num}: {name}'
+            rows = [
+                ['1', 'جمع بيانات القياس من المصدر المحدد للفترة',
+                 source, owner, 'سجلات القياس المعتمدة'],
+                ['2', f'تطبيق صيغة الاحتساب: {formula}',
+                 source, owner, 'قيمة المؤشر'],
+                ['3', f'{target} يحقق الحد المستهدف', '—', owner,
+                 'تقرير التقييم'],
+            ]
+        else:
+            title = f'KPI {num} Assessment Guide: {name}'
+            rows = [
+                ['1', 'Collect the measurement data from the stated source '
+                      'for the period', source, owner,
+                 'Approved measurement records'],
+                ['2', f'Apply the formula: {formula}', source, owner,
+                 'KPI value'],
+                ['3', f'{target} meets the target', '—', owner,
+                 'Assessment report'],
+            ]
+        g = dict(template)
+        g.update({'title': title, 'header': header, 'rows': rows})
+        guides.append(g)
+        have.add(num)
+    return guides
 
 
 # --- 12. sub-heading letters ------------------------------------------------
@@ -506,6 +579,8 @@ def polish_export_blocks(blocks: Dict[str, Any],
         if appx.get('kpi_guide_tables') and isinstance(
                 out.get('kpi_kri_framework'), dict):
             out['kpi_kri_framework'], appx['kpi_guide_tables'] = reconcile_kpis(
+                out['kpi_kri_framework'], appx['kpi_guide_tables'], lang)
+            appx['kpi_guide_tables'] = ensure_guide_for_every_kpi(
                 out['kpi_kri_framework'], appx['kpi_guide_tables'], lang)
         gap_names: List[str] = []
         for t in ((out.get('gap_analysis') or {}).get('tables') or []):
