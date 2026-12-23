@@ -35280,6 +35280,24 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                 flush=True,
             )
 
+    # Statements that follow from the selected frameworks themselves (ISMS
+    # context, CSF functions, a compliance objective naming the selection)
+    # are written in before the audit instead of depending on what the AI
+    # happened to say in this run.
+    if _audit_document_type == 'strategy' and doc_subtype != 'board':
+        try:
+            from release_engine_v3.framework_selection_projection import (
+                apply_selected_framework_guarantees,
+            )
+            _fw_guarantees = apply_selected_framework_guarantees(
+                sections, domain, _audit_selected_fws, lang)
+            if _fw_guarantees:
+                print('[STRATEGY-CONVERGE] selected_framework_guarantees='
+                      f'{_fw_guarantees}', flush=True)
+        except Exception as _fwg_e:  # noqa: BLE001
+            print(f'[STRATEGY-CONVERGE] selected_framework_guarantees_failed: '
+                  f'{_fwg_e}', flush=True)
+
     def _audit():
         return _final_strategy_audit(
             sections, lang, doc_subtype,
@@ -73554,6 +73572,22 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         f'{_gap_pre_e}',
                                         flush=True,
                                     )
+                            if (str(_document_type or 'strategy').strip().lower()
+                                    == 'strategy' and doc_subtype != 'board'):
+                                try:
+                                    from release_engine_v3.framework_selection_projection import (
+                                        apply_selected_framework_guarantees as _fwg_apply,
+                                    )
+                                    _fwg_post = _fwg_apply(
+                                        sections, domain, _frameworks_raw, lang)
+                                    if _fwg_post:
+                                        print('[STRATEGY-DIAG] post_norm_'
+                                              'selected_framework_guarantees='
+                                              f'{_fwg_post}', flush=True)
+                                except Exception as _fwg_post_e:  # noqa: BLE001
+                                    print('[STRATEGY-DIAG] post_norm_selected_'
+                                          f'framework_guarantees_failed: {_fwg_post_e}',
+                                          flush=True)
                             _post_norm_defects = _final_strategy_audit(
                                 sections, lang, doc_subtype,
                                 synth_status=_synth_status,
