@@ -532,8 +532,7 @@ def cite_controls_in_pillar_titles(blocks: Dict[str, Any],
         pb2 = dict(pb)
         title = str(pb2.get('title') or '')
         rows = (pb2.get('table') or {}).get('rows') or []
-        if title and rows and not any(
-                f'{_MAP_PREFIX[m]}: ' in title for m in maps):
+        if title and rows and not pb2.get('reference'):
             parts = []
             for m in maps:
                 refs: List[str] = []
@@ -542,16 +541,28 @@ def cite_controls_in_pillar_titles(blocks: Dict[str, Any],
                         if c not in refs:
                             refs.append(c)
                 if refs:
-                    more = ' …' if len(refs) > 8 else ''
-                    parts.append(
-                        f'{_MAP_PREFIX[m]}: {", ".join(refs[:8])}{more}')
+                    parts.append(f'{_MAP_PREFIX[m]}: {", ".join(refs)}')
             if parts:
-                base = re.sub(r'\s*—\s*(?:ISO|NIST)[^—]*$', '', title).strip()
-                pb2['title'] = f'{base} — ' + ' · '.join(parts)
+                # The controls go on their own line under the pillar title:
+                # appended to the title they pushed the pillar's name to the
+                # end of a two-line heading.
+                pb2['title'] = re.sub(
+                    r'\s*—\s*(?:ISO|NIST)[^—]*$', '', title).strip()
+                pb2['reference'] = '  ·  '.join(parts)
         new.append(pb2)
     pil['pillar_blocks'] = new
     out['strategic_pillars'] = pil
     return out
+
+
+def _distinct_names(names: List[str]) -> List[str]:
+    """Drop a name that only repeats part of another ("IAM/PAM/MFA" next to
+    "تطبيق IAM/PAM/MFA")."""
+    out: List[str] = []
+    for n in sorted(names, key=len, reverse=True):
+        if not any(n in kept for kept in out):
+            out.append(n)
+    return [n for n in names if n in out]
 
 
 def nist_csf_coverage_table(blocks: Dict[str, Any],
@@ -588,11 +599,9 @@ def nist_csf_coverage_table(blocks: Dict[str, Any],
                     _add(r[0], _pillar_row_text(list(r)))
     rows = []
     for fid, f_ar, cid, c_en, c_ar in NIST_CSF_CATEGORIES:
-        names = covered.get(cid) or []
+        names = _distinct_names(covered.get(cid) or [])
         if names:
-            cell = ('؛ ' if not en else '; ').join(names[:4])
-            if len(names) > 4:
-                cell += ' …'
+            cell = ('؛ ' if not en else '; ').join(names)
         else:
             cell = ('Not covered by this strategy' if en
                     else 'غير مغطاة في هذه الاستراتيجية')

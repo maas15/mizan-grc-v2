@@ -15120,6 +15120,22 @@ def _build_professional_strategy_document_model(*args, **kwargs):
     except Exception as _fcm_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] framework_control_map_skipped: {_fcm_err}',
               flush=True)
+    # Presentation fixes shared by PDF and Word (framework names instead of
+    # registry codes, comparison signs, draft banner, duplicate groups...).
+    try:
+        from release_engine_v3.export_presentation import polish_export_blocks
+        _sel3 = kwargs.get('selected_frameworks')
+        if _sel3 is None and len(args) > 3:
+            _sel3 = args[3]
+        _lang3 = kwargs.get('lang')
+        if _lang3 is None and len(args) > 4:
+            _lang3 = args[4]
+        if isinstance(model, dict) and isinstance(model.get('blocks'), dict):
+            model['blocks'] = polish_export_blocks(
+                model['blocks'], _sel3, _lang3 or 'ar')
+    except Exception as _pol_err:  # noqa: BLE001
+        print(f'[EXPORT-DIAG] export_presentation_skipped: {_pol_err}',
+              flush=True)
     return model
 
 
@@ -15177,6 +15193,16 @@ def _prepare_final_render_text(text, lang='ar'):
         out = sanitize_visible_export_text(out, lang)
     except Exception:  # noqa: BLE001
         pass
+    # Arabic: "≤ 4 ساعات" is mirrored into "≥ 4 ساعات" by the bidi
+    # algorithm; the comparison is written in words in the visible text.
+    if str(lang or '').lower().startswith('ar'):
+        try:
+            from release_engine_v3.export_presentation import (
+                bind_comparison_signs,
+            )
+            out = bind_comparison_signs(out)
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 
@@ -82418,15 +82444,16 @@ def _export_preview_owner():
     return owner if state == 'ok' else None
 
 
-def _export_preview_path(owner):
+def _export_preview_path(owner, kind='pdf'):
     import tempfile
     base = os.path.join(tempfile.gettempdir(), 'mizan_export_preview')
     os.makedirs(base, mode=0o700, exist_ok=True)
-    return os.path.join(base, f'user_{int(owner)}.pdf')
+    ext = 'docx' if kind == 'docx' else 'pdf'
+    return os.path.join(base, f'user_{int(owner)}.{ext}')
 
 
-def _export_preview_store(src_path):
-    """Copy the PDF being downloaded to the current user's preview slot."""
+def _export_preview_store(src_path, kind='pdf'):
+    """Copy the file being downloaded to the current user's preview slot."""
     if not _export_preview_enabled():
         return
     try:
@@ -82434,7 +82461,7 @@ def _export_preview_store(src_path):
         if owner is None:
             return
         import shutil
-        dst = _export_preview_path(owner)
+        dst = _export_preview_path(owner, kind)
         tmp = dst + '.part'
         shutil.copyfile(src_path, tmp)
         os.replace(tmp, dst)
@@ -82485,6 +82512,55 @@ def api_export_last_info():
         'age_seconds': int(time.time() - os.path.getmtime(path)),
         'expires_after_seconds': _EXPORT_PREVIEW_TTL_SECONDS,
     })
+
+
+@app.route('/api/export-last/docx-text')
+@login_required
+def api_export_last_docx_text():
+    """Text of the current user's last exported Word file, in document
+    order (paragraphs and table rows). Staging only, like the PDF preview:
+    it shows what the returned .docx says, not how Word lays it out."""
+    import time
+    if not _export_preview_enabled():
+        return jsonify({'available': False}), 404
+    owner = _export_preview_owner()
+    if owner is None:
+        return jsonify({'available': False}), 404
+    path = _export_preview_path(owner, 'docx')
+    try:
+        age = time.time() - os.path.getmtime(path)
+    except OSError:
+        return jsonify({'available': False}), 404
+    if age > _EXPORT_PREVIEW_TTL_SECONDS:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return jsonify({'available': False}), 404
+    try:
+        from docx import Document as _PreviewDocx
+        from docx.table import Table as _PreviewTable
+        from docx.text.paragraph import Paragraph as _PreviewPara
+        _d = _PreviewDocx(path)
+        lines = []
+        for child in _d.element.body.iterchildren():
+            tag = child.tag.rsplit('}', 1)[-1]
+            if tag == 'p':
+                txt = _PreviewPara(child, _d).text.strip()
+                if txt:
+                    lines.append(txt)
+            elif tag == 'tbl':
+                for row in _PreviewTable(child, _d).rows:
+                    lines.append('| ' + ' | '.join(
+                        c.text.strip().replace('\n', ' ')
+                        for c in row.cells) + ' |')
+                lines.append('')
+    except Exception:  # noqa: BLE001
+        app.logger.exception('Export preview docx could not be read')
+        return jsonify({'available': False}), 404
+    resp = Response('\n'.join(lines), mimetype='text/plain; charset=utf-8')
+    resp.headers['Cache-Control'] = 'no-store, private'
+    return resp
 
 
 @app.route('/api/export-last/page/<int:page_no>')
@@ -82556,6 +82632,8 @@ def api_export_download(task_id):
         # Keep a short-lived copy so the owner can look at the exact file
         # that was returned (see /api/export-last/*).
         _export_preview_store(tmp_path)
+    else:
+        _export_preview_store(tmp_path, kind='docx')
 
     try:
         response = _send_file(
@@ -85080,10 +85158,15 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     _key = _fw.get('key', '')
                     _disp = _fw.get('display', _key)
                     _desc = _fw.get('description', '')
-                    _docx_pro_label_paragraph(
-                        f'{_disp} ({_key})' if is_arabic
-                        else f'{_key} — {_disp}',
-                        _desc)
+                    try:
+                        from release_engine_v3.export_presentation import (
+                            scope_framework_heading as _sfh_docx)
+                        _scope_head = _sfh_docx(
+                            _key, _disp, 'ar' if is_arabic else 'en')
+                    except Exception:  # noqa: BLE001
+                        _scope_head = (f'{_disp} ({_key})' if is_arabic
+                                       else f'{_key} — {_disp}')
+                    _docx_pro_label_paragraph(_scope_head, _desc)
             else:
                 _docx_pro_paragraph(
                     'لم يتم تحديد أطر مرجعية صريحة لهذه الوثيقة.'
@@ -85110,6 +85193,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             for pb in (blk.get('pillar_blocks') or []):
                 if pb.get('title'):
                     _docx_pro_heading(pb['title'], level=3)
+                if pb.get('reference'):
+                    _docx_pro_paragraph(str(pb['reference']))
                 for para in (pb.get('paragraphs') or []):
                     _docx_pro_paragraph(para)
                 pt = pb.get('table')
@@ -87261,7 +87346,20 @@ def api_generate_pdf():
                     def reshape(self, text):
                         return text
                 arabic_reshaper = _FallbackReshaper()
-        
+
+        # Direction marks (U+200E / U+200F) steer the bidi algorithm — e.g.
+        # they keep "≤ 4" from being mirrored into "≥ 4" inside an Arabic
+        # sentence — but the PDF font draws them as a thin bar. They have
+        # done their work once the text is in visual order.
+        if is_arabic:
+            _bidi_get_display_raw = get_display
+
+            def get_display(text, *args, **kwargs):  # noqa: F811
+                _vis = _bidi_get_display_raw(text, *args, **kwargs)
+                if isinstance(_vis, str):
+                    _vis = _vis.replace('\u200e', '').replace('\u200f', '')
+                return _vis
+
         # Calculate available text width for manual line wrapping
         page_width = A4[0]
         text_width = page_width - 3*cm  # 1.5cm margin each side
@@ -88657,6 +88755,14 @@ def api_generate_pdf():
                 # Heading line: "ECC — NCA ECC (Essential Cybersecurity Controls)"
                 head_line = f'<b>{key}</b> — {disp}' if not is_arabic else \
                             f'<b>{disp}</b> ({key})'
+                try:
+                    from release_engine_v3.export_presentation import (
+                        is_internal_framework_code as _is_fw_code)
+                    if _is_fw_code(key) or key == disp:
+                        # a registry code is not a name the reader knows
+                        head_line = f'<b>{disp}</b>'
+                except Exception:  # noqa: BLE001
+                    pass
                 flow.append(Paragraph(_pro_text(head_line, 'body'), _pro_body_sty))
                 if desc:
                     flow.append(Paragraph(_pro_text(desc, 'body'), _pro_body_sty))
@@ -89178,17 +89284,33 @@ def api_generate_pdf():
             # tables that belong to the selected framework (e.g. the
             # ISO/IEC 27001 management-system requirements)
             for _ft in (block.get('framework_tables') or []):
-                flow.append(_AppxCPB(2.4 * inch))
                 flow.append(Spacer(1, 0.12 * inch))
+                _ft_grp = []
                 if _ft.get('title'):
-                    flow.append(Paragraph(
+                    _ft_grp.append(Paragraph(
                         f"<b>{_pro_text(_ft['title'], 'label')}</b>",
                         _pro_label_sty))
-                    flow.append(Spacer(1, 0.08 * inch))
-                flow.extend(_pro_render_schema_table(
+                    _ft_grp.append(Spacer(1, 0.08 * inch))
+                _ft_tbl = list(_pro_render_schema_table(
                     {'schema': '', 'header': _ft.get('header'),
-                     'rows': _ft.get('rows')},
+                     'rows': _ft.get('rows'), 'no_truncate': True},
                     col_weights=_ft.get('col_weights')))
+                # A framework table that fits on one page starts on a page
+                # that can hold all of it, under its own title.
+                _ft_h = 0
+                for _ftf in _ft_tbl:
+                    if isinstance(_ftf, Table):
+                        try:
+                            _ft_h = _ftf.wrap(
+                                sum(_ftf._colWidths), 10000)[1]
+                        except Exception:  # noqa: BLE001
+                            _ft_h = 0
+                        break
+                if 0 < _ft_h <= 8.0 * inch:
+                    flow.append(KeepTogether(_ft_grp + _ft_tbl))
+                else:
+                    flow.extend(_ft_grp)
+                    flow.extend(_ft_tbl)
                 flow.append(Spacer(1, 0.08 * inch))
             if flow:
                 keep_n = min(4, len(flow))
@@ -89307,7 +89429,8 @@ def api_generate_pdf():
                     _lang_c = 'ar' if is_arabic else 'en'
                     txt = str(_prepare_final_render_text(
                         str(c), _lang_c) or '').replace('\u00a0', ' ')
-                    if prof and _ci not in _wrap_cols:
+                    if (prof and _ci not in _wrap_cols
+                            and not table_spec.get('no_truncate')):
                         txt = _truncate_cell_for_profile(txt, prof)
                     _inner_w = max(20.0, col_widths[_ci] - 2 * pad - 2)
                     _cell_fs = fs
@@ -89932,6 +90055,16 @@ def api_generate_pdf():
                         if pt:
                             _grp.append(Paragraph(
                                 _pro_text(pt, 'label'), _pro_label_sty))
+                        if pb.get('reference'):
+                            # controls of the selected frameworks this
+                            # pillar covers, on their own line
+                            _grp.append(Paragraph(
+                                _pro_text(str(pb['reference']), 'body'),
+                                ParagraphStyle(
+                                    'ProPillarRef', parent=_pro_body_sty,
+                                    fontSize=8, leading=11,
+                                    textColor=colors.HexColor('#555555'),
+                                    spaceAfter=3)))
                         _paras = pb.get('paragraphs') or []
                         # REL34.1 — when a pillar table is present, skip
                         # prose that would duplicate initiative cells.

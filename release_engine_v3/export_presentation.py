@@ -1,0 +1,371 @@
+"""Presentation fixes applied to the export model (PDF and Word).
+
+Each function below answers one defect seen in a document exported on the
+staging site (Arabic cyber strategy, ISO 27001 + NIST CSF, 2026-12-23).
+They change how the document reads, never what the gates validate: the
+canonical sections are untouched.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Callable, Dict, Iterable, List, Optional
+
+# --- 1. internal framework codes ------------------------------------------
+# "ISO27001", "NIST_CSF" are registry keys. A reader should see the
+# framework's name.
+
+_CODE_LABELS = {
+    'ISO27001': 'ISO 27001',
+    'ISO27002': 'ISO 27002',
+    'ISO22301': 'ISO 22301',
+    'ISO31000': 'ISO 31000',
+    'ISO42001': 'ISO/IEC 42001',
+    'NIST_CSF': 'NIST CSF',
+    'NIST_AI_RMF': 'NIST AI RMF',
+    'COSO_ERM': 'COSO ERM',
+    'EU_AI_ACT': 'EU AI Act',
+    'PCI_DSS': 'PCI DSS',
+    'CIS_CONTROLS': 'CIS Controls',
+}
+_CODE_RE = re.compile(
+    r'(?<![A-Za-z0-9_])(' + '|'.join(
+        sorted(map(re.escape, _CODE_LABELS), key=len, reverse=True))
+    + r')(?![A-Za-z0-9_])')
+# model fields other code reads back by key
+_KEY_FIELDS = frozenset({
+    'key', 'frameworks_keys', 'frameworks_explicit_input', 'schema',
+    'schema_keys', 'render_mode', 'rendered_by'})
+
+
+def framework_code_label(code: object) -> str:
+    return _CODE_LABELS.get(str(code or '').strip(), str(code or '').strip())
+
+
+def is_internal_framework_code(code: object) -> bool:
+    return str(code or '').strip() in _CODE_LABELS
+
+
+def replace_framework_codes(text: object) -> str:
+    return _CODE_RE.sub(lambda m: _CODE_LABELS[m.group(1)], str(text or ''))
+
+
+def scope_framework_heading(key: object, display: object,
+                            lang: str = 'ar') -> str:
+    """Heading of one framework in the scope section.
+
+    "NCA ECC (…) (ECC)" keeps its acronym; "ISO/IEC 27001 (ISO27001)" does
+    not repeat a registry code after the name.
+    """
+    key = str(key or '').strip()
+    disp = str(display or key).strip()
+    if not key or is_internal_framework_code(key) or key == disp:
+        return disp
+    if str(lang or '').lower().startswith('ar'):
+        return f'{disp} ({key})'
+    return f'{key} — {disp}'
+
+
+def _walk(obj: Any, fn: Callable[[str], str], skip=_KEY_FIELDS) -> Any:
+    if isinstance(obj, str):
+        return fn(obj)
+    if isinstance(obj, dict):
+        return {k: (v if (k in skip or str(k).startswith('_'))
+                    else _walk(v, fn, skip))
+                for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_walk(v, fn, skip) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_walk(v, fn, skip) for v in obj)
+    return obj
+
+
+# --- 2. comparison signs next to numbers ----------------------------------
+# In a right-to-left sentence the bidi algorithm mirrors "≤" into "≥" (and
+# "<" into ">"): "≤ 4 ساعات" printed as "≥ 4 ساعات", the opposite meaning.
+# Arabic text states the comparison in words, which cannot be mirrored.
+
+_CMP_WORDS_AR = {'≤': 'لا يتجاوز', '<': 'أقل من',
+                 '≥': 'لا يقل عن', '>': 'أكثر من',
+                 '<=': 'لا يتجاوز', '>=': 'لا يقل عن'}
+_CMP_RE = re.compile(r'[\u200e\u200f]*(<=|>=|[≤≥<>])\s*(?=[\d٠-٩])')
+
+
+def bind_comparison_signs(text: object) -> str:
+    """Write "≤ 4 ساعات" as "لا يتجاوز 4 ساعات" (Arabic documents only)."""
+    s = str(text or '')
+    if not s:
+        return s
+    return _CMP_RE.sub(lambda m: _CMP_WORDS_AR[m.group(1)] + ' ', s)
+
+
+# --- 3. draft banner -------------------------------------------------------
+
+def drop_blockquote_lines(paragraphs: Iterable[str]) -> List[str]:
+    """Remove markdown blockquote lines ("> …") from prose paragraphs.
+
+    The drafting-mode banner is a blockquote meant for the on-screen
+    preview; in an exported file it printed as raw "> 🟡 …" lines. The cover
+    and document-control card already state the document status.
+    """
+    out: List[str] = []
+    for p in paragraphs or []:
+        kept = [ln for ln in str(p).split('\n')
+                if not ln.lstrip().startswith('>')]
+        joined = '\n'.join(kept).strip()
+        if joined:
+            out.append(joined)
+    return out
+
+
+# --- 4. traceability: groups that ended up with the same title -------------
+
+def merge_same_title_tables(tables: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Tables with the same title and header become one table.
+
+    The catalogue groups traceability rows by its two default frameworks;
+    once both groups are named after the user's selection the two groups
+    carried the same heading twice.
+    """
+    out: List[Dict[str, Any]] = []
+    index: Dict[tuple, int] = {}
+    for t in tables or []:
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
+        key = (str(t.get('title') or ''), tuple(map(str, t.get('header') or [])),
+               str(t.get('schema') or ''))
+        if key[0] and key in index:
+            tgt = dict(out[index[key]])
+            tgt['rows'] = list(tgt.get('rows') or []) + list(t.get('rows') or [])
+            if isinstance(tgt.get('bound_rows'), list):
+                tgt['bound_rows'] = (list(tgt['bound_rows'])
+                                     + list(t.get('bound_rows') or []))
+            out[index[key]] = tgt
+            continue
+        index[key] = len(out)
+        out.append(t)
+    return out
+
+
+# --- 5. risk register: the owner is its own column -------------------------
+
+_OWNER_TAIL_RE = re.compile(
+    r'\s*[—–-]\s*(?:المالك|Owner)\s*[:：]\s*[^|]*$', re.IGNORECASE)
+
+
+def strip_owner_tail(text: object) -> str:
+    return _OWNER_TAIL_RE.sub('', str(text or '')).strip()
+
+
+# --- 6. voluntary standards are not "binding" ------------------------------
+
+_VOLUNTARY_RE = re.compile(
+    r'ISO|NIST|CIS\b|COBIT|COSO|PCI|TOGAF|ITIL|CSA\b', re.IGNORECASE)
+_MANDATORY_RE = re.compile(
+    r'NCA|SAMA|SDAIA|NDMO|PDPL|DGA|CMA|CITC|CST|GDPR|NIS2|DORA|HIPAA|'
+    r'EU AI Act|FISMA|FedRAMP|NERC|CMMC', re.IGNORECASE)
+
+
+def selection_is_voluntary(selected: Iterable[Any]) -> bool:
+    names = [str(f) for f in (selected or []) if str(f).strip()]
+    if not names:
+        return False
+    return (all(_VOLUNTARY_RE.search(n) for n in names)
+            and not any(_MANDATORY_RE.search(n) for n in names))
+
+
+def voluntary_wording(text: object, lang: str = 'ar') -> str:
+    """Reword the regulatory-context sentences for adopted standards."""
+    s = str(text or '')
+    if str(lang or '').lower().startswith('ar'):
+        s = re.sub(
+            r'يفرض الإطار التنظيمي المُ?طبَّ?ق على\s+(.+?)\s+—\s+وعلى رأسه '
+            r'متطلبات\s+(.+?)\s+المعمول بها في\s+(.+?)\s+—\s+التزامات '
+            r'محدّ?دة على',
+            r'تعتمد \1 المعايير المرجعية \2 اختيارًا في \3، وهي تضع '
+            r'متطلبات محددة على', s)
+        s = s.replace('الأطر التنظيمية المختارة الملزمة ل',
+                      'المعايير المرجعية المختارة ل')
+        s = s.replace('الأطر التنظيمية المختارة المُلزِمة ل',
+                      'المعايير المرجعية المختارة ل')
+    else:
+        s = re.sub(r'selected regulatory frameworks binding\s+',
+                   'reference standards adopted by ', s, flags=re.I)
+    return s
+
+
+# --- 7. gap guides: every guide carries its gap number ---------------------
+
+_GUIDE_NUM_RE = re.compile(r'(?:الفجوة|Gap)\s+(?:رقم\s+)?(\d+)', re.I)
+
+
+def number_gap_guides(tables: Iterable[Dict[str, Any]],
+                      gap_names: Iterable[str]) -> List[Dict[str, Any]]:
+    """Give un-numbered guides the number and name of their gap.
+
+    Applies only when there is one guide per gap, in the same order."""
+    tables = list(tables or [])
+    names = [str(n).strip() for n in (gap_names or []) if str(n).strip()]
+    if not tables or len(tables) != len(names):
+        return tables
+    out = []
+    for i, t in enumerate(tables, 1):
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
+        title = str(t.get('title') or '')
+        if title and not _GUIDE_NUM_RE.search(title):
+            t = dict(t)
+            if re.search(r'[\u0600-\u06FF]', title):
+                t['title'] = f'دليل تطبيق الفجوة {i}: {names[i - 1]}'
+            else:
+                t['title'] = f'Gap {i} implementation guide: {names[i - 1]}'
+        out.append(t)
+    return out
+
+
+# --- 8. KPI guides: the interpretation step quotes the KPI's own target ----
+
+_KPI_NUM_RE = re.compile(r'(?:رقم|No\.?|#)\s*(\d+)', re.I)
+_LEAD_THRESHOLD_RE = re.compile(
+    r'^\s*(?:[≤≥<>]=?|لا يتجاوز|لا يقل عن|أقل من|أكثر من)\s*[\d٠-٩]+(?:[.,٫][\d٠-٩]+)?\s*%?\s*'
+    r'(?:دقيقة|دقائق|ساعة|ساعات|يوم|أيام|minutes?|hours?|days?)?\s*')
+
+
+def align_kpi_guide_thresholds(guide_tables: Iterable[Dict[str, Any]],
+                               targets_by_number: Dict[str, str]
+                               ) -> List[Dict[str, Any]]:
+    """A guide step that opens with a threshold uses the KPI's target.
+
+    Seen: target "< 4 ساعات" in the KPI table, "≤ 15 دقيقة" in its guide."""
+    out = []
+    for t in guide_tables or []:
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
+        m = _KPI_NUM_RE.search(str(t.get('title') or ''))
+        target = (targets_by_number.get(m.group(1)) if m else '') or ''
+        target = str(target).strip()
+        if not target or not re.match(r'^\s*[≤≥<>]', target):
+            out.append(t)
+            continue
+        rows = []
+        changed = False
+        for r in (t.get('rows') or []):
+            r = list(r)
+            if len(r) > 1 and _LEAD_THRESHOLD_RE.match(str(r[1])):
+                tail = _LEAD_THRESHOLD_RE.sub('', str(r[1]), count=1).strip()
+                new = f'{target} {tail}'.strip()
+                if new != str(r[1]).strip():
+                    r[1] = new
+                    changed = True
+            rows.append(r)
+        if changed:
+            t = dict(t)
+            t['rows'] = rows
+        out.append(t)
+    return out
+
+
+# --- 9. "label:\nbody" paragraphs ------------------------------------------
+
+def join_label_line(paragraph: object) -> str:
+    """"مبررات التقييم:\\nتقييم مبني…" reads as one sentence."""
+    s = str(paragraph or '')
+    return re.sub(r'^([^\n:：]{2,40}[:：])\s*\n\s*', r'\1 ', s, count=1)
+
+
+# --- the pass over the whole model -----------------------------------------
+
+def polish_export_blocks(blocks: Dict[str, Any],
+                         selected_frameworks: Optional[Iterable[Any]] = None,
+                         lang: str = 'ar') -> Dict[str, Any]:
+    if not isinstance(blocks, dict):
+        return blocks
+    out = dict(blocks)
+    ar = str(lang or '').lower().startswith('ar')
+
+    # 3 — draft banner out of the vision prose
+    vis = out.get('vision_objectives')
+    if isinstance(vis, dict) and vis.get('paragraphs'):
+        vis = dict(vis)
+        vis['paragraphs'] = drop_blockquote_lines(vis['paragraphs'])
+        out['vision_objectives'] = vis
+
+    # 4 — traceability groups
+    tm = out.get('traceability_matrix')
+    if isinstance(tm, dict) and isinstance(tm.get('split_tables'), list):
+        tm = dict(tm)
+        tm['split_tables'] = merge_same_title_tables(tm['split_tables'])
+        out['traceability_matrix'] = tm
+
+    # 5, 9 — confidence section
+    conf = out.get('confidence_risk_register')
+    if isinstance(conf, dict):
+        conf = dict(conf)
+        if conf.get('paragraphs'):
+            conf['paragraphs'] = [join_label_line(p)
+                                  for p in conf['paragraphs']]
+        tables = []
+        for t in (conf.get('tables') or []):
+            if isinstance(t, dict) and t.get('schema') == 'risk_register':
+                header = [str(h) for h in (t.get('header') or [])]
+                idx = next((i for i, h in enumerate(header)
+                            if 'المعالجة' in h or 'treatment' in h.lower()
+                            or 'mitigation' in h.lower()), -1)
+                if idx >= 0:
+                    t = dict(t)
+                    t['rows'] = [
+                        [strip_owner_tail(c) if i == idx else c
+                         for i, c in enumerate(r)]
+                        for r in (t.get('rows') or [])]
+            tables.append(t)
+        if tables:
+            conf['tables'] = tables
+        out['confidence_risk_register'] = conf
+
+    # 6 — voluntary standards
+    if selection_is_voluntary(selected_frameworks):
+        env = out.get('environment_context')
+        if isinstance(env, dict) and env.get('paragraphs'):
+            env = dict(env)
+            env['paragraphs'] = [voluntary_wording(p, lang)
+                                 for p in env['paragraphs']]
+            out['environment_context'] = env
+
+    # 7, 8 — appendix guides
+    appx = out.get('appendices')
+    if isinstance(appx, dict):
+        appx = dict(appx)
+        gap_names: List[str] = []
+        for t in ((out.get('gap_analysis') or {}).get('tables') or []):
+            if isinstance(t, dict) and t.get('schema') in ('gap_main', 'gap'):
+                gap_names = [str(r[1]) for r in (t.get('rows') or [])
+                             if len(r) > 1]
+                break
+        if not gap_names:
+            for t in ((out.get('gap_analysis') or {}).get('tables') or [])[:1]:
+                if isinstance(t, dict):
+                    gap_names = [str(r[1]) for r in (t.get('rows') or [])
+                                 if len(r) > 1]
+        if appx.get('gap_action_tables'):
+            appx['gap_action_tables'] = number_gap_guides(
+                appx['gap_action_tables'], gap_names)
+        targets: Dict[str, str] = {}
+        for t in ((out.get('kpi_kri_framework') or {}).get('tables') or []):
+            if isinstance(t, dict) and t.get('schema') == 'kpi_main':
+                for r in (t.get('rows') or []):
+                    if len(r) > 3:
+                        targets[str(r[0]).strip()] = str(r[3]).strip()
+        if appx.get('kpi_guide_tables') and targets:
+            appx['kpi_guide_tables'] = align_kpi_guide_thresholds(
+                appx['kpi_guide_tables'], targets)
+        out['appendices'] = appx
+
+    # 1 — every visible string
+    # (comparison signs are written in words at render time, see
+    # ``bind_comparison_signs``: the KPI gates read the signs in the model)
+    def _text(s: str) -> str:
+        return replace_framework_codes(s)
+
+    return _walk(out, _text)
