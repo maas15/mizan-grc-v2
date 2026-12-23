@@ -417,6 +417,27 @@ def reconcile_kpis(kpi_block: Dict[str, Any], guides: List[Dict[str, Any]],
     return out_block, out_guides
 
 
+# --- 12. sub-heading letters ------------------------------------------------
+
+_LETTERS_AR = ('أ', 'ب', 'ج', 'د', 'هـ', 'و')
+_LETTERS_EN = ('A', 'B', 'C', 'D', 'E', 'F')
+_LETTER_RE = re.compile(r'^\s*(?:أ|ب|ج|د|هـ|و|[A-F])\.\s+')
+
+
+def reletter_subheading(title: object, position: int) -> str:
+    """"أ. …" / "B. …" with the letter of ``position`` (0-based).
+
+    Used when the sub-sections of a section are drawn in another order (the
+    KPI tables first, the pointer to the guides last)."""
+    t = str(title or '')
+    m = _LETTER_RE.match(t)
+    if not m or position < 0 or position >= len(_LETTERS_AR):
+        return t
+    arabic = bool(re.search(r'[\u0600-\u06FF]', t))
+    letter = (_LETTERS_AR if arabic else _LETTERS_EN)[position]
+    return f'{letter}. ' + t[m.end():]
+
+
 # --- the pass over the whole model -----------------------------------------
 
 def polish_export_blocks(blocks: Dict[str, Any],

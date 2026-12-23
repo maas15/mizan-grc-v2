@@ -555,6 +555,57 @@ def cite_controls_in_pillar_titles(blocks: Dict[str, Any],
     return out
 
 
+# What closing a Category takes, in the framework's own terms. Shown in the
+# coverage table next to a Category this strategy does not cover, so "not
+# covered" comes with the step that would cover it.
+NIST_CSF_CATEGORY_ACTIONS = {
+    'GV.OC': ('توثيق سياق المنظمة ورسالتها وتوقعات أصحاب المصلحة والمتطلبات النظامية والتعاقدية',
+              'Document the organisational context, mission, stakeholder expectations and legal and contractual requirements'),
+    'GV.RM': ('اعتماد استراتيجية لإدارة المخاطر السيبرانية تحدد نزعة المخاطر وحدود تحمّلها',
+              'Approve a cybersecurity risk management strategy stating risk appetite and tolerance'),
+    'GV.RR': ('تحديد الأدوار والمسؤوليات والصلاحيات السيبرانية وإبلاغها',
+              'Establish and communicate cybersecurity roles, responsibilities and authorities'),
+    'GV.PO': ('اعتماد سياسة الأمن السيبراني وإبلاغها ومراجعتها دورياً',
+              'Approve, communicate and periodically review the cybersecurity policy'),
+    'GV.OV': ('مراجعة الإدارة العليا لنتائج الاستراتيجية دورياً وتعديلها',
+              'Have senior leadership review the results of the strategy and adjust it'),
+    'GV.SC': ('وضع برنامج لإدارة مخاطر سلسلة الإمداد السيبرانية يشمل تقييم الموردين ومتطلباتهم التعاقدية',
+              'Set up a cybersecurity supply chain risk management programme covering supplier assessment and contractual requirements'),
+    'ID.AM': ('جرد الأصول من أجهزة وبرمجيات وبيانات وخدمات وتحديد أولوياتها',
+              'Inventory hardware, software, data and services and prioritise them'),
+    'ID.RA': ('تحديد الثغرات والتهديدات وتقييم المخاطر وترتيب أولوياتها',
+              'Identify vulnerabilities and threats, assess and prioritise risks'),
+    'ID.IM': ('استخلاص فرص التحسين من التقييمات والاختبارات والدروس المستفادة من الحوادث وتنفيذها',
+              'Identify improvements from evaluations, tests and incident lessons learned, and implement them'),
+    'PR.AA': ('إدارة الهويات والمصادقة وصلاحيات الوصول للمستخدمين والخدمات والأجهزة',
+              'Manage identities, authentication and access for users, services and hardware'),
+    'PR.AT': ('توعية جميع الموظفين وتدريب أصحاب الأدوار المتخصصة',
+              'Provide awareness for all personnel and training for specialised roles'),
+    'PR.DS': ('حماية البيانات في حالات التخزين والنقل والاستخدام وحفظ نسخ احتياطية منها',
+              'Protect data at rest, in transit and in use, and keep backups'),
+    'PR.PS': ('إدارة إعدادات المنصات وتحديثها وصيانتها وتوليد سجلاتها',
+              'Manage platform configuration, patching, maintenance and logging'),
+    'PR.IR': ('حماية الشبكات والبيئات وضمان قدرة كافية للتوافر والصمود',
+              'Protect networks and environments and keep adequate capacity for availability and resilience'),
+    'DE.CM': ('مراقبة الشبكات والأنظمة والأفراد ومقدمي الخدمات لرصد الأحداث السلبية',
+              'Monitor networks, systems, personnel and service providers for adverse events'),
+    'DE.AE': ('تحليل الأحداث السلبية وربطها وإعلان الحوادث وفق معايير محددة',
+              'Analyse and correlate adverse events and declare incidents against defined criteria'),
+    'RS.MA': ('تنفيذ خطة الاستجابة للحوادث وفرزها وتصعيدها',
+              'Execute the incident response plan, triage and escalate incidents'),
+    'RS.AN': ('تحليل الحوادث لتحديد أسبابها ونطاقها وحفظ أدلتها',
+              'Analyse incidents to establish cause and scope, and preserve evidence'),
+    'RS.CO': ('إبلاغ أصحاب المصلحة الداخليين والخارجيين بالحوادث وفق المتطلبات',
+              'Notify internal and external stakeholders of incidents as required'),
+    'RS.MI': ('احتواء الحوادث والقضاء على أسبابها',
+              'Contain incidents and eradicate their causes'),
+    'RC.RP': ('تنفيذ خطة التعافي والتحقق من سلامة النسخ والأنظمة المستعادة',
+              'Execute the recovery plan and verify the integrity of backups and restored systems'),
+    'RC.CO': ('تنسيق أنشطة التعافي وإبلاغ الأطراف المعنية بتقدمها',
+              'Coordinate recovery activities and communicate progress to stakeholders'),
+}
+
+
 def _distinct_names(names: List[str]) -> List[str]:
     """Drop a name that only repeats part of another ("IAM/PAM/MFA" next to
     "تطبيق IAM/PAM/MFA")."""
@@ -606,20 +657,26 @@ def nist_csf_coverage_table(blocks: Dict[str, Any],
         names = _distinct_names(covered.get(cid) or [])
         if names:
             cell = ('؛ ' if not en else '; ').join(names)
+            todo = '—'
         else:
             cell = ('Not covered by this strategy' if en
                     else 'غير مغطاة في هذه الاستراتيجية')
+            act = NIST_CSF_CATEGORY_ACTIONS.get(cid)
+            todo = (act[1] if en else act[0]) if act else '—'
         rows.append([
             f'{_NIST_FUNCTION_EN[fid]} ({fid})' if en else f'{f_ar} ({fid})',
             f'{cid} — {c_en}' if en else f'{cid} — {c_ar}',
-            cell])
+            cell, todo])
     if en:
         return {'title': 'NIST CSF 2.0 — coverage of Functions and Categories',
-                'header': ['Function', 'Category', 'Initiatives in this strategy'],
-                'rows': rows, 'col_weights': [0.16, 0.36, 0.48]}
+                'header': ['Function', 'Category',
+                           'Initiatives in this strategy',
+                           'What covering it takes'],
+                'rows': rows, 'col_weights': [0.13, 0.27, 0.32, 0.28]}
     return {'title': 'تغطية وظائف وفئات NIST CSF 2.0',
-            'header': ['الوظيفة', 'الفئة', 'المبادرات في هذه الاستراتيجية'],
-            'rows': rows, 'col_weights': [0.16, 0.36, 0.48]}
+            'header': ['الوظيفة', 'الفئة', 'المبادرات في هذه الاستراتيجية',
+                       'ما يلزم لتغطيتها'],
+            'rows': rows, 'col_weights': [0.13, 0.27, 0.32, 0.28]}
 
 
 def _next_appendix_title(appx: Dict[str, Any], title: str, lang: str) -> str:
