@@ -647,3 +647,49 @@ def apply_control_maps(blocks: Dict[str, Any], maps: Iterable[str],
     if 'nist_csf' in maps:
         out = add_nist_csf_coverage_appendix(out, lang)
     return out
+
+
+# --- ISO/IEC 27001 management-system context in the compiled sections ------
+# A strategy written for ISO/IEC 27001 runs inside an ISMS: scope, risk
+# assessment and treatment, the Statement of Applicability, audit and review.
+# The generic cyber catalogue does not say so, and the save gate
+# (``selected_framework_coverage_missing:ISO27001:isms`` / ``risk_assessment``)
+# rightly refuses a document that omits it.
+
+ISO27001_ISMS_CONTEXT_AR = (
+    '**سياق نظام إدارة أمن المعلومات (ISO/IEC 27001):** تُنفَّذ هذه '
+    'الاستراتيجية ضمن نظام إدارة أمن المعلومات (ISMS) وفق ISO/IEC 27001:2022؛ '
+    'فيُحدَّد نطاق النظام (البند 4.3)، ثم يُجرى تقييم المخاطر ومعالجة المخاطر '
+    '(البنود 6.1.2 و6.1.3 و8.2 و8.3)، ويُعَدّ بيان قابلية التطبيق لضوابط '
+    'الملحق أ، ويُراجَع النظام بالتدقيق الداخلي ومراجعة الإدارة '
+    '(البندان 9.2 و9.3).'
+)
+ISO27001_ISMS_CONTEXT_EN = (
+    '**Information security management system context (ISO/IEC 27001):** '
+    'this strategy is delivered inside an information security management '
+    'system (ISMS) under ISO/IEC 27001:2022: the ISMS scope is set '
+    '(clause 4.3), risk assessment and risk treatment are carried out '
+    '(clauses 6.1.2, 6.1.3, 8.2 and 8.3), the Statement of Applicability '
+    'for the Annex A controls is produced, and the system is checked by '
+    'internal audit and management review (clauses 9.2 and 9.3).'
+)
+
+_ISMS_CONTEXT_MARKERS = ('سياق نظام إدارة أمن المعلومات',
+                         'Information security management system context')
+
+
+def add_iso27001_isms_context(sections: Dict[str, Any], domain: object,
+                              selected: object,
+                              lang: str = 'ar') -> Tuple[Dict[str, Any], bool]:
+    """Append the ISMS context paragraph to the environment section when
+    ISO/IEC 27001 is selected. Returns ``(sections, changed)``; idempotent."""
+    if not isinstance(sections, dict) or not iso27001_selected(domain, selected):
+        return sections, False
+    env = str(sections.get('environment') or '')
+    if not env.strip() or any(m in env for m in _ISMS_CONTEXT_MARKERS):
+        return sections, False
+    para = (ISO27001_ISMS_CONTEXT_AR if str(lang or '').lower().startswith('ar')
+            else ISO27001_ISMS_CONTEXT_EN)
+    out = dict(sections)
+    out['environment'] = env.rstrip() + '\n\n' + para + '\n'
+    return out, True
