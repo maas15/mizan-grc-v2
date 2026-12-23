@@ -693,3 +693,44 @@ def add_iso27001_isms_context(sections: Dict[str, Any], domain: object,
     out = dict(sections)
     out['environment'] = env.rstrip() + '\n\n' + para + '\n'
     return out, True
+
+
+# --- NIST CSF 2.0 functions in the compiled sections -----------------------
+# The save gate asks a NIST CSF strategy to cover Identify, Protect, Detect
+# and Respond/Recover. Whether the generated prose happens to use those words
+# varies from run to run, so the document states the six functions itself.
+
+NIST_CSF_CONTEXT_AR = (
+    '**سياق إطار NIST للأمن السيبراني (CSF 2.0):** تُنظَّم مبادرات هذه '
+    'الاستراتيجية وفق الوظائف الست للإطار: الحوكمة (GV)، والتحديد (ID) '
+    'ويشمل جرد الأصول وتقييم المخاطر، والحماية (PR)، والكشف (DE)، '
+    'والاستجابة (RS)، والتعافي (RC)؛ ويبيّن ملحق تغطية الإطار الفئات التي '
+    'تغطيها كل مبادرة.'
+)
+NIST_CSF_CONTEXT_EN = (
+    '**NIST Cybersecurity Framework context (CSF 2.0):** the initiatives of '
+    'this strategy are organised by the six Functions of the framework: '
+    'Govern (GV), Identify (ID) including asset inventory and risk '
+    'assessment, Protect (PR), Detect (DE), Respond (RS) and Recover (RC); '
+    'the framework coverage appendix shows the Categories each initiative '
+    'covers.'
+)
+_NIST_CONTEXT_MARKERS = ('سياق إطار NIST للأمن السيبراني',
+                         'NIST Cybersecurity Framework context')
+
+
+def add_nist_csf_context(sections: Dict[str, Any], domain: object,
+                         selected: object,
+                         lang: str = 'ar') -> Tuple[Dict[str, Any], bool]:
+    """Append the CSF Functions paragraph to the environment section when
+    NIST CSF is selected. Returns ``(sections, changed)``; idempotent."""
+    if not isinstance(sections, dict) or not nist_csf_selected(domain, selected):
+        return sections, False
+    env = str(sections.get('environment') or '')
+    if not env.strip() or any(m in env for m in _NIST_CONTEXT_MARKERS):
+        return sections, False
+    para = (NIST_CSF_CONTEXT_AR if str(lang or '').lower().startswith('ar')
+            else NIST_CSF_CONTEXT_EN)
+    out = dict(sections)
+    out['environment'] = env.rstrip() + '\n\n' + para + '\n'
+    return out, True

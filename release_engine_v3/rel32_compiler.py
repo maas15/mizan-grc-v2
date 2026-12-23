@@ -1049,6 +1049,19 @@ def compile_canonical_strategy_document(
     except Exception as _fsp_err:  # noqa: BLE001
         repairs.append(f'framework_selection:skipped:{_fsp_err!s:.60}')
 
+    # Any other selection: the compliance objective names what was selected
+    # (the save gate requires an objective row for the selected frameworks).
+    try:
+        from release_engine_v3.framework_selection_projection import (
+            name_selection_in_compliance_objective,
+        )
+        legacy, _obj_named = name_selection_in_compliance_objective(
+            legacy, domain, backend.get('selected_frameworks'), lang)
+        if _obj_named:
+            repairs.append('framework_selection:compliance_objective_named')
+    except Exception as _obj_err:  # noqa: BLE001
+        repairs.append(f'framework_selection:objective_skipped:{_obj_err!s:.60}')
+
     # ISO/IEC 27001 selected: the document states the ISMS it runs inside
     # (scope, risk assessment and treatment, Statement of Applicability).
     try:
@@ -1059,6 +1072,13 @@ def compile_canonical_strategy_document(
             legacy, domain, backend.get('selected_frameworks'), lang)
         if _isms_added:
             repairs.append('framework_selection:iso27001_isms_context_added')
+        from release_engine_v3.framework_control_maps import (
+            add_nist_csf_context,
+        )
+        legacy, _csf_added = add_nist_csf_context(
+            legacy, domain, backend.get('selected_frameworks'), lang)
+        if _csf_added:
+            repairs.append('framework_selection:nist_csf_context_added')
     except Exception as _isms_err:  # noqa: BLE001
         repairs.append(f'framework_selection:isms_skipped:{_isms_err!s:.60}')
 

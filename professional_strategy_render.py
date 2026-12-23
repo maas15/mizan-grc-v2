@@ -6875,9 +6875,9 @@ def enrich_professional_blocks(
     env_tbl = normalize_environment_table(env, lang_n)
     blocks['environment_context'] = {
         **(blocks.get('environment_context') or {}),
-        # three contexts + the management-system context of a selected
-        # framework (ISO/IEC 27001 ISMS) when the compiler added one
-        'paragraphs': _clean_paras(env, 4),
+        # three contexts + the context paragraph of each selected framework
+        # the compiler added (ISO/IEC 27001 ISMS, NIST CSF Functions)
+        'paragraphs': _clean_paras(env, 5),
         'tables': [env_tbl] if env_tbl else [],
     }
 
