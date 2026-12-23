@@ -57,3 +57,27 @@ def test_not_added_when_iso27001_is_not_selected():
     data = _sections(ISO, domain='data')
     assert 'سياق نظام إدارة أمن المعلومات' not in '\n'.join(
         str(v) for v in data.values())
+
+
+# --- NIST CSF: the six Functions are stated ---------------------------------
+
+NIST = ['NIST CSF 2.0 (Cybersecurity Framework)']
+
+
+@pytest.mark.parametrize('selected', [NIST, ISO_NIST])
+def test_save_gate_finds_every_nist_csf_function(selected):
+    import app as app_module
+    sections = _sections(selected)
+    missing = app_module._compute_missing_selected_framework_coverage(
+        sections, selected, domain='Cyber Security', lang='ar')
+    assert missing == []
+    env = sections['environment']
+    assert env.count('سياق إطار NIST للأمن السيبراني') == 1
+    para = [p for p in env.split('\n\n') if 'سياق إطار NIST' in p][0]
+    assert '|' not in para
+
+
+def test_nist_paragraph_not_added_for_sama_csf_or_other_selections():
+    for selected in (ECC, [], ['SAMA CSF (Cybersecurity Framework)'], ISO):
+        blob = '\n'.join(str(v) for v in _sections(selected).values())
+        assert 'سياق إطار NIST' not in blob, selected

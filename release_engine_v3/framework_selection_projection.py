@@ -12,7 +12,7 @@ selected, or outside the cyber domain.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 _DCC_SELECTION = re.compile(r'\bDCC\b|data\s+cybersecurity\s+controls', re.I)
 _ECC_SELECTION = re.compile(r'\bECC\b|essential\s+cybersecurity\s+controls', re.I)
@@ -231,3 +231,74 @@ def projection_for(domain: object,
     # canonical text is kept and only what the reader sees is projected.
     proj.same_family = bool(selected_defaults) and code == 'cyber'
     return proj
+
+
+# --- the compliance objective names what the user selected -----------------
+# The save gate (``selected_framework_compliance_objective_missing``) requires
+# a Strategic Objectives row that commits to the selected frameworks. The
+# catalogue's compliance row names the domain defaults, so any other selection
+# was refused at save. Only that one row is rewritten; the tables the
+# structural gates read by default framework name are left alone.
+
+_COMPLIANCE_ROW_RE = re.compile(
+    r'امتثال|التزام|مواءمة|complian|comply|align', re.IGNORECASE)
+_OBJECTIVES_HEADER_RE = re.compile(
+    r'^\|\s*#\s*\|\s*(?:Objective|Strategic Objective|الهدف(?:\s+الاستراتيجي)?'
+    r'|الأهداف)\s*\|', re.IGNORECASE)
+
+
+def name_selection_in_compliance_objective(
+        sections: Dict[str, Any], domain: object,
+        selected_frameworks: Optional[Iterable[Any]],
+        lang: str = 'ar') -> Tuple[Dict[str, Any], bool]:
+    """Rewrite the compliance objective to name the selected frameworks.
+
+    Applies when the selection differs from the domain defaults and is not
+    the cyber same-family case (which already keeps its attributions).
+    Returns ``(sections, changed)``."""
+    if not isinstance(sections, dict):
+        return sections, False
+    proj = projection_for(domain, selected_frameworks)
+    if proj is None or getattr(proj, 'same_family', False):
+        return sections, False
+    vision = str(sections.get('vision') or '')
+    if not vision.strip():
+        return sections, False
+    lines = vision.split('\n')
+    in_table = False
+    changed = False
+    for i, line in enumerate(lines):
+        if _OBJECTIVES_HEADER_RE.match(line.strip()):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line.strip().startswith('|'):
+            if line.strip():
+                in_table = False
+            continue
+        cells = line.strip().strip('|').split('|')
+        if len(cells) < 4 or set(cells[1].strip()) <= set('-: '):
+            continue
+        obj = cells[1]
+        if not _COMPLIANCE_ROW_RE.search(obj):
+            continue
+        if not proj._any.search(obj):
+            continue
+        # the row's own language decides (the canonical compiler writes
+        # Arabic tables whatever the request language)
+        if re.search(r'[\u0600-\u06FF]', obj):
+            objective = ('تحقيق المواءمة مع الأطر المختارة والامتثال لها: '
+                         f'{proj.label}')
+        else:
+            objective = ('Achieve alignment and compliance with the '
+                         f'selected frameworks: {proj.label}')
+        cells[1] = f' {objective} '
+        lines[i] = '|' + '|'.join(cells) + '|'
+        changed = True
+        break
+    if not changed:
+        return sections, False
+    out = dict(sections)
+    out['vision'] = '\n'.join(lines)
+    return out, True
