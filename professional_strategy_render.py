@@ -176,9 +176,12 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'max_cell_len': 80, 'render_mode': 'table',
     },
     'roadmap': {
-        'col_weights': [0.14, 0.12, 0.28, 0.12, 0.20, 0.14],
-        'font_size': 9, 'header_font_size': 9, 'padding': 8,
+        'col_weights': [0.13, 0.10, 0.25, 0.12, 0.19, 0.21],
+        'font_size': 9, 'header_font_size': 9, 'padding': 6,
         'max_cell_len': ROADMAP_CELL_MAX_LEN, 'render_mode': 'table',
+        # the framework column lists the controls of each selected
+        # framework; a cut list ("NIST CSF: PR…") names nothing
+        'wrap_columns': (5,),
     },
     'kpi_main': {
         # REL3.3 — denser safe table layout (never cards): smaller font/padding,
@@ -207,9 +210,11 @@ PDF_TABLE_LAYOUT_PROFILES: Dict[str, Dict[str, Any]] = {
         'max_cell_len': 64, 'render_mode': 'cards',
     },
     'risk_register': {
-        'col_weights': [0.05, 0.24, 0.14, 0.12, 0.28, 0.17],
+        'col_weights': [0.05, 0.22, 0.12, 0.10, 0.34, 0.17],
         'font_size': 8, 'header_font_size': 9, 'padding': 5,
         'max_cell_len': 90, 'render_mode': 'table',
+        # the treatment plan is a sentence: it wraps instead of being cut
+        'wrap_columns': (4,),
     },
     'governance': {
         'col_weights': [0.14, 0.28, 0.22, 0.18, 0.18],
@@ -6373,6 +6378,16 @@ def ensure_gap_action_table_min_rows(
                  _o, 'Monthly', 'Gap closure report'),
             )
     pad_i = 0
+    if (len(rows) == 1 and min_rows >= 3 and _act
+            and not _is_dash_cell(_act) and len(rows[0]) >= 5):
+        # One own step: it is the delivery. The plan comes before it and
+        # the verification after it, so the timeframes read in order
+        # (plan 1-2 months, delivery, then closing the gap).
+        _own_row = rows[0]
+        rows = [['1', *pads[0]],
+                ['2', *_own_row[1:5]],
+                ['3', *pads[2]]]
+        pad_i = 1
     while len(rows) < min_rows:
         step = str(len(rows) + 1)
         action, owner, timeframe, output = pads[pad_i % len(pads)]
