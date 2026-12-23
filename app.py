@@ -85421,25 +85421,22 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             kind == 'kpi_kri_framework'
             and ((((_docx_doc_model or {}).get('blocks') or {})
                   .get('appendices') or {}).get('kpi_guide_tables')))
+        _kpi_deferred_docx = []
         for para in (blk.get('paragraphs') or []):
             if _kpi_guides_in_appx:
                 # Each guide is printed in full in Appendix D: a bare list
                 # of eleven guide titles here says nothing. One line points
-                # to the appendix, as in the PDF.
+                # to the appendix, after the KPI tables, as in the PDF.
                 _kp = str(para or '').strip()
                 if re.match(r'^(?:دليل تقييم المؤشر|KPI\s+\d+\s+Assessment'
                             r'|Assessment guide for KPI)', _kp):
                     continue
                 if re.search(r'أدلة تقييم مؤشرات الأداء|KPI Assessment Guid',
                              _kp):
-                    _docx_pro_paragraph(para)
-                    _docx_pro_paragraph(
-                        'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
-                        if is_arabic else
-                        'The assessment steps for each KPI are set out in '
-                        'Appendix D.')
+                    _kpi_deferred_docx.append(_kp)
                     continue
             _docx_pro_paragraph(para)
+        _titled_seen = 0
         for tbl in (blk.get('tables') or []):
             if kind == 'roadmap':
                 try:
@@ -85449,8 +85446,23 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 except Exception:  # noqa: BLE001
                     pass
             if tbl.get('title'):
-                _docx_pro_heading(tbl['title'])
+                _tt = tbl['title']
+                if _kpi_deferred_docx:
+                    from release_engine_v3.export_presentation import (
+                        reletter_subheading as _rl_docx)
+                    _tt = _rl_docx(_tt, _titled_seen)
+                _titled_seen += 1
+                _docx_pro_heading(_tt)
             _docx_pro_grid_table(tbl.get('header'), tbl.get('rows'))
+        for _dh in _kpi_deferred_docx:
+            from release_engine_v3.export_presentation import (
+                reletter_subheading as _rl_docx2)
+            _docx_pro_paragraph(_rl_docx2(_dh, _titled_seen))
+            _docx_pro_paragraph(
+                'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
+                if is_arabic else
+                'The assessment steps for each KPI are set out in '
+                'Appendix D.')
 
     _saved_flow = bool(_saved_cover_active)
     if _docx_professional:
@@ -85496,6 +85508,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                         _docx_sections_rendered.append(_kind)
                     if _saved_flow and _kind == _render_order[-1]:
                         # Keep the terminal body element without starting another page.
+                        doc.add_paragraph()
+                    elif (not _saved_flow) and _kind in (
+                            'scope_frameworks', 'methodology',
+                            'environment_context'):
+                        # Short sections share a page with the next one, as
+                        # in the PDF (scope + methodology + current state;
+                        # environment + gap analysis).
                         doc.add_paragraph()
                     else:
                         doc.add_page_break()
@@ -90334,28 +90353,33 @@ def api_generate_pdf():
                                 return _b + _t[len(_a):]
                         return _t
 
+                    _kpi_deferred_head = []
+                    if _guides_in_appendix and not _kpi_reletter and any(
+                            _guide_head_re.search(_p) for _p in _kpi_paras):
+                        # tables take the first letters, the pointer the next
+                        _kpi_reletter = True
                     for para in (blk.get('paragraphs') or []):
                         if not (para and str(para).strip()):
                             continue
                         _ptxt = str(para).strip()
-                        if _kpi_reletter and _guide_head_re.search(_ptxt):
+                        if (_kpi_reletter and not _guides_in_appendix
+                                and _guide_head_re.search(_ptxt)):
                             continue
                         if _guides_in_appendix and _guide_line_re.match(_ptxt):
                             # each guide is printed in full, with its step
                             # table, in the appendix
                             continue
                         if _guide_head_re.search(_ptxt):
+                            if _guides_in_appendix:
+                                # The section opens with its KPI table; the
+                                # pointer to the guides in Appendix D comes
+                                # after the tables (see below).
+                                _kpi_deferred_head.append(_ptxt)
+                                continue
                             _kpi_room(3.0)
                             _kpi_keep(Paragraph(
                                 f"<b>{_pro_text(_ptxt, 'label')}</b>",
                                 _kpi_sub_sty))
-                            if _guides_in_appendix:
-                                _kpi_keep(Paragraph(_pro_text(
-                                    'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
-                                    if is_arabic else
-                                    'The assessment steps for each KPI are '
-                                    'set out in Appendix D.', 'body'),
-                                    _pro_body_sty))
                             _kpi_keep(Spacer(1, 0.08 * inch))
                             continue
                         _kpi_keep(Paragraph(
@@ -90373,6 +90397,23 @@ def api_generate_pdf():
                                 tbl, model, tracker=tracker):
                             story.append(fl)
                         story.append(Spacer(1, 0.12 * inch))
+                    for _dh in _kpi_deferred_head:
+                        from release_engine_v3.export_presentation import (
+                            reletter_subheading as _kpi_reletter_fn)
+                        _n_titled = sum(
+                            1 for _t in (blk.get('tables') or [])
+                            if _t.get('title'))
+                        _kpi_room(1.2)
+                        _kpi_keep(Paragraph(
+                            f"<b>{_pro_text(_kpi_reletter_fn(_dh, _n_titled), 'label')}</b>",
+                            _kpi_sub_sty))
+                        _kpi_keep(Paragraph(_pro_text(
+                            'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
+                            if is_arabic else
+                            'The assessment steps for each KPI are '
+                            'set out in Appendix D.', 'body'),
+                            _pro_body_sty))
+                        _kpi_keep(Spacer(1, 0.08 * inch))
                 else:
                     for para in (blk.get('paragraphs') or []):
                         if para and str(para).strip():

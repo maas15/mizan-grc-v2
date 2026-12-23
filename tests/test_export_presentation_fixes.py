@@ -251,3 +251,27 @@ def test_coverage_cell_treats_slash_and_waw_spellings_as_one_initiative():
     assert fcm._distinct_names(
         ['تشغيل SOC و SIEM', 'تشغيل SOC/SIEM', 'الرصد والمراقبة']) \
         == ['تشغيل SOC و SIEM', 'الرصد والمراقبة']
+
+
+# --- remaining items after the second staging check -------------------------
+
+def test_reletter_subheading_follows_position():
+    from release_engine_v3.export_presentation import reletter_subheading
+    assert reletter_subheading('ب. جدول مؤشرات الأداء الرئيسية', 0) == \
+        'أ. جدول مؤشرات الأداء الرئيسية'
+    assert reletter_subheading('أ. أدلة تقييم مؤشرات الأداء', 2) == \
+        'ج. أدلة تقييم مؤشرات الأداء'
+    assert reletter_subheading('B. KPI table', 0) == 'A. KPI table'
+    assert reletter_subheading('جدول بلا حرف', 1) == 'جدول بلا حرف'
+
+
+def test_every_nist_category_has_a_covering_action():
+    from release_engine_v3 import framework_control_maps as m
+    cats = {row[1] for row in m._NIST_CSF_CATEGORIES} \
+        if hasattr(m, '_NIST_CSF_CATEGORIES') else set()
+    acts = m.NIST_CSF_CATEGORY_ACTIONS
+    assert len(acts) == 22
+    for cid, (ar, en) in acts.items():
+        assert ar.strip() and en.strip(), cid
+    if cats:
+        assert cats <= set(acts)

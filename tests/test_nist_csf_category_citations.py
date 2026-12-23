@@ -67,7 +67,7 @@ def test_coverage_table_names_initiatives_and_states_what_is_not_covered():
             {'title': 'x', 'table': {'rows': [['فريق CSIRT', 'تأسيس', 'م', 'ق']]}}]},
     }
     t = fcm.nist_csf_coverage_table(blocks, 'ar')
-    assert len(t['rows']) == 22 and len(t['header']) == 3
+    assert len(t['rows']) == 22 and len(t['header']) == 4
     by = {r[1].split(' — ')[0]: r[2] for r in t['rows']}
     assert by['DE.CM'] == 'تشغيل SOC وSIEM'
     assert by['PR.AA'] == 'تطبيق IAM/PAM/MFA'
