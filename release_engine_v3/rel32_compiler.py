@@ -1049,6 +1049,19 @@ def compile_canonical_strategy_document(
     except Exception as _fsp_err:  # noqa: BLE001
         repairs.append(f'framework_selection:skipped:{_fsp_err!s:.60}')
 
+    # ISO/IEC 27001 selected: the document states the ISMS it runs inside
+    # (scope, risk assessment and treatment, Statement of Applicability).
+    try:
+        from release_engine_v3.framework_control_maps import (
+            add_iso27001_isms_context,
+        )
+        legacy, _isms_added = add_iso27001_isms_context(
+            legacy, domain, backend.get('selected_frameworks'), lang)
+        if _isms_added:
+            repairs.append('framework_selection:iso27001_isms_context_added')
+    except Exception as _isms_err:  # noqa: BLE001
+        repairs.append(f'framework_selection:isms_skipped:{_isms_err!s:.60}')
+
     doc.metadata['_compiled_sections'] = legacy
     doc.roadmap = tuple(_parse_roadmap_rows(legacy.get('roadmap', '')))
     schema_blockers = doc.validate_schema()
