@@ -2029,7 +2029,10 @@ def init_db():
         FOREIGN KEY (user_id) REFERENCES users(id))''')
     for _col, _dflt in [('generation_mode','TEXT DEFAULT "drafting"'),
                          ('diagnostic_id','INTEGER'),
-                         ('publishability_score','REAL')]:
+                         ('publishability_score','REAL'),
+                         # frameworks the user selected (JSON list): exports
+                         # started later, from "My documents", follow them
+                         ('selected_frameworks','TEXT')]:
         try: _c2.execute(f'ALTER TABLE strategies ADD COLUMN {_col} {_dflt}')
         except: pass
     _conn2.commit(); _conn2.close()
@@ -77859,14 +77862,17 @@ The confidence score is based on a comprehensive assessment of the organization'
                        (user_id, domain, org_name, sector, content, language,
                         document_title, sections_json, content_json,
                         generation_mode, diagnostic_id,
-                        artifact_status, publishability_score)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        artifact_status, publishability_score,
+                        selected_frameworks)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     (session['user_id'], data.get('domain'), data.get('org_name'),
                      data.get('sector'), content, lang,
                      _doc_title, _sections_json_str, _content_json_str,
                      data.get('generation_mode', 'drafting'),
                      data.get('diagnostic_id'),
-                     _strat_status, _strat_score)
+                     _strat_status, _strat_score,
+                     json.dumps([str(f) for f in (_frameworks_raw or [])],
+                                ensure_ascii=False))
                 )
                 _strategy_id = _ins_cur.lastrowid
                 conn.commit()
@@ -80810,6 +80816,7 @@ def api_generate_pdf_async():
         data = request.get_json(force=True) or {}
     except Exception:
         return jsonify({'error': 'Invalid JSON'}), 400
+    data = _fill_saved_strategy_export_context(data)
 
     saved = _saved_pdf_request(data)
     if saved and saved.get('response') is not None:
@@ -81802,6 +81809,7 @@ def api_generate_docx_async():
         data = request.get_json(force=True) or {}
     except Exception:
         return jsonify({'error': 'Invalid JSON'}), 400
+    data = _fill_saved_strategy_export_context(data)
 
     _docx_dispatch = _docx_saved_reference_dispatch(data)
     if _docx_dispatch.get('response') is not None:
@@ -82436,6 +82444,79 @@ def _export_preview_enabled():
         if 'staging' in (os.environ.get(key) or '').lower():
             return True
     return False
+
+
+# ── Saved strategy: export context comes from the saved record ─────────────
+# An export started from "My documents" sends only the content and the
+# record id. Without the domain the export was refused ("Missing or
+# unsupported strategy domain"), and without the frameworks the user selected
+# the document would name the domain defaults again.
+_SELECTION_OBJECTIVE_RE = re.compile(
+    r'(?:الأطر المختارة والامتثال لها|with the selected frameworks)\s*[:：]\s*'
+    r'([^|\n]+)')
+
+
+def _selected_frameworks_of_saved_strategy(row):
+    """Frameworks the user selected for a saved strategy, or [].
+
+    Read from the ``selected_frameworks`` column; for a record saved before
+    that column existed, from the compliance objective the generator wrote
+    ("… الأطر المختارة والامتثال لها: NIST CSF 2.0 / ISO 27001:2022")."""
+    keys = row.keys() if hasattr(row, 'keys') else []
+    raw = row['selected_frameworks'] if 'selected_frameworks' in keys else None
+    if raw:
+        try:
+            val = json.loads(raw)
+            if isinstance(val, list) and val:
+                return [str(f) for f in val if str(f).strip()]
+        except Exception:  # noqa: BLE001
+            pass
+    content = str((row['content'] if 'content' in keys else '') or '')
+    m = _SELECTION_OBJECTIVE_RE.search(content)
+    if not m:
+        return []
+    return [p.strip() for p in m.group(1).split(' / ') if p.strip()]
+
+
+def _fill_saved_strategy_export_context(data):
+    """Complete an export request from the saved strategy it refers to.
+
+    Only fields the request left empty are filled, and only from a strategy
+    owned by the signed-in user. The generation mode always follows the
+    record: the viewer does not know it."""
+    try:
+        if not isinstance(data, dict):
+            return data
+        if str(data.get('artifact_type') or 'strategy').strip().lower() != 'strategy':
+            return data
+        try:
+            sid = int(data.get('artifact_id') or data.get('strategy_id') or 0)
+        except (TypeError, ValueError):
+            return data
+        uid = session.get('user_id')
+        if not sid or not uid:
+            return data
+        row = get_db().execute(
+            'SELECT * FROM strategies WHERE id = ? AND user_id = ?',
+            (sid, uid)).fetchone()
+        if not row:
+            return data
+        keys = row.keys()
+        out = dict(data)
+        for field in ('domain', 'org_name', 'sector'):
+            if not str(out.get(field) or '').strip() and field in keys and row[field]:
+                out[field] = row[field]
+        if 'generation_mode' in keys and row['generation_mode']:
+            out['generation_mode'] = row['generation_mode']
+        if not out.get('selected_frameworks'):
+            sel = _selected_frameworks_of_saved_strategy(row)
+            if sel:
+                out['selected_frameworks'] = sel
+        return out
+    except Exception as _ctx_e:  # noqa: BLE001
+        print(f'[EXPORT-DIAG] saved_strategy_context_skipped: {_ctx_e}',
+              flush=True)
+        return data
 
 
 def _export_preview_owner():
@@ -85882,6 +85963,7 @@ def api_generate_docx():
         data = request.get_json(silent=True) or {}
     except Exception:
         data = {}
+    data = _fill_saved_strategy_export_context(data)
     if not _is_internal_rel_export_request(data):
         _rl_ok, _rl_retry = check_generation_rate_limit('docx_export')
         if not _rl_ok:
@@ -86842,6 +86924,7 @@ def api_generate_pdf():
         data = request.get_json(silent=True) or {}
     except Exception:
         data = {}
+    data = _fill_saved_strategy_export_context(data)
     if not _is_internal_rel_export_request(data):
         _rl_ok, _rl_retry = check_generation_rate_limit('pdf_export')
         if not _rl_ok:
