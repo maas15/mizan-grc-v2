@@ -320,3 +320,330 @@ def add_iso27001_isms_appendix(blocks: Dict[str, Any], lang: str = 'ar') -> Dict
     appx['framework_tables'] = tables
     out['appendices'] = appx
     return out
+
+
+# ---------------------------------------------------------------------------
+# NIST Cybersecurity Framework 2.0 (cyber domain).
+#
+# CSF 2.0 has six Functions and 22 Categories; identifiers and names are from
+# NIST's published CSF 2.0 Core (Govern is new in 2.0; PR.AA, PR.PS, PR.IR,
+# ID.IM, RS.MA replace 1.1 categories). The mapping is at Category level.
+# ---------------------------------------------------------------------------
+NIST_CSF_CATEGORIES: Tuple[Tuple[str, str, str, str, str], ...] = (
+    # function id, function AR, category id, category EN, category AR
+    ('GV', 'الحوكمة', 'GV.OC', 'Organizational Context', 'السياق التنظيمي'),
+    ('GV', 'الحوكمة', 'GV.RM', 'Risk Management Strategy', 'استراتيجية إدارة المخاطر'),
+    ('GV', 'الحوكمة', 'GV.RR', 'Roles, Responsibilities, and Authorities',
+     'الأدوار والمسؤوليات والصلاحيات'),
+    ('GV', 'الحوكمة', 'GV.PO', 'Policy', 'السياسة'),
+    ('GV', 'الحوكمة', 'GV.OV', 'Oversight', 'الإشراف'),
+    ('GV', 'الحوكمة', 'GV.SC', 'Cybersecurity Supply Chain Risk Management',
+     'إدارة مخاطر سلسلة الإمداد السيبرانية'),
+    ('ID', 'التحديد', 'ID.AM', 'Asset Management', 'إدارة الأصول'),
+    ('ID', 'التحديد', 'ID.RA', 'Risk Assessment', 'تقييم المخاطر'),
+    ('ID', 'التحديد', 'ID.IM', 'Improvement', 'التحسين'),
+    ('PR', 'الحماية', 'PR.AA',
+     'Identity Management, Authentication, and Access Control',
+     'إدارة الهوية والمصادقة والتحكم في الوصول'),
+    ('PR', 'الحماية', 'PR.AT', 'Awareness and Training', 'التوعية والتدريب'),
+    ('PR', 'الحماية', 'PR.DS', 'Data Security', 'أمن البيانات'),
+    ('PR', 'الحماية', 'PR.PS', 'Platform Security', 'أمن المنصات'),
+    ('PR', 'الحماية', 'PR.IR', 'Technology Infrastructure Resilience',
+     'مرونة البنية التقنية'),
+    ('DE', 'الكشف', 'DE.CM', 'Continuous Monitoring', 'المراقبة المستمرة'),
+    ('DE', 'الكشف', 'DE.AE', 'Adverse Event Analysis', 'تحليل الأحداث السلبية'),
+    ('RS', 'الاستجابة', 'RS.MA', 'Incident Management', 'إدارة الحوادث'),
+    ('RS', 'الاستجابة', 'RS.AN', 'Incident Analysis', 'تحليل الحوادث'),
+    ('RS', 'الاستجابة', 'RS.CO',
+     'Incident Response Reporting and Communication',
+     'الإبلاغ والتواصل في الاستجابة للحوادث'),
+    ('RS', 'الاستجابة', 'RS.MI', 'Incident Mitigation', 'احتواء الحوادث'),
+    ('RC', 'التعافي', 'RC.RP', 'Incident Recovery Plan Execution',
+     'تنفيذ خطة التعافي من الحوادث'),
+    ('RC', 'التعافي', 'RC.CO', 'Incident Recovery Communication',
+     'التواصل في التعافي من الحوادث'),
+)
+_NIST_FUNCTION_EN = {'GV': 'Govern', 'ID': 'Identify', 'PR': 'Protect',
+                     'DE': 'Detect', 'RS': 'Respond', 'RC': 'Recover'}
+
+# capability family (same families as the ISO table) -> CSF categories
+_NIST_CSF_BY_FAMILY: Dict[str, Tuple[str, ...]] = {
+    'dlp': ('PR.DS',),
+    'classification': ('ID.AM', 'PR.DS'),
+    'encryption': ('PR.DS',),
+    'data_transfer': ('PR.DS',),
+    'data_handling': ('PR.DS', 'ID.AM'),
+    'iam': ('PR.AA',),
+    'incident': ('RS.MA', 'RS.AN', 'RS.CO', 'RS.MI'),
+    'monitoring': ('DE.CM', 'DE.AE'),
+    'vulnerability': ('ID.RA', 'PR.PS'),
+    'awareness': ('PR.AT',),
+    'backup': ('PR.DS', 'RC.RP'),
+    'continuity': ('PR.IR', 'RC.RP', 'RC.CO'),
+    'compliance': ('GV.OC', 'GV.OV'),
+    'governance': ('GV.RR', 'GV.PO', 'GV.OV'),
+}
+
+_NIST_CSF_SELECTION = re.compile(r'NIST\s*CSF', re.I)
+
+
+def capability_family(text: object) -> str:
+    """Capability family of a row ('' when not recognised)."""
+    blob = f' {str(text or "").lower()} '
+    for family, keywords, _controls in _ISO27001_FAMILIES:
+        for k in keywords:
+            if k.isascii():
+                if re.search(r'(?<![a-z])' + re.escape(k), blob):
+                    return family
+            elif k in blob:
+                return family
+    return ''
+
+
+def nist_csf_selected(domain: object,
+                      selected_frameworks: Optional[Iterable[Any]]) -> bool:
+    if str(domain or '').strip().lower() not in ('cyber', 'cybersecurity'):
+        return False
+    return any(_NIST_CSF_SELECTION.search(str(f))
+               for f in (selected_frameworks or []))
+
+
+def nist_csf_categories_for(text: object) -> Tuple[str, ...]:
+    return _NIST_CSF_BY_FAMILY.get(capability_family(text), ())
+
+
+def active_control_maps(domain: object,
+                        selected_frameworks: Optional[Iterable[Any]]
+                        ) -> List[str]:
+    """Names of the control maps that apply to this selection."""
+    out = []
+    if iso27001_selected(domain, selected_frameworks):
+        out.append('iso27001')
+    if nist_csf_selected(domain, selected_frameworks):
+        out.append('nist_csf')
+    return out
+
+
+_MAP_PREFIX = {'iso27001': 'ISO 27001', 'nist_csf': 'NIST CSF'}
+
+
+def _row_capability_text(header: List[str], cells: List[Any], fw_i: int) -> str:
+    """The cell that names what a row is about, else the whole row.
+
+    A description often mentions other capabilities ("SOC … and response");
+    the initiative / capability name decides the mapping when it is
+    recognised on its own.
+    """
+    name_i = _col(header, 'المبادرة', 'initiative', 'مجال القدرة', 'capability')
+    if 0 <= name_i < len(cells) and name_i != fw_i:
+        name = str(cells[name_i])
+        if capability_family(name):
+            return name
+    return ' | '.join(str(c) for i, c in enumerate(cells) if i != fw_i)
+
+
+def _pillar_row_text(row: List[Any]) -> str:
+    name = str(row[0]) if row else ''
+    if capability_family(name):
+        return name
+    return ' | '.join(str(x) for x in row[:2])
+
+
+def _refs_for(map_name: str, text: str) -> Tuple[str, ...]:
+    if map_name == 'iso27001':
+        return iso27001_controls_for(text)
+    if map_name == 'nist_csf':
+        return nist_csf_categories_for(text)
+    return ()
+
+
+def cite_controls_in_table(table: Dict[str, Any],
+                           maps: Iterable[str]) -> Dict[str, Any]:
+    """Framework cells cite the controls / categories of every active map."""
+    maps = [m for m in (maps or []) if m in _MAP_PREFIX]
+    header = [str(h) for h in (table.get('header') or [])]
+    rows = table.get('rows') or []
+    if not maps or not header or not rows:
+        return table
+    fw_i = _col(header, 'الإطار', 'framework')
+    if fw_i < 0:
+        return table
+    out_rows = []
+    for row in rows:
+        cells = list(row)
+        if len(cells) <= fw_i:
+            out_rows.append(row)
+            continue
+        current = str(cells[fw_i])
+        if any(f'{_MAP_PREFIX[m]}: ' in current for m in maps):
+            out_rows.append(cells)          # already cited
+            continue
+        other = _row_capability_text(header, cells, fw_i)
+        parts = []
+        for m in maps:
+            refs = _refs_for(m, other)
+            if refs:
+                parts.append(f'{_MAP_PREFIX[m]}: {", ".join(refs)}')
+        if parts:
+            cells[fw_i] = ' · '.join(parts)
+        out_rows.append(cells)
+    out = dict(table)
+    out['rows'] = out_rows
+    return out
+
+
+def cite_controls_in_blocks(blocks: Dict[str, Any],
+                            maps: Iterable[str]) -> Dict[str, Any]:
+    maps = list(maps or [])
+    out = dict(blocks or {})
+    if not maps:
+        return out
+    road = dict(out.get('roadmap') or {})
+    if road.get('tables'):
+        road['tables'] = [cite_controls_in_table(t, maps)
+                          if isinstance(t, dict) else t
+                          for t in road['tables']]
+        out['roadmap'] = road
+    trace = dict(out.get('traceability_matrix') or {})
+    if trace.get('header') and trace.get('rows'):
+        trace = cite_controls_in_table(trace, maps)
+    for key in ('split_tables', 'tables', 'sub_tables', 'groups'):
+        if isinstance(trace.get(key), list):
+            trace[key] = [cite_controls_in_table(t, maps)
+                          if isinstance(t, dict) else t for t in trace[key]]
+    if trace:
+        out['traceability_matrix'] = trace
+    return out
+
+
+def cite_controls_in_pillar_titles(blocks: Dict[str, Any],
+                                   maps: Iterable[str]) -> Dict[str, Any]:
+    maps = [m for m in (maps or []) if m in _MAP_PREFIX]
+    out = dict(blocks or {})
+    pil = dict(out.get('strategic_pillars') or {})
+    pbs = pil.get('pillar_blocks')
+    if not maps or not isinstance(pbs, list):
+        return out
+    new = []
+    for pb in pbs:
+        if not isinstance(pb, dict):
+            new.append(pb)
+            continue
+        pb2 = dict(pb)
+        title = str(pb2.get('title') or '')
+        rows = (pb2.get('table') or {}).get('rows') or []
+        if title and rows and not any(
+                f'{_MAP_PREFIX[m]}: ' in title for m in maps):
+            parts = []
+            for m in maps:
+                refs: List[str] = []
+                for r in rows:
+                    for c in _refs_for(m, _pillar_row_text(list(r))):
+                        if c not in refs:
+                            refs.append(c)
+                if refs:
+                    more = ' …' if len(refs) > 8 else ''
+                    parts.append(
+                        f'{_MAP_PREFIX[m]}: {", ".join(refs[:8])}{more}')
+            if parts:
+                base = re.sub(r'\s*—\s*(?:ISO|NIST)[^—]*$', '', title).strip()
+                pb2['title'] = f'{base} — ' + ' · '.join(parts)
+        new.append(pb2)
+    pil['pillar_blocks'] = new
+    out['strategic_pillars'] = pil
+    return out
+
+
+def nist_csf_coverage_table(blocks: Dict[str, Any],
+                            lang: str = 'ar') -> Dict[str, Any]:
+    """CSF 2.0 Functions and Categories against this strategy's initiatives.
+
+    For each of the 22 Categories the table names the roadmap / pillar
+    initiatives that map to it, or states that the strategy does not cover
+    it — the document shows its own coverage of the framework the user
+    selected, gaps included.
+    """
+    en = str(lang or '').strip().lower().startswith('en')
+    covered: Dict[str, List[str]] = {}
+
+    def _add(name: str, text: str):
+        name = re.sub(r'\s+', ' ', str(name or '')).strip()
+        if not name:
+            return
+        for cat in nist_csf_categories_for(text):
+            lst = covered.setdefault(cat, [])
+            if name not in lst:
+                lst.append(name)
+
+    for t in ((blocks.get('roadmap') or {}).get('tables') or []):
+        header = [str(h) for h in (t.get('header') or [])]
+        i = _col(header, 'المبادرة', 'initiative')
+        for r in (t.get('rows') or []):
+            if 0 <= i < len(r):
+                _add(r[i], str(r[i]))
+    for pb in ((blocks.get('strategic_pillars') or {}).get('pillar_blocks') or []):
+        if isinstance(pb, dict):
+            for r in ((pb.get('table') or {}).get('rows') or []):
+                if r:
+                    _add(r[0], _pillar_row_text(list(r)))
+    rows = []
+    for fid, f_ar, cid, c_en, c_ar in NIST_CSF_CATEGORIES:
+        names = covered.get(cid) or []
+        if names:
+            cell = ('؛ ' if not en else '; ').join(names[:4])
+            if len(names) > 4:
+                cell += ' …'
+        else:
+            cell = ('Not covered by this strategy' if en
+                    else 'غير مغطاة في هذه الاستراتيجية')
+        rows.append([
+            f'{_NIST_FUNCTION_EN[fid]} ({fid})' if en else f'{f_ar} ({fid})',
+            f'{cid} — {c_en}' if en else f'{cid} — {c_ar}',
+            cell])
+    if en:
+        return {'title': 'NIST CSF 2.0 — coverage of Functions and Categories',
+                'header': ['Function', 'Category', 'Initiatives in this strategy'],
+                'rows': rows, 'col_weights': [0.16, 0.36, 0.48]}
+    return {'title': 'تغطية وظائف وفئات NIST CSF 2.0',
+            'header': ['الوظيفة', 'الفئة', 'المبادرات في هذه الاستراتيجية'],
+            'rows': rows, 'col_weights': [0.16, 0.36, 0.48]}
+
+
+def _next_appendix_title(appx: Dict[str, Any], title: str, lang: str) -> str:
+    used = (2 + bool(appx.get('gap_action_tables'))
+            + bool(appx.get('kpi_guide_tables'))
+            + len(appx.get('framework_tables') or []))
+    en = str(lang or '').strip().lower().startswith('en')
+    letters = 'ABCDEFGH' if en else ('أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح')
+    letter = letters[min(used, len(letters) - 1)]
+    return f'Appendix {letter} — {title}' if en else f'ملحق {letter} — {title}'
+
+
+def add_nist_csf_coverage_appendix(blocks: Dict[str, Any],
+                                   lang: str = 'ar') -> Dict[str, Any]:
+    out = dict(blocks or {})
+    appx = dict(out.get('appendices') or {})
+    tables = [t for t in (appx.get('framework_tables') or [])
+              if 'NIST CSF 2.0' not in str((t or {}).get('title', ''))]
+    appx['framework_tables'] = tables
+    table = nist_csf_coverage_table(out, lang)
+    table['title'] = _next_appendix_title(appx, table['title'], lang)
+    tables.append(table)
+    appx['framework_tables'] = tables
+    out['appendices'] = appx
+    return out
+
+
+def apply_control_maps(blocks: Dict[str, Any], maps: Iterable[str],
+                       lang: str = 'ar') -> Dict[str, Any]:
+    """Everything phase 2 adds to an export model for the active maps."""
+    maps = list(maps or [])
+    if not maps:
+        return blocks
+    out = cite_controls_in_blocks(blocks, maps)
+    out = cite_controls_in_pillar_titles(out, maps)
+    if 'iso27001' in maps:
+        out = add_iso27001_isms_appendix(out, lang)
+    if 'nist_csf' in maps:
+        out = add_nist_csf_coverage_appendix(out, lang)
+    return out

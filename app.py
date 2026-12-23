@@ -15097,7 +15097,7 @@ def _build_professional_strategy_document_model(*args, **kwargs):
     # Phase 2 — rows cite the selected framework's own controls.
     try:
         from release_engine_v3.framework_control_maps import (
-            cite_iso27001_in_blocks, iso27001_selected,
+            active_control_maps, apply_control_maps,
         )
         _sel2 = kwargs.get('selected_frameworks')
         if _sel2 is None and len(args) > 3:
@@ -15105,22 +15105,18 @@ def _build_professional_strategy_document_model(*args, **kwargs):
         _dom2 = kwargs.get('domain')
         if _dom2 is None and len(args) > 5:
             _dom2 = args[5]
+        _lang2 = kwargs.get('lang')
+        if _lang2 is None and len(args) > 4:
+            _lang2 = args[4]
         try:
             _dom2_code = normalize_domain(_dom2 or '')
         except Exception:  # noqa: BLE001
             _dom2_code = ''
-        if isinstance(model, dict) and iso27001_selected(_dom2_code, _sel2):
-            from release_engine_v3.framework_control_maps import (
-                add_iso27001_isms_appendix, cite_iso27001_in_pillar_titles,
-            )
-            _lang2 = kwargs.get('lang')
-            if _lang2 is None and len(args) > 4:
-                _lang2 = args[4]
-            _b2 = cite_iso27001_in_blocks(model.get('blocks') or {})
-            _b2 = cite_iso27001_in_pillar_titles(_b2)
-            _b2 = add_iso27001_isms_appendix(_b2, _lang2 or 'ar')
-            model['blocks'] = _b2
-            model['_framework_control_map'] = 'iso27001'
+        _maps2 = active_control_maps(_dom2_code, _sel2)
+        if isinstance(model, dict) and _maps2:
+            model['blocks'] = apply_control_maps(
+                model.get('blocks') or {}, _maps2, _lang2 or 'ar')
+            model['_framework_control_map'] = list(_maps2)
     except Exception as _fcm_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] framework_control_map_skipped: {_fcm_err}',
               flush=True)
@@ -89941,10 +89937,13 @@ def api_generate_pdf():
                                               _fsp_meta.get('selected'))
                             if _fsp_p is not None:
                                 tbl = _fsp_p.obj(tbl)
-                        if model.get('_framework_control_map') == 'iso27001':
+                        _fcm_maps = model.get('_framework_control_map')
+                        if _fcm_maps:
                             from release_engine_v3.framework_control_maps import (
-                                cite_iso27001_in_table as _fcm_cite)
-                            tbl = _fcm_cite(tbl)
+                                cite_controls_in_table as _fcm_cite)
+                            tbl = _fcm_cite(
+                                tbl, [_fcm_maps] if isinstance(
+                                    _fcm_maps, str) else list(_fcm_maps))
                         nrows = len(tbl.get('rows') or [])
                         tracker.roadmap_rows_rendered += nrows
                         for fl in _pro_render_table_adaptive(
