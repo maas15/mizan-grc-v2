@@ -95,3 +95,21 @@ def test_non_strategy_and_missing_id_are_left_alone(saved):
     assert _fill(uid, dict(p1)) == p1
     p2 = {'artifact_type': 'strategy', 'content': 'x'}
     assert _fill(uid, dict(p2)) == p2
+
+
+def test_viewer_copy_names_the_selection_and_repairs_tables(saved):
+    uid, (with_fw, _legacy) = saved
+    canonical = (
+        '### الهوية وحماية البيانات — NCA DCC\n\n'
+        '| # | المؤشر | صيغة الاحتساب | مصدر البيانات |\n'
+        '|---|---|---|---|\n\n'
+        '| 4 | نسبة الامتثال لضوابط NCA ECC وNCA DCC | a / b | منصة |\n')
+    with app_module.app.app_context():
+        row = app_module.get_db().execute(
+            'SELECT * FROM strategies WHERE id = ?', (with_fw,)).fetchone()
+        shown = app_module._strategy_display_content(canonical, row)
+    assert 'NCA' not in shown
+    assert 'NIST CSF 2.0 / ISO 27001:2022' in shown
+    assert '|---|---|---|---|\n| 4 |' in shown
+    # the text echoed back for export is not what this helper returns
+    assert 'NCA ECC' in canonical

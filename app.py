@@ -18588,9 +18588,20 @@ def api_get_document(doc_type, doc_id):
                     f'[GET-DOC] canonical assembly failed for strategy/{doc_id} '
                     f'(non-fatal, using raw content column): {_e_v}', flush=True
                 )
+            # What the viewer shows on screen. ``content`` is echoed back
+            # for export and must stay the canonical text the gates read;
+            # the on-screen copy names the frameworks the user selected and
+            # has its tables repaired.
+            _display_content = content
+            try:
+                _display_content = _strategy_display_content(content, doc)
+            except Exception as _disp_e:  # noqa: BLE001
+                print(f'[GET-DOC] display content skipped: {_disp_e}',
+                      flush=True)
             return jsonify({
                 'success': True,
                 'content': content,
+                'display_content': _display_content,
                 'content_json': _content_json,
                 'sections_json': _sections_json,
                 'domain': doc['domain'],
@@ -82478,6 +82489,36 @@ def _selected_frameworks_of_saved_strategy(row):
     return [p.strip() for p in m.group(1).split(' / ') if p.strip()]
 
 
+_MD_TABLE_GAP_RE = re.compile(r'(?m)^(\|[\s:|-]+\|)[ \t]*\n(?:[ \t]*\n)+(?=\|)')
+
+
+def _strategy_display_content(content, row):
+    """On-screen text of a saved strategy.
+
+    * A blank line between a table's separator row and its first data row
+      made the viewer print the rows as one long line of pipes.
+    * The saved text names the domain's default frameworks; the viewer shows
+      the frameworks the user selected, as the exported files do."""
+    text = _MD_TABLE_GAP_RE.sub(r'\1\n', str(content or ''))
+    try:
+        from release_engine_v3.framework_selection_projection import (
+            projection_for,
+        )
+        keys = row.keys() if hasattr(row, 'keys') else []
+        _dom = row['domain'] if 'domain' in keys else ''
+        try:
+            _dom_code = normalize_domain(_dom or '')
+        except Exception:  # noqa: BLE001
+            _dom_code = ''
+        _proj = projection_for(
+            _dom_code, _selected_frameworks_of_saved_strategy(row))
+        if _proj is not None:
+            text = _proj.text(text)
+    except Exception:  # noqa: BLE001
+        pass
+    return text
+
+
 def _fill_saved_strategy_export_context(data):
     """Complete an export request from the saved strategy it refers to.
 
@@ -83818,6 +83859,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             _org_display = org_name.strip() if org_name and org_name.strip() else 'The Organization'
             _sector_display = sector.strip() if sector and sector.strip() else '—'
             _doc_type_display = doc_type if doc_type else ('وثيقة استراتيجية' if is_arabic else 'Strategy Document')
+            if is_arabic:
+                # same wording as the PDF cover and the control card
+                _dtd_low = str(_doc_type_display or '').strip().lower()
+                if _dtd_low in ('strategy document', 'strategy'):
+                    _doc_type_display = 'وثيقة استراتيجية'
+                elif _dtd_low in ('board executive summary', 'board summary'):
+                    _doc_type_display = 'ملخص مجلس الإدارة التنفيذي'
             # Prefer the explicit domain field (always passed from the frontend).
             # Fall back to parsing the filename only when domain is absent.
             _domain_display = (domain_display_name(domain, 'ar' if is_arabic else 'en')
@@ -85369,9 +85417,37 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         # Default body sections: vision, environment, gaps, roadmap, kpis, confidence
         if blk.get('title'):
             _docx_pro_heading(blk.get('title', ''))
+        _kpi_guides_in_appx = bool(
+            kind == 'kpi_kri_framework'
+            and ((((_docx_doc_model or {}).get('blocks') or {})
+                  .get('appendices') or {}).get('kpi_guide_tables')))
         for para in (blk.get('paragraphs') or []):
+            if _kpi_guides_in_appx:
+                # Each guide is printed in full in Appendix D: a bare list
+                # of eleven guide titles here says nothing. One line points
+                # to the appendix, as in the PDF.
+                _kp = str(para or '').strip()
+                if re.match(r'^(?:دليل تقييم المؤشر|KPI\s+\d+\s+Assessment'
+                            r'|Assessment guide for KPI)', _kp):
+                    continue
+                if re.search(r'أدلة تقييم مؤشرات الأداء|KPI Assessment Guid',
+                             _kp):
+                    _docx_pro_paragraph(para)
+                    _docx_pro_paragraph(
+                        'خطوات تقييم كل مؤشر مفصلة في ملحق د.'
+                        if is_arabic else
+                        'The assessment steps for each KPI are set out in '
+                        'Appendix D.')
+                    continue
             _docx_pro_paragraph(para)
         for tbl in (blk.get('tables') or []):
+            if kind == 'roadmap':
+                try:
+                    from release_engine_v3.export_presentation import (
+                        sort_roadmap_rows_by_phase as _rm_sort_docx)
+                    tbl = _rm_sort_docx(tbl)
+                except Exception:  # noqa: BLE001
+                    pass
             if tbl.get('title'):
                 _docx_pro_heading(tbl['title'])
             _docx_pro_grid_table(tbl.get('header'), tbl.get('rows'))
@@ -90194,6 +90270,14 @@ def api_generate_pdf():
                             tbl = _fcm_cite(
                                 tbl, [_fcm_maps] if isinstance(
                                     _fcm_maps, str) else list(_fcm_maps))
+                        try:
+                            # phase 1 rows, then 2, then 3 (drawn order
+                            # only: the roadmap gates read the model rows)
+                            from release_engine_v3.export_presentation import (
+                                sort_roadmap_rows_by_phase as _rm_sort)
+                            tbl = _rm_sort(tbl)
+                        except Exception:  # noqa: BLE001
+                            pass
                         nrows = len(tbl.get('rows') or [])
                         tracker.roadmap_rows_rendered += nrows
                         for fl in _pro_render_table_adaptive(

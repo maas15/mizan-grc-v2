@@ -558,9 +558,13 @@ def cite_controls_in_pillar_titles(blocks: Dict[str, Any],
 def _distinct_names(names: List[str]) -> List[str]:
     """Drop a name that only repeats part of another ("IAM/PAM/MFA" next to
     "تطبيق IAM/PAM/MFA")."""
+    def _key(n: str) -> str:
+        # "تشغيل SOC و SIEM" and "تشغيل SOC/SIEM" are one initiative
+        return re.sub(r'\s+و\s*(?=[A-Za-z])|[/\s]+', '', n)
+
     out: List[str] = []
     for n in sorted(names, key=len, reverse=True):
-        if not any(n in kept for kept in out):
+        if not any(_key(n) in _key(kept) for kept in out):
             out.append(n)
     return [n for n in names if n in out]
 
