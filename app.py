@@ -20,6 +20,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, j
 
 from dotenv import load_dotenv
 from runtime_release import backend_release
+from release_engine_v3 import org_facts
 
 # Capture worker identity before dotenv, database initialization or request handling.
 _BACKEND_COMMIT, _BACKEND_COMMIT_SOURCE = backend_release(os.path.dirname(os.path.abspath(__file__)))
@@ -59927,6 +59928,10 @@ def ai_repair_strategy_section(
         if validation_error:
             prompt += f"\n\nRepair reason: {validation_error.strip()[:500]}"
 
+    # The organisation's stated challenges and existing technologies, set for
+    # the current request by api_generate_strategy.
+    prompt = org_facts.with_facts(prompt, section_key, lang)
+
     # ── PR-5B.8U / PR-5B.9D / PR-5B.9H: specialized-function establishment ──
     # When ``org_structure_is_none`` is True AND the section being repaired
     # is one that naturally hosts the requirement (vision / gaps / roadmap /
@@ -62216,7 +62221,9 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
             return None
         try:
             calls_made += 1
-            result = generate_ai_content(prompt_text, lang, content_type='strategy')
+            result = generate_ai_content(
+                org_facts.with_facts(prompt_text, '', lang), lang,
+                content_type='strategy')
             return result if result and len(result.strip()) > 100 else None
         except Exception as _re:
             print(f"[REPAIR] targeted repair call failed: {_re}", flush=True)
@@ -63119,6 +63126,10 @@ def api_generate_strategy():
             _model_org_is_none = False
             _model_challenge_flags = {}
             _model_tech_gaps = []
+        org_facts.remember(
+            challenges=_model_challenges, technologies=technologies,
+            additional_tech=_model_additional_tech, size=_model_size,
+            budget=budget)
         tech_list = ', '.join(technologies) if technologies else 'None specified'
         # Include additional_tech in the visible tech list for the LLM
         # so it can reference the full tech stack the user reported.
@@ -66194,7 +66205,8 @@ RAW STRATEGY TO ENHANCE:
                     )
                 try:
                     _ms_raw = generate_ai_content(
-                        _ms_prompt, language=lang,
+                        org_facts.with_facts(_ms_prompt, _ms, lang),
+                        language=lang,
                         task_type='generate', content_type='strategy',
                     )
                     if _ms_raw and len(_ms_raw.strip()) > 150:
@@ -67982,7 +67994,8 @@ The confidence score is based on a comprehensive assessment of the organization'
                     )
                 try:
                     _srep_raw = generate_ai_content(
-                        _srep_prompt, language=lang,
+                        org_facts.with_facts(_srep_prompt, _bsec, lang),
+                        language=lang,
                         task_type='generate', content_type='strategy'
                     )
                     if _srep_raw and len(_srep_raw.strip()) > 200:
