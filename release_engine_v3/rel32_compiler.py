@@ -579,7 +579,34 @@ def _build_kpis_section(
         'erm': 'رئيس إدارة المخاطر',
         'global': 'مدير تقييم الفجوات',
     }
-    for i, fam in enumerate(order, 1):
+    # The KPIs the document already has are kept (name, target, formula,
+    # source, frequency, owner); the catalogue fills what is missing. See
+    # release_engine_v3/generated_kpis.py.
+    _merged = None
+    if dcode == 'cyber':
+        try:
+            from release_engine_v3.generated_kpis import merge_generated_kpis
+            _merged = merge_generated_kpis(
+                ai_kpis, kpi_registry, order,
+                default_owner=_domain_default_owner.get(dcode, ''))
+        except Exception:  # noqa: BLE001
+            _merged = None
+    if _merged:
+        def _c(v):
+            return str(v or '').replace('|', '/').replace('\n', ' ').strip()
+        for i, r in enumerate(_merged, 1):
+            kpi_rows.append(KpiRow(
+                str(i), _c(r['name']), r['kpi_type'], _c(r['target']),
+                _c(r['formula']), _c(r['source']), _c(r['frequency']),
+                _c(r['owner']), family=r.get('family', '')))
+            parts.append(
+                f'| {i} | {_c(r["name"])} | {r["kpi_type"]} | '
+                f'{_c(r["target"])} | {_c(r["formula"])} | '
+                f'{_c(r["source"])} | {_c(r["frequency"])} | '
+                f'{_c(r["owner"])} |')
+            formula_rows.append(KpiFormulaRow(
+                str(i), _c(r['name']), _c(r['formula']), _c(r['source'])))
+    for i, fam in enumerate(order if not _merged else (), 1):
         reg = kpi_registry[fam]
         owner = reg.get('owner') or _domain_default_owner.get(dcode, '')
         freq = reg.get('frequency') or 'شهري'

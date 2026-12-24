@@ -782,13 +782,15 @@ def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
 def _derive_kpi_type(name: str, raw_type: str, lang: str = 'ar') -> str:
     """PR-CY52 — infer KPI vs KRI; never return dash/empty type."""
     t = (raw_type or '').strip().upper()
-    if t in ('KPI', 'KRI'):
-        return t
     n = (name or '').lower()
+    # A vendor / third-party risk score is a risk indicator whatever type the
+    # row states (the export checks refuse it as a KPI).
     if any(k in n for k in (
             'أطراف ثالثة', 'الأطراف الثالثة', 'third party',
             'third-party', 'vendor risk', 'موردين', 'مخاطر المورد')):
         return 'KRI'
+    if t in ('KPI', 'KRI'):
+        return t
     kri_keys = (
         'kri', 'risk', 'مخاطر', 'phishing', 'تصيد', 'exposure', 'تعرض',
         'risk exposure', 'failure rate', 'حساس', 'sensitive data',
@@ -4448,11 +4450,13 @@ def _derive_kpi_target(name: str, raw_target: str, lang: str = 'ar') -> str:
         if any(k in nu for k in ('phishing', 'تصيد', 'failure')):
             return 'أقل من 5%'
         if any(k in nu for k in ('mfa', 'مصادقة')):
-            return '100% للحسابات المميزة أو ≥95% للمستخدمين'
+            return _own_pct_target(
+                t, '100% للحسابات المميزة أو ≥95% للمستخدمين')
         if any(k in nu for k in ('backup', 'نسخ', 'dr')):
-            return '≥99%'
+            return _own_pct_target(t, '≥99%')
         if any(k in nu for k in ('encrypt', 'تشفير', 'dlp', 'بيانات')):
-            return '≥95% أو 100% للبيانات الحساسة المصنفة'
+            return _own_pct_target(
+                t, '≥95% أو 100% للبيانات الحساسة المصنفة')
     else:
         if _is_incident_response_metric(n):
             if any(k in nu for k in ('minute', '30')):
@@ -4779,6 +4783,34 @@ def _detect_kpi_metric_family(
     return 'generic_percentage' if pct else 'generic'
 
 
+def _own_pct_target(target: str, default: str) -> str:
+    """The row's own percentage target when it states one, else ``default``.
+
+    The family spec used to overwrite every target of a family with one
+    wording, so three different KPIs printed the same target."""
+    t = str(target or '').strip()
+    if re.search(r'\d', t) and '%' in t and len(t) <= 60 \
+            and not _is_formula_like_target(t):
+        return t
+    return default
+
+
+def _own_text(value: str, default: str, name: str = '') -> str:
+    """The row's own formula/source when it is usable, else ``default``."""
+    v = str(value or '').strip()
+    if (not v or v in ('—', '-', '–') or len(v) < 4
+            or _is_freq_or_timeframe(v)
+            or (name and _is_formula_echo(v, name))):
+        return default
+    try:
+        from release_engine.rel27_export_checks import REL27_GENERIC_FORMULAS
+        if any(gf in v for gf in REL27_GENERIC_FORMULAS):
+            return default
+    except Exception:  # noqa: BLE001
+        pass
+    return v
+
+
 def _apply_kpi_metric_family_spec(
         family: str, name: str, kpi_type: str, target: str,
         formula: str, source: str, lang: str = 'ar') -> Tuple[
@@ -4824,21 +4856,24 @@ def _apply_kpi_metric_family_spec(
         if _target_repeats_metric_name(n, t) or not t or t == '—':
             t = ('≥95% للأنظمة الحرجة أو 100% للحسابات المميزة' if ar else
                  '≥95% critical systems or 100% privileged accounts')
-        f = (('(عدد الحسابات أو الأنظمة المغطاة بضوابط IAM/PAM ÷ '
-              'إجمالي الحسابات أو الأنظمة المستهدفة) × 100')
-             if ar else
-             '(IAM/PAM-covered accounts or systems ÷ target accounts or '
-             'systems) × 100')
-        s = ('منصة إدارة الهويات IAM / PAM' if ar else
-             'IAM / PAM platform')
+        f = _own_text(f, (
+            '(عدد الحسابات أو الأنظمة المغطاة بضوابط IAM/PAM ÷ '
+            'إجمالي الحسابات أو الأنظمة المستهدفة) × 100'
+            if ar else
+            '(IAM/PAM-covered accounts or systems ÷ target accounts or '
+            'systems) × 100'), n)
+        s = _own_text(s, 'منصة إدارة الهويات IAM / PAM' if ar else
+                      'IAM / PAM platform')
     elif family == 'mfa_coverage':
         kt = 'KPI'
-        t = ('100% للحسابات المميزة أو ≥95% للمستخدمين' if ar else
-             '100% privileged or ≥95% users')
+        t = _own_pct_target(t, (
+            '100% للحسابات المميزة أو ≥95% للمستخدمين' if ar else
+            '100% privileged or ≥95% users'))
         f = (('(عدد الحسابات المفعلة عليها MFA ÷ إجمالي الحسابات المستهدفة) '
               '× 100') if ar else
              '(MFA-enabled accounts ÷ target accounts) × 100')
-        s = ('منصة إدارة الهويات IAM' if ar else 'IAM / IdP platform')
+        s = _own_text(s, 'منصة إدارة الهويات IAM' if ar else
+                      'IAM / IdP platform')
     elif family == 'vulnerability_sla':
         n = _normalize_kpi_name(n, lang)
         if ar and ('زمن' in n or 'time' in n.lower()):
@@ -4865,11 +4900,12 @@ def _apply_kpi_metric_family_spec(
         s = ('منصة محاكاة التصيد' if ar else 'Phishing simulation platform')
     elif family == 'backup_success':
         kt = 'KPI'
-        t = '≥99%'
-        f = (('(عدد عمليات النسخ الناجحة ÷ إجمالي عمليات النسخ) × 100')
-             if ar else
-             '(Successful backups ÷ total backup operations) × 100')
-        s = ('منصة النسخ الاحتياطي' if ar else 'Backup platform')
+        t = _own_pct_target(t, '≥99%')
+        f = _own_text(f, (
+            '(عدد عمليات النسخ الناجحة ÷ إجمالي عمليات النسخ) × 100'
+            if ar else
+            '(Successful backups ÷ total backup operations) × 100'), n)
+        s = _own_text(s, 'منصة النسخ الاحتياطي' if ar else 'Backup platform')
     elif family == 'dlp_breach_count_kri':
         n = ('عدد حوادث تسرب البيانات الحرجة' if ar else
              'Critical data breach incidents')
@@ -4880,24 +4916,27 @@ def _apply_kpi_metric_family_spec(
         s = ('منصة DLP / SIEM' if ar else 'DLP / SIEM platform')
     elif family == 'data_protection_encryption_dlp':
         kt = 'KPI'
-        t = ('≥95% أو 100% للبيانات الحساسة المصنفة' if ar else
-             '≥95% or 100% classified sensitive data')
-        f = (('(عدد الأصول أو البيانات الحساسة المحمية بالتشفير وDLP ÷ '
-              'إجمالي الأصول أو البيانات الحساسة المستهدفة) × 100')
-             if ar else
-             '(Sensitive assets/data protected by encryption and DLP ÷ '
-             'target sensitive assets/data) × 100')
-        s = ('منصة التشفير / DLP / منصة تصنيف البيانات' if ar else
-             'Encryption / DLP / data classification platform')
+        t = _own_pct_target(t, (
+            '≥95% أو 100% للبيانات الحساسة المصنفة' if ar else
+            '≥95% or 100% classified sensitive data'))
+        f = _own_text(f, (
+            '(عدد الأصول أو البيانات الحساسة المحمية بالتشفير وDLP ÷ '
+            'إجمالي الأصول أو البيانات الحساسة المستهدفة) × 100'
+            if ar else
+            '(Sensitive assets/data protected by encryption and DLP ÷ '
+            'target sensitive assets/data) × 100'), n)
+        s = _own_text(s, (
+            'منصة التشفير / DLP / منصة تصنيف البيانات' if ar else
+            'Encryption / DLP / data classification platform'))
     elif family == 'compliance_ecc_dcc':
         kt = 'KPI'
         if _target_repeats_metric_name(n, t) or not t or t == '—':
             t = '≥90%'
-        f = (('(عدد الضوابط المحققة ÷ إجمالي الضوابط المستهدفة) × 100')
-             if ar else
-             '(Controls achieved ÷ target controls) × 100')
-        s = ('منصة الحوكمة وقياس الامتثال' if ar else
-             'GRC / compliance platform')
+        f = _own_text(f, (
+            '(عدد الضوابط المحققة ÷ إجمالي الضوابط المستهدفة) × 100'
+            if ar else '(Controls achieved ÷ target controls) × 100'), n)
+        s = _own_text(s, 'منصة الحوكمة وقياس الامتثال' if ar else
+                      'GRC / compliance platform')
     return n, kt, t, f, s
 
 
@@ -5246,8 +5285,8 @@ def split_kpi_tables(
         i_owner = _col_index(hdr, ('المالك', 'المسؤول', 'owner'))
         i_horizon = _col_index(hdr, ('الإطار الزمني', 'horizon'))
         i_formula = _col_index(hdr, ('صيغة الاحتساب', 'الصيغة', 'formula'))
-        i_source = _col_index(hdr, ('مصدر البيانات', 'المصدر', 'source',
-                                    'data source'))
+        i_source = _col_index(hdr, ('مصدر البيانات', 'المصدر', 'مصدر',
+                                    'source', 'data source'))
         main_rows, formula_rows = [], []
         for n, r in enumerate(tbl[1:], 1):
             idx = _cell(r, i_idx, str(n)) if i_idx >= 0 else str(n)
