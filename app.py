@@ -66875,7 +66875,11 @@ The confidence score is based on a comprehensive assessment of the organization'
                 if line.strip().startswith('|') and line.strip().endswith('|'):
                     # Check if next line is a separator row
                     next_line = lines[i+1].strip() if i+1 < len(lines) else ''
-                    if next_line.startswith('|') and '---' not in next_line and next_line.endswith('|'):
+                    # Only the first line of a table is its header; a data row
+                    # followed by another data row needs no separator.
+                    _first_row = not (
+                        fixed_lines and fixed_lines[-1].strip().startswith('|'))
+                    if _first_row and next_line.startswith('|') and '---' not in next_line and next_line.endswith('|'):
                         # Missing separator — count columns and insert one
                         cols = len([c for c in line.split('|') if c.strip()]) 
                         sep = '|' + '|'.join(['---'] * cols) + '|'
@@ -67006,8 +67010,10 @@ The confidence score is based on a comprehensive assessment of the organization'
                 # Clean up artifacts: double spaces, empty parentheses, orphaned commas
                 text = re.sub(r'\(\s*\)', '', text)
                 text = re.sub(r',\s*,', ',', text)
-                text = re.sub(r'\s{2,}', ' ', text)
-                text = re.sub(r'\|\s*\|', '| |', text)  # Fix empty table cells
+                # Same line only: \s also matches newlines, which joined every
+                # paragraph and table row of the section into one line.
+                text = re.sub(r'(?<=\S)[ \t]{2,}', ' ', text)
+                text = re.sub(r'\|[ \t]*\|', '| |', text)  # Fix empty table cells
                 return text
             
             for section_key in sections:

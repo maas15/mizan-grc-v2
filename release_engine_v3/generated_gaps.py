@@ -1,0 +1,180 @@
+"""The gap section keeps the gaps diagnosed for the organisation.
+
+The canonical compiler wrote the gap table from the catalogue alone, so every
+Arabic strategy of a domain listed the same ten gaps whatever the user entered,
+and the gaps derived from the organisation's profile were discarded.
+
+``merge_generated_gaps`` puts the organisation's own gaps first, with the steps
+of their implementation guides. A catalogue gap follows only when no gap of the
+organisation covers its capability family. Same principle as
+``generated_kpis.merge_generated_kpis``.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from release_engine_v3.strategy_task_rows import (
+    _DESCRIPTION, _GAP, _OUTPUT, _OWNER, _PRIORITY, _PRIORITY_VALUES, _TIME,
+    _col, _get, _tables,
+)
+
+MAX_SPECIFIC_GAPS = 8
+_STEP = ('الخطوة', 'step')
+_ACTION = ('الإجراء', 'action')
+_RESULT = ('الناتج',) + tuple(_OUTPUT)
+_PRIORITY_AR = {'critical': 'حرجة', 'high': 'عالية',
+                'medium': 'متوسطة', 'low': 'منخفضة'}
+_RANK = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
+_PLACEHOLDER = re.compile(
+    r'فجوة\s*(?:عامة|مؤقتة|\d+\s*$)|generic\s*gap|placeholder|REQUIRES_AI'
+    r'|\bTBD\b|غير محدد|\[[^\]]*\]', re.I)
+_GUIDE_NO = re.compile(r'(?:الفجوة(?:\s+رقم)?|Gap)\s*#?\s*(\d+)', re.I)
+
+# What a gap's name says about the catalogue family it covers. A domain
+# without an entry keeps the catalogue table until its hints are reviewed.
+_FAMILY_HINTS: Dict[str, Dict[str, str]] = {
+    'cyber': {
+        'dlp': r'\bDLP\b|تسرب\s+البيانات|تسريب\s+البيانات',
+        'data_classification': r'تصنيف\s+(?:و\S+\s+)?البيانات|جرد\s+البيانات',
+        'encryption': r'تشفير|إدارة\s+المفاتيح',
+        'sensitive_handling': r'(?:معالجة|تداول)\s+البيانات\s+الحساسة',
+        'data_protection': r'حماية\s+البيانات',
+        'ecc_governance': r'\bCISO\b|حوكمة\s+(?:ال)?أمن|حوكمة\s+سيبراني'
+                          r'|هيكل\s+(?:ال)?حوكمة|الهيكل\s+التنظيمي|إدارة\s+(?:مستقلة\s+)?للأمن'
+                          r'\s+السيبراني',
+        'ecc_iam': r'\b(?:IAM|PAM|MFA)\b|الهوي(?:ة|ات)|هويات'
+                   r'|المصادقة\s+متعددة|الصلاحيات\s+المميزة|الحسابات'
+                   r'\s+(?:المميزة|الممنوحة)',
+        'ecc_soc': r'\b(?:SOC|SIEM)\b|(?:ال)?مراقبة\s+(?:ال)?(?:أمنية|مستمرة)'
+                   r'|الرصد\s+الأمني',
+        'ecc_incident_response': r'\bCSIRT\b|(?:ال)?استجابة\s+لل?(?:ال)?حوادث',
+        'ecc_vulnerability': r'ثغرات|تصحيحات|ترقيع|\bpatch',
+    },
+}
+
+
+def _norm(text: object) -> str:
+    return re.sub(r'\s+', ' ', re.sub(r'[*_`]', '', str(text or ''))).strip()
+
+
+def _usable_name(name: str) -> bool:
+    return (8 <= len(name) <= 160 and not _PLACEHOLDER.search(name)
+            and bool(re.search(r'[\u0600-\u06FF]{3}', name)))
+
+
+def covered_families(name: str, domain: str) -> List[str]:
+    return [fam for fam, pat in _FAMILY_HINTS.get(domain, {}).items()
+            if re.search(pat, name, re.I)]
+
+
+def _guides(text: str) -> List[Tuple[str, str, List[Dict[str, str]]]]:
+    """(gap number, heading, steps) of each implementation guide."""
+    out = []
+    for heading, hdr, rows in _tables(text):
+        i_step, i_action = _col(hdr, _STEP), _col(hdr, _ACTION)
+        m = _GUIDE_NO.search(heading)
+        if i_step < 0 or i_action < 0 or not m:
+            continue
+        steps = [{'action': _norm(_get(r, i_action)),
+                  'owner': _norm(_get(r, _col(hdr, _OWNER))),
+                  'timeframe': _norm(_get(r, _col(hdr, _TIME))),
+                  'output': _norm(_get(r, _col(hdr, _RESULT)))}
+                 for r in rows if _get(r, i_action)]
+        if steps:
+            out.append((m.group(1), _norm(heading), steps))
+    return out
+
+
+def parse_generated_gaps(text: str) -> List[Dict[str, Any]]:
+    """Rows of the gap table of ``text`` with their guide steps."""
+    guides = _guides(text)
+    for _h, hdr, rows in _tables(text):
+        i_gap, i_prio = _col(hdr, _GAP), _col(hdr, _PRIORITY)
+        if i_gap < 0 or i_prio < 0:
+            continue
+        out = []
+        for n, r in enumerate(rows, 1):
+            name = _norm(_get(r, i_gap))
+            if not name:
+                continue
+            number = r[0].strip() if r[0].strip().isdigit() else str(n)
+            # by name first: a renumbered table keeps its own guide
+            steps = next((s for _n, h, s in guides if name in h), None)
+            if steps is None:
+                steps = next((s for g, h, s in guides
+                              if g == number and not re.search(
+                                  r'[:：]\s*\S', h)), [])
+            out.append({
+                'name': name,
+                'description': _norm(_get(r, _col(hdr, _DESCRIPTION))),
+                'priority': _PRIORITY_VALUES.get(
+                    _get(r, i_prio).lower(), 'medium'),
+                'steps': steps})
+        return out
+    return []
+
+
+def merge_generated_gaps(
+        text: str,
+        registry: Dict[str, Dict[str, str]],
+        order: Sequence[str],
+        *,
+        domain: str,
+) -> Optional[List[Dict[str, Any]]]:
+    """Rows for the compiled gap table, or ``None`` when the catalogue table
+    is to be written as before (no reviewed hints for the domain, or no gap of
+    the organisation in ``text``)."""
+    if domain not in _FAMILY_HINTS:
+        return None
+    catalogue = {registry[f]['gap_label'] for f in order}
+    seen, specific = set(), []
+    for row in parse_generated_gaps(text):
+        name = row['name']
+        if name in catalogue or name in seen or not _usable_name(name):
+            continue
+        seen.add(name)
+        specific.append(row)
+    if not specific:
+        return None
+    specific = sorted(specific, key=lambda r: _RANK[r['priority']])[
+        :MAX_SPECIFIC_GAPS]
+
+    out, covered = [], set()
+    for row in specific:
+        fams = [f for f in covered_families(row['name'], domain)
+                if f in registry]
+        covered.update(fams)
+        spec = registry[fams[0]] if fams else {}
+        owner = next((s['owner'] for s in row['steps'] if s['owner']),
+                     spec.get('owner') or registry[order[-1]]['owner'])
+        steps = [dict(s, owner=s['owner'] or owner,
+                      timeframe=s['timeframe'] or '6-12 شهراً',
+                      output=s['output'] or f'إغلاق فجوة {row["name"]}')
+                 for s in row['steps']]
+        out.append({
+            'name': row['name'],
+            'description': row['description'] or spec.get('description')
+            or row['name'],
+            'priority': _PRIORITY_AR[row['priority']],
+            'status': 'مفتوحة', 'family': fams[0] if fams else '',
+            'framework': spec.get('framework', ''),
+            'steps': steps or [{
+                'action': spec.get('treatment')
+                or f'إعداد وتنفيذ خطة معالجة فجوة «{row["name"]}»',
+                'owner': owner, 'timeframe': '6-12 شهراً',
+                'output': f'إغلاق فجوة {row["name"]}'}],
+            'specific': True})
+    for fam in order:
+        if fam in covered:
+            continue
+        spec = registry[fam]
+        out.append({
+            'name': spec['gap_label'], 'description': spec['description'],
+            'priority': spec['priority'], 'status': spec['status'],
+            'family': fam, 'framework': spec['framework'],
+            'steps': [{'action': spec['treatment'], 'owner': spec['owner'],
+                       'timeframe': '6-12 شهراً',
+                       'output': f'إغلاق فجوة {spec["gap_label"]}'}],
+            'specific': False})
+    return out

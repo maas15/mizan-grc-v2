@@ -453,35 +453,51 @@ def _build_gaps_section(
         domain: str = '',
 ) -> Tuple[str, Tuple[GapRow, ...], Tuple[GapTreatmentRow, ...]]:
     from release_engine_v3.rel32_registries import resolve_gap_family_registry
+    from release_engine_v3.generated_gaps import merge_generated_gaps
     gap_order, gap_registry = resolve_gap_family_registry(domain)
+    # The organisation's own gaps first; the catalogue fills the families
+    # they do not cover. None: the catalogue table as before.
+    rows = merge_generated_gaps(
+        ai_gaps, gap_registry, gap_order,
+        domain=normalize_domain_code(domain, default=''))
+    if rows is None:
+        rows = [{
+            'name': spec['gap_label'], 'description': spec['description'],
+            'priority': spec['priority'], 'status': spec['status'],
+            'family': fam, 'framework': spec['framework'],
+            'steps': [{
+                'action': spec['treatment'], 'owner': spec['owner'],
+                'timeframe': '6-12 شهراً',
+                'output': f'إغلاق فجوة {spec["gap_label"]}'}],
+            'specific': False,
+        } for fam, spec in ((f, gap_registry[f]) for f in gap_order)]
     gap_rows: List[GapRow] = []
     treatments: List[GapTreatmentRow] = []
     parts = [_heading_line('gaps'), '']
     parts.append('| # | الفجوة | الوصف | الأولوية | الحالة |')
     parts.append('|---|---|---|---|---|')
-    for i, fam in enumerate(gap_order, 1):
-        spec = gap_registry[fam]
+    for i, row in enumerate(rows, 1):
         gap_rows.append(GapRow(
-            str(i), spec['gap_label'], spec['description'],
-            spec['priority'], spec['status'], family=fam,
-            framework=spec['framework']))
+            str(i), row['name'], row['description'], row['priority'],
+            row['status'], family=row['family'], framework=row['framework']))
         parts.append(
-            f'| {i} | {spec["gap_label"]} | {spec["description"]} | '
-            f'{spec["priority"]} | {spec["status"]} |')
-        treatments.append(GapTreatmentRow(
-            spec['gap_label'], '1',
-            spec['treatment'], spec['owner'], '6-12 شهراً',
-            f'إغلاق فجوة {spec["gap_label"]}'))
+            f'| {i} | {row["name"]} | {row["description"]} | '
+            f'{row["priority"]} | {row["status"]} |')
+        treatments.extend(GapTreatmentRow(
+            row['name'], str(n), st['action'], st['owner'],
+            st['timeframe'], st['output'])
+            for n, st in enumerate(row['steps'], 1))
     parts.append('')
-    for i, gr in enumerate(gap_rows[:5], 1):
-        parts.append(f'#### دليل تطبيق الفجوة {i}: {gr.gap_label}')
-        tr = treatments[i - 1]
+    guided = max(5, sum(1 for r in rows if r['specific']))
+    for i, row in enumerate(rows[:guided], 1):
+        parts.append(f'#### دليل تطبيق الفجوة {i}: {row["name"]}')
         parts.append(
             '| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |')
         parts.append('|---|---|---|---|---|')
-        parts.append(
-            f'| {tr.step} | {tr.action} | {tr.owner} | '
-            f'{tr.timeframe} | {tr.output} |')
+        for n, st in enumerate(row['steps'], 1):
+            parts.append(
+                f'| {n} | {st["action"]} | {st["owner"]} | '
+                f'{st["timeframe"]} | {st["output"]} |')
         parts.append('')
     return '\n'.join(parts).strip() + '\n', tuple(gap_rows), tuple(treatments)
 
