@@ -20,6 +20,8 @@ from release_engine_v3.strategy_task_rows import (
 )
 
 MAX_SPECIFIC_GAPS = 8
+# Roadmap initiative that closes a gap of the organisation itself
+ORG_INITIATIVE_PREFIX = 'إغلاق فجوة: '
 _STEP = ('الخطوة', 'step')
 _ACTION = ('الإجراء', 'action')
 _RESULT = ('الناتج',) + tuple(_OUTPUT)
@@ -52,6 +54,54 @@ _FAMILY_HINTS: Dict[str, Dict[str, str]] = {
         'ecc_vulnerability': r'ثغرات|تصحيحات|ترقيع|\bpatch',
     },
 }
+
+
+# A catalogue gap says a capability is missing. When the user marked the
+# technology as in place, the gap is about its coverage instead:
+# family -> (technology as the form names it, gap name, description).
+_IN_PLACE: Dict[str, Dict[str, Tuple[str, str, str]]] = {
+    'cyber': {
+        'dlp': (r'\bDLP\b', 'عدم اكتمال تغطية حلول منع تسرب البيانات القائمة',
+                'توسيع تغطية DLP القائم وضبط سياساته'),
+        'data_classification': (
+            r'تصنيف\s+البيانات|data\s+classification',
+            'عدم اكتمال تصنيف وجرد البيانات الحساسة',
+            'استكمال نطاق التصنيف القائم وتحديث سجل البيانات'),
+        'encryption': (
+            r'التشفير|encryption',
+            'عدم اكتمال تغطية التشفير القائم وإدارة المفاتيح',
+            'توسيع نطاق التشفير القائم وتوحيد إدارة المفاتيح'),
+        'ecc_iam': (
+            r'\b(?:IAM|PAM|MFA|SSO)\b|المصادقة\s+متعددة|multi-?factor',
+            'عدم شمول ضوابط الهوية والوصول القائمة لجميع الأنظمة والحسابات',
+            'توسيع ضوابط الهوية والوصول القائمة واستكمال ما ينقصها'),
+        'ecc_soc': (
+            r'\b(?:SIEM|SOC)\b|العمليات\s+الأمنية|security\s+operations',
+            'عدم اكتمال تغطية المراقبة الأمنية القائمة وتشغيلها المستمر',
+            'ربط الأنظمة الحرجة بالمراقبة القائمة وتطوير حالات الكشف'),
+        'ecc_vulnerability': (
+            r'ماسح\s+الثغرات|vulnerability\s+scann',
+            'عدم انتظام معالجة الثغرات المكتشفة ضمن مدد محددة',
+            'ربط نتائج المسح القائم بمدد معالجة ومتابعة'),
+    },
+}
+
+
+def in_place_names(domain: str) -> Dict[str, str]:
+    """Reworded gap name -> catalogue family."""
+    return {v[1]: fam for fam, v in _IN_PLACE.get(domain, {}).items()}
+
+
+def org_initiative(name: str) -> str:
+    """Roadmap initiative for a gap, short enough for a roadmap cell (72)."""
+    text = ORG_INITIATIVE_PREFIX + str(name or '').strip()
+    if len(text) > 70:  # whole words only; the gap table has the full name
+        text = text[:71].rsplit(' ', 1)[0]
+    return text
+
+
+def is_org_initiative(name: object) -> bool:
+    return str(name or '').strip().startswith(ORG_INITIATIVE_PREFIX.strip())
 
 
 def _norm(text: object) -> str:
@@ -121,6 +171,7 @@ def merge_generated_gaps(
         order: Sequence[str],
         *,
         domain: str,
+        technologies: Sequence[str] = (),
 ) -> Optional[List[Dict[str, Any]]]:
     """Rows for the compiled gap table, or ``None`` when the catalogue table
     is to be written as before (no reviewed hints for the domain, or no gap of
@@ -128,14 +179,21 @@ def merge_generated_gaps(
     if domain not in _FAMILY_HINTS:
         return None
     catalogue = {registry[f]['gap_label'] for f in order}
+    reworded = in_place_names(domain)
+    in_place = {
+        fam for fam, (pat, _n, _d) in _IN_PLACE.get(domain, {}).items()
+        if any(re.search(pat, str(t), re.I) for t in technologies or ())}
     seen, specific = set(), []
     for row in parse_generated_gaps(text):
         name = row['name']
+        if name in reworded:          # a saved document compiled again
+            in_place.add(reworded[name])
+            continue
         if name in catalogue or name in seen or not _usable_name(name):
             continue
         seen.add(name)
         specific.append(row)
-    if not specific:
+    if not specific and not in_place:
         return None
     specific = sorted(specific, key=lambda r: _RANK[r['priority']])[
         :MAX_SPECIFIC_GAPS]
@@ -169,6 +227,10 @@ def merge_generated_gaps(
         if fam in covered:
             continue
         spec = registry[fam]
+        if fam in in_place:
+            _pat, name, action = _IN_PLACE[domain][fam]
+            spec = dict(spec, gap_label=name, description=action,
+                        treatment=action, priority='متوسطة')
         out.append({
             'name': spec['gap_label'], 'description': spec['description'],
             'priority': spec['priority'], 'status': spec['status'],

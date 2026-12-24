@@ -1304,8 +1304,14 @@ def _evaluate_canonical_sections(
     road = check_roadmap_coverage(
         (sections or {}).get('roadmap', '') or blob, domain=domain)
     road_count = int(road.get('visible_row_count') or 0)
+    # initiatives for the organisation's own gaps come on top of the limit
+    from release_engine_v3.generated_gaps import is_org_initiative
+    own_rows = sum(
+        1 for ln in str((sections or {}).get('roadmap', '')).splitlines()
+        if ln.strip().startswith('|')
+        and any(is_org_initiative(c) for c in ln.split('|')))
     road_ok = (
-        MIN_ROADMAP_ROWS <= road_count <= MAX_ROADMAP_ROWS
+        MIN_ROADMAP_ROWS <= road_count <= MAX_ROADMAP_ROWS + own_rows
         and not road.get('missing_families'))
     if not road_ok:
         blockers.append('roadmap_canonical_invalid')

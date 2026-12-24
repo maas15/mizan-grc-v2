@@ -827,6 +827,8 @@ def baseline_roadmap(
             inserted += 1
             present[fam] = True
 
+    from release_engine.roadmap_model import split_org_rows
+    parsed, own_rows = split_org_rows(parsed)
     while len(parsed) > 14:
         parsed.pop()
     present = _roadmap_detect_families(parsed)
@@ -907,6 +909,7 @@ def baseline_roadmap(
         if not _removed:
             parsed.pop()
 
+    parsed = parsed + own_rows
     text = app._prcy83_rerender_roadmap_canonical(roadmap, parsed, lang_n)
     text = _fix_weak_owner_cells_in_roadmap_md(text)
     sections = dict(sections)

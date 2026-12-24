@@ -108,6 +108,20 @@ _ROADMAP_CATALOG_AR = {
     ],
 }
 
+
+def split_org_rows(
+        rows: List[Dict[str, str]],
+) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """``(catalogue rows, rows closing a gap of the organisation itself)``.
+
+    The row limit and the family consolidation are for the first group; an
+    initiative for a gap of the organisation is never merged or cut.
+    """
+    from release_engine_v3.generated_gaps import is_org_initiative
+    own = [r for r in rows if is_org_initiative(r.get('initiative'))]
+    return [r for r in rows if r not in own], own
+
+
 _FAMILY_TOKENS = {
     'governance_ciso': ('ciso', 'حوكمة', 'إدارة الأمن'),
     'governance_committee': ('لجنة', 'committee', 'raci', 'ميثاق'),
@@ -290,7 +304,8 @@ def _apply_roadmap_repairs(
         parsed: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], int]:
     """Consolidate, fill missing families, cap at 14 without losing coverage."""
     rows_before = len(parsed)
-    parsed = _consolidate_rows_by_family(list(parsed))
+    parsed, own_rows = split_org_rows(parsed)
+    parsed = _consolidate_rows_by_family(parsed)
     present = _detect_families(parsed)
 
     for row in parsed:
@@ -339,7 +354,7 @@ def _apply_roadmap_repairs(
                 continue
             _append_family_row(parsed, fam, present)
 
-    return parsed, rows_before
+    return parsed + own_rows, rows_before
 
 
 def _phases_valid(rows: List[Dict[str, str]]) -> bool:
@@ -464,7 +479,7 @@ def finalize_roadmap(
     out['roadmap'] = new_text
 
     blocking = ''
-    if row_count < 10 or row_count > 14:
+    if row_count < 10 or len(split_org_rows(parsed)[0]) > 14:
         blocking = 'rel2_roadmap_failed:row_count'
     elif missing_after:
         blocking = f'rel2_roadmap_failed:{missing_after[0]}'

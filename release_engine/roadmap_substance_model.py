@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from release_engine.roadmap_model import (
     ROADMAP_FAMILIES,
     finalize_roadmap,
+    split_org_rows,
     _parse_rows,
     _detect_families,
     _apply_roadmap_repairs,
@@ -83,20 +84,21 @@ def finalize_roadmap_substance(
     present = _detect_families(parsed)
     missing_after = [f for f in ROADMAP_FAMILIES if not present.get(f)]
     row_count = len(parsed)
+    over_limit = len(split_org_rows(parsed)[0]) > 14
 
     new_text = _rerender_rows(text, parsed, backend, lang)
     out = dict(sections)
     out['roadmap'] = new_text
 
     passed = (
-        10 <= row_count <= 14
+        row_count >= 10 and not over_limit
         and not missing_after
         and not weak_after
         and not base_diag.get('blocking_error_if_any'))
     blocking = ''
     if row_count < 10:
         blocking = 'rel2_substantive_quality_failed:roadmap:row_count_low'
-    elif row_count > 14:
+    elif over_limit:
         blocking = 'rel2_substantive_quality_failed:roadmap:row_count_high'
     elif missing_after:
         blocking = f'rel2_substantive_quality_failed:roadmap:{missing_after[0]}'

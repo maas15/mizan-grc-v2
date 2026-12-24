@@ -24683,6 +24683,9 @@ _CYBER_ROADMAP_BALANCE_TOPICS = {
         'تنفيذ تصنيف البيانات',
         'تصنيف الأصول البيانية',
         'تصنيف ومعالجة البيانات',
+        # wording of the platform's own roadmap catalogue
+        'تصنيف وجرد البيانات',
+        'جرد وتصنيف البيانات',
         'تصنيف المعلومات',
         'data classification',
         'sensitive data classification',
@@ -59889,7 +59892,7 @@ def ai_repair_strategy_section(
         prompt = (
             f"أنت خبير استراتيجي متخصص في مجال \"{domain_display}\". "
             f"المنظمة: {org_name}. القطاع: {sector}. "
-            f"مستوى النضج: {maturity or 'غير محدد'}. "
+            f"مستوى النضج: {maturity or 'مبدئي'}. "
             f"وضع التوليد: {generation_mode}. "
             f"الأطر المختارة: {', '.join(fws) if fws else '— لم تُحدد —'}.\n\n"
             f"{schema_block}\n\n"
@@ -63129,7 +63132,8 @@ def api_generate_strategy():
         org_facts.remember(
             challenges=_model_challenges, technologies=technologies,
             additional_tech=_model_additional_tech, size=_model_size,
-            budget=budget)
+            budget=budget, maturity=maturity,
+            frameworks=data.get('frameworks') or [])
         tech_list = ', '.join(technologies) if technologies else 'None specified'
         # Include additional_tech in the visible tech list for the LLM
         # so it can reference the full tech stack the user reported.
@@ -67776,7 +67780,9 @@ The confidence score is based on a comprehensive assessment of the organization'
             r'\*\*Frameworks?:\*\*\s*Not specified',
             r'\*\*Frameworks?:\*\*\s*\s*$',
             r'Regulatory Context[\s\S]{0,200}?Not specified',
-            r'غير محدد',
+            # the phrase alone in a cell or after a colon; not a sentence
+            # that uses the word ("مخاطر غير محددة")
+            r'(?m)(?:^|[|:：])[ \t*]*غير محدد(?:ة)?[ \t*.]*(?:$|\|)',
         ]
         import re as _ph_re
         _placeholder_section_hits = []
@@ -77930,6 +77936,19 @@ The confidence score is based on a comprehensive assessment of the organization'
         pipe_domain = data.get('domain', 'General')
         pipe_uid = session['user_id']
         pipe_counts = {'initiatives': 0, 'gaps': 0, 'roadmap': 0, 'kpis': 0}
+        # Tasks name the frameworks the user selected, as the viewer and the
+        # exported files do; the canonical sections keep the catalogue text.
+        _pipe_sections = sections
+        try:
+            from release_engine_v3.framework_selection_projection import (
+                projection_for as _pipe_fsp_for)
+            _pipe_proj = _pipe_fsp_for(
+                normalize_domain(pipe_domain or ''), _frameworks_raw)
+            if _pipe_proj is not None:
+                _pipe_sections = _pipe_proj.sections(sections)
+        except Exception as _pipe_fsp_err:  # noqa: BLE001
+            print(f'Pipe framework projection skipped: {_pipe_fsp_err}',
+                  flush=True)
         _prcy37_pipe_task_id = (
             data.get('task_id') or data.get('async_task_id') or '')
         def _prcy37_pipe_allowed(_name):
@@ -77942,25 +77961,25 @@ The confidence score is based on a comprehensive assessment of the organization'
             return _ok
         if _prcy37_pipe_allowed('initiative_task_extraction'):
             try:
-                init_ids = pipe_initiatives_to_tasks(sections.get('pillars', ''), pipe_uid, pipe_domain)
+                init_ids = pipe_initiatives_to_tasks(_pipe_sections.get('pillars', ''), pipe_uid, pipe_domain)
                 pipe_counts['initiatives'] = len(init_ids)
             except Exception as pe:
                 print(f"Pipe initiatives error (non-fatal): {pe}", flush=True)
         if _prcy37_pipe_allowed('gap_task_extraction'):
             try:
-                gap_ids = pipe_gaps_to_tasks(sections.get('gaps', ''), pipe_uid, pipe_domain)
+                gap_ids = pipe_gaps_to_tasks(_pipe_sections.get('gaps', ''), pipe_uid, pipe_domain)
                 pipe_counts['gaps'] = len(gap_ids)
             except Exception as pe:
                 print(f"Pipe gaps error (non-fatal): {pe}", flush=True)
         if _prcy37_pipe_allowed('roadmap_task_extraction'):
             try:
-                road_ids = pipe_roadmap_to_tasks(sections.get('roadmap', ''), pipe_uid, pipe_domain)
+                road_ids = pipe_roadmap_to_tasks(_pipe_sections.get('roadmap', ''), pipe_uid, pipe_domain)
                 pipe_counts['roadmap'] = len(road_ids)
             except Exception as pe:
                 print(f"Pipe roadmap error (non-fatal): {pe}", flush=True)
         if _prcy37_pipe_allowed('kpi_task_extraction'):
             try:
-                kpi_ids = pipe_kpis_to_tasks(sections.get('kpis', ''), pipe_uid, pipe_domain)
+                kpi_ids = pipe_kpis_to_tasks(_pipe_sections.get('kpis', ''), pipe_uid, pipe_domain)
                 pipe_counts['kpis'] = len(kpi_ids)
             except Exception as pe:
                 print(f"Pipe KPIs error (non-fatal): {pe}", flush=True)

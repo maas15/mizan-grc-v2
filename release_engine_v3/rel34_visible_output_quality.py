@@ -655,7 +655,17 @@ def ensure_cyber_roadmap_coverage(
             ])
             if len(out) >= min_rows:
                 break
-    return out[:12]
+    # The 12-row cap is for catalogue rows; an initiative that closes a gap
+    # of the organisation itself is never cut.
+    from release_engine_v3.generated_gaps import is_org_initiative
+    kept, catalogue = [], 0
+    for r in out:
+        if any(is_org_initiative(c) for c in r):
+            kept.append(r)
+        elif catalogue < 12:
+            catalogue += 1
+            kept.append(r)
+    return kept
 
 
 def _gap_table_matches(table: Dict[str, Any], entry: Dict[str, Any]) -> bool:

@@ -739,14 +739,18 @@ def _compact_roadmap_cell(text: str, lang: str = 'ar',
 
 def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
     """Apply cell compaction to a roadmap row (keep framework column short)."""
+    from release_engine_v3.generated_gaps import is_org_initiative
     cells = list(row) + [''] * (6 - len(row))
+    # «حماية البيانات …» in the organisation's own gap is the gap itself,
+    # not a repeated DCC clause: stripping it left «إغلاق فجوة: ضعف».
+    strip = not is_org_initiative(cells[2])
     out = [
         _compact_roadmap_cell(cells[0], lang, max_len=48),
         _compact_roadmap_cell(cells[1], lang, max_len=24),
-        _compact_roadmap_cell(cells[2], lang),
+        _compact_roadmap_cell(cells[2], lang, strip_dcc_clauses=strip),
         _compact_roadmap_cell(cells[3], lang, max_len=24,
                               strip_dcc_clauses=False),
-        _compact_roadmap_cell(cells[4], lang),
+        _compact_roadmap_cell(cells[4], lang, strip_dcc_clauses=strip),
         cells[5],
     ]
     fw = str(out[5] or '').strip()
@@ -2454,6 +2458,7 @@ def collect_roadmap_framework_violations(
     from release_engine_v3.rel35_domain_framework_fidelity import (
         is_cyber_strategy,
     )
+    from release_engine_v3.generated_gaps import is_org_initiative
     if not is_cyber_strategy(domain, 'strategy'):
         return []
     violations: List[Dict[str, str]] = []
@@ -2468,6 +2473,8 @@ def collect_roadmap_framework_violations(
         period = str(r[1] or '')
         raw_init = str(meta.get('raw_initiative') or display_init)
         raw_out = str(meta.get('raw_output') or display_out)
+        if is_org_initiative(display_init) or is_org_initiative(raw_init):
+            continue  # carries the framework the user selected
         family = meta.get('capability_family') or _infer_capability_family(
             raw_init, raw_out,
             meta.get('raw_framework') or fw,
@@ -2824,7 +2831,15 @@ def _fill_roadmap_row(
         out = (raw_out if not _is_generic_roadmap_output(raw_out)
                and _roadmap_output_matches_initiative(raw_out, init, lang)
                else spec['output'])
-    if is_cyber_strategy(dcode or domain):
+    from release_engine_v3.generated_gaps import is_org_initiative
+    if is_org_initiative(raw_init):
+        # An initiative for a gap of the organisation itself: the keyword
+        # lists above know the catalogue only and would replace it.
+        init = raw_init
+        out = raw_out if not _is_dash_cell(raw_out) else spec['output']
+        owner = cells[3] if not _is_dash_cell(cells[3]) else spec['owner']
+        fw = raw_fw if not _is_dash_cell(raw_fw) else spec['fw']
+    elif is_cyber_strategy(dcode or domain):
         fw = spec['fw']
         owner = spec['owner']
         if not _is_dash_cell(cells[3]) and not _roadmap_owner_mismatches_initiative(
@@ -2955,6 +2970,7 @@ def build_roadmap_render_spec(
         is_cyber_strategy,
         roadmap_spec_for_domain,
     )
+    from release_engine_v3.generated_gaps import is_org_initiative
     dcode = normalize_domain_code(domain or '', default='')
     buckets: Dict[int, List[Tuple[List[str], Dict[str, Any]]]] = {
         1: [], 2: [], 3: []}
@@ -2963,7 +2979,8 @@ def build_roadmap_render_spec(
         if _is_dash_heavy_row(r):
             continue
         filled, meta = _fill_roadmap_row(r, lang, domain=dcode or domain)
-        if _is_generic_roadmap_row(filled):
+        if (_is_generic_roadmap_row(filled)
+                and not is_org_initiative(meta.get('raw_initiative'))):
             phase_num = _phase_bucket(filled[1] or filled[0])
             if is_cyber_strategy(dcode or domain):
                 family, inference_source = _infer_capability_family(
@@ -3004,9 +3021,17 @@ def build_roadmap_render_spec(
     # Cyber keeps the compact three-rows-per-phase layout. For the other
     # domains that cap silently dropped roadmap rows of the strategy.
     _per_phase_cap = 3 if is_cyber_strategy(dcode or domain) else None
+    # Initiatives for gaps of the organisation are set apart, so that they
+    # neither use up the cap nor hide a missing catalogue capability.
+    org_rows = {
+        n: [x for x in buckets[n]
+            if is_org_initiative(x[1].get('raw_initiative'))]
+        for n in (1, 2, 3)}
     for phase_num in (1, 2, 3):
+        buckets[phase_num] = [
+            x for x in buckets[phase_num] if x not in org_rows[phase_num]]
         phase_rows = buckets[phase_num]
-        if phase_rows:
+        if phase_rows or org_rows[phase_num]:
             for filled, meta in phase_rows[:_per_phase_cap]:
                 result.append(filled)
                 result_meta.append(meta)
@@ -3018,6 +3043,10 @@ def build_roadmap_render_spec(
             result_meta.append(meta)
     _rel33_readd_dropped_roadmap_families(
         result, result_meta, buckets, domain=dcode or domain)
+    for phase_num in (1, 2, 3):
+        for filled, meta in org_rows[phase_num]:
+            result.append(filled)
+            result_meta.append(meta)
     return result, result_meta
 
 
@@ -7563,7 +7592,9 @@ def roadmap_cell_density_valid(
     REL3.3 ``family:<id>`` ASCII evidence markers are excluded from the length
     budget so intact family markers never trip density after compaction.
     """
+    from release_engine_v3.generated_gaps import is_org_initiative
     for r in road_rows or []:
+        org_row = any(is_org_initiative(c) for c in r or [])
         for c in r or []:
             s = str(c or '').strip()
             visible = re.sub(
@@ -7571,7 +7602,7 @@ def roadmap_cell_density_valid(
             visible = re.sub(r'\s{2,}', ' ', visible).strip()
             if len(visible) > ROADMAP_CELL_MAX_LEN:
                 return False
-            if re.search(
+            if not org_row and re.search(
                     r'(?:حماية|تصنيف)\s+البيانات[^،\.|;]{24,}',
                     visible, flags=re.IGNORECASE):
                 return False

@@ -304,6 +304,33 @@ def name_selection_in_compliance_objective(
     return out, True
 
 
+def name_all_selected_in_compliance_rows(
+        sections: Dict[str, Any], domain: object,
+        selected_frameworks: Optional[Iterable[Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    """Name every selected framework where the cyber catalogue commits to
+    compliance with ECC / DCC. Only for a selection that has ECC or DCC and
+    something else; other selections are handled above."""
+    names = [str(f) for f in (selected_frameworks or []) if str(f).strip()]
+    if not isinstance(sections, dict) or domain_code(domain) != 'cyber':
+        return sections, False
+    own = [n for n in names
+           if _ECC_SELECTION.search(n) or _DCC_SELECTION.search(n)]
+    others = list(dict.fromkeys(_short_name(n) for n in names if n not in own))
+    if not own or not others:
+        return sections, False
+    tail = ''.join(f' و{o}' for o in others)
+    pat = re.compile(
+        r'(الامتثال\s+لضوابط\s+NCA\s*(?:ECC|DCC)'
+        r'(?:\s*(?:و\s*|/\s*)NCA\s*(?:ECC|DCC))?)(?!\s*و' + re.escape(others[0])
+        + ')')
+    out = dict(sections)
+    for key in ('vision', 'kpis'):
+        if isinstance(out.get(key), str):
+            out[key] = pat.sub(lambda m: m.group(1) + tail, out[key])
+    return out, out != sections
+
+
 # --- guarantees applied to the generated sections before the save audits ---
 # The convergence loop audits the AI-written sections before the canonical
 # compiler runs. Whether the AI happened to mention the ISMS, the CSF
