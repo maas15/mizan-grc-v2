@@ -52523,7 +52523,9 @@ def _rel2_backend_callables(*, pipeline_cache=None):
                     'document_type': _dtype,
                     'generation_mode': 'drafting',
                     'selected_frameworks': (
-                        fw_labels or ['NCA ECC', 'NCA DCC']),
+                        fw_labels or (
+                            ['NCA ECC', 'NCA DCC'] if dcode == 'cyber'
+                            else [])),
                     'sections': sections or {},
                     '_rel2_evidence_collect': True,
                     '_rel26_internal': True,
