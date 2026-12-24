@@ -2603,171 +2603,70 @@ def pipe_risk_assessment_to_register(content, user_id, domain='General', asset='
         return None
 
 
+def _pipe_insert_tasks(tasks, user_id, domain, category, action, label):
+    """Insert extracted strategy rows → project_tasks; return the new ids."""
+    ids = []
+    for t in tasks:
+        try:
+            conn = get_db()
+            cur = conn.execute('''INSERT INTO project_tasks
+                (user_id, domain, title, description, status, priority, owner, category, source_type)
+                VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, 'ai_strategy')''',
+                (user_id, domain, t['title'], t['description'], t['priority'],
+                 t['owner'], category))
+            conn.commit()
+            ids.append(cur.lastrowid)
+        except Exception as e:  # noqa: BLE001
+            print(f"Pipe {label} insert error (non-fatal): {e}", flush=True)
+    if ids:
+        log_action(user_id, action, {'domain': domain, 'count': len(ids)})
+        print(f"✅ PIPE: {len(ids)} {label}(s) → Tasks ({domain})", flush=True)
+    return ids
+
+
 def pipe_initiatives_to_tasks(content, user_id, domain='General'):
     """Parse Strategic Pillars section for initiatives → project_tasks (category=strategic_initiative)."""
-    import re
-    ids = []
-    # Match both EN (• Initiative:) and AR (• مبادرة:) formats, table rows, and plain bullet lines under pillar headers
+    from release_engine_v3.strategy_task_rows import initiative_tasks
+    tasks = initiative_tasks(content)
+    # Initiative bullet lines under pillar headers (legacy format)
     pillar_name = None
-    in_pillar_table = False
     for line in content.split('\n'):
-        # Detect pillar header
         pm = re.match(r'###\s*(?:Pillar|الركيزة)\s*\d+\s*[:：]\s*(.+)', line, re.IGNORECASE)
         if pm:
             pillar_name = pm.group(1).strip().rstrip(')')
-            in_pillar_table = False
             continue
-        # Detect initiative table header row
-        if pillar_name and re.match(r'\|\s*#\s*\|.*(?:Initiative|المبادرة)', line, re.IGNORECASE):
-            in_pillar_table = True
-            continue
-        # Skip separator rows
-        if line.strip().startswith('|') and '---' in line:
-            continue
-        # Match initiative table data rows: | 1 | Initiative Name | Description | Deliverable |
-        if in_pillar_table and line.strip().startswith('|'):
-            cells = [c.strip() for c in line.split('|')[1:-1]]
-            if len(cells) >= 3 and cells[0].strip().isdigit():
-                init_name = cells[1].strip()
-                init_desc = cells[2].strip() if len(cells) > 2 else ''
-                text = f"{init_name}: {init_desc}" if init_desc else init_name
-                if len(text) < 5 or text.lower().startswith('[') or 'concrete action' in text.lower():
-                    continue
-                title = f"{pillar_name}: {text[:120]}" if pillar_name else text[:150]
-                try:
-                    conn = get_db()
-                    conn.execute('''INSERT INTO project_tasks (user_id, domain, title, category, status)
-                                    VALUES (?, ?, ?, 'strategic_initiative', 'todo')''',
-                                (user_id, domain, title))
-                    conn.commit()
-                    ids.append(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-                except Exception:
-                    pass
-                continue
-        # If line doesn't start with |, end table mode
-        if in_pillar_table and not line.strip().startswith('|') and line.strip():
-            in_pillar_table = False
-        # Match initiative bullet lines (legacy format)
         im = re.match(r'\s*[•\-]\s*(?:Initiative|مبادرة)\s*[\d]*\s*[:\-—]?\s*(.+)', line, re.IGNORECASE)
-        if not im:
-            im = re.match(r'\s*[•\-]\s*(?:Initiative|مبادرة)\s*(.+)', line, re.IGNORECASE)
         if im:
             text = im.group(1).strip().strip('[]')
-            if len(text) < 5 or text.lower().startswith('[') or 'concrete action' in text.lower():
+            if len(text) < 5 or 'concrete action' in text.lower():
                 continue
             title = f"{pillar_name}: {text[:120]}" if pillar_name else text[:150]
-            try:
-                conn = get_db()
-                conn.execute('''INSERT INTO project_tasks 
-                    (user_id, domain, title, description, status, priority, category, source_type)
-                    VALUES (?, ?, ?, ?, 'todo', 'high', 'strategic_initiative', 'ai_strategy')''',
-                    (user_id, domain, title, text[:500]))
-                conn.commit()
-                ids.append(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-            except Exception:
-                pass
-    if ids:
-        log_action(user_id, 'pipe_initiatives_to_tasks', {'domain': domain, 'count': len(ids)})
-        print(f"✅ PIPE: {len(ids)} initiative(s) → Tasks ({domain})", flush=True)
-    return ids
+            tasks.append({'title': title, 'description': text[:500],
+                          'priority': 'high', 'owner': ''})
+    return _pipe_insert_tasks(tasks, user_id, domain, 'strategic_initiative',
+                              'pipe_initiatives_to_tasks', 'initiative')
 
 
 def pipe_gaps_to_tasks(content, user_id, domain='General'):
     """Parse Gap Analysis table → project_tasks (category=gap_mitigation)."""
-    import re
-    ids = []
-    # Match table rows: | # | Gap | Description | Priority | Status |
-    for m in re.finditer(r'\|\s*\d+\s*\|\s*([^|]{5,80}?)\s*\|\s*([^|]{5,}?)\s*\|\s*(Critical|High|Medium|Low|حرج|عالي|متوسط|منخفض)\s*\|', content, re.IGNORECASE):
-        gap_name = m.group(1).strip()
-        description = m.group(2).strip()
-        priority_raw = m.group(3).strip().lower()
-        if gap_name.lower() in ('gap', 'الفجوة', '---', ''):
-            continue
-        priority_map = {'critical': 'critical', 'حرج': 'critical', 'high': 'high', 'عالي': 'high',
-                        'medium': 'medium', 'متوسط': 'medium', 'low': 'low', 'منخفض': 'low'}
-        priority = priority_map.get(priority_raw, 'medium')
-        try:
-            conn = get_db()
-            conn.execute('''INSERT INTO project_tasks 
-                (user_id, domain, title, description, status, priority, category, source_type)
-                VALUES (?, ?, ?, ?, 'todo', ?, 'gap_mitigation', 'ai_strategy')''',
-                (user_id, domain, gap_name[:200], description[:500], priority))
-            conn.commit()
-            ids.append(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-        except Exception:
-            pass
-    if ids:
-        log_action(user_id, 'pipe_gaps_to_tasks', {'domain': domain, 'count': len(ids)})
-        print(f"✅ PIPE: {len(ids)} gap(s) → Tasks ({domain})", flush=True)
-    return ids
+    from release_engine_v3.strategy_task_rows import gap_tasks
+    return _pipe_insert_tasks(gap_tasks(content), user_id, domain,
+                              'gap_mitigation', 'pipe_gaps_to_tasks', 'gap')
 
 
 def pipe_roadmap_to_tasks(content, user_id, domain='General'):
     """Parse Implementation Roadmap tables → project_tasks (category=implementation)."""
-    import re
-    ids = []
-    # Match table rows: | # | Activity | Owner | Timeline | Deliverable |
-    for m in re.finditer(r'\|\s*\d+\s*\|\s*([^|]{5,100}?)\s*\|\s*([^|]{2,60}?)\s*\|\s*([^|]{2,60}?)\s*\|\s*([^|]{2,}?)\s*\|', content):
-        activity = m.group(1).strip()
-        owner = m.group(2).strip()
-        timeline = m.group(3).strip()
-        deliverable = m.group(4).strip()
-        # Skip header rows and placeholders
-        if activity.lower() in ('activity', 'النشاط', '---', '') or 'activity' in activity.lower() and activity.startswith('['):
-            continue
-        if '---' in activity or activity.startswith('|'):
-            continue
-        # Determine priority from timeline
-        priority = 'high' if re.search(r'Month\s*1|الشهر\s*1|شهر\s*1', timeline) else 'medium'
-        title = activity[:200]
-        desc = f"Owner: {owner}\nTimeline: {timeline}\nDeliverable: {deliverable}"
-        try:
-            conn = get_db()
-            conn.execute('''INSERT INTO project_tasks 
-                (user_id, domain, title, description, status, priority, owner, category, source_type)
-                VALUES (?, ?, ?, ?, 'todo', ?, ?, 'implementation', 'ai_strategy')''',
-                (user_id, domain, title, desc[:500], priority, owner[:100]))
-            conn.commit()
-            ids.append(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-        except Exception:
-            pass
-    if ids:
-        log_action(user_id, 'pipe_roadmap_to_tasks', {'domain': domain, 'count': len(ids)})
-        print(f"✅ PIPE: {len(ids)} roadmap item(s) → Tasks ({domain})", flush=True)
-    return ids
+    from release_engine_v3.strategy_task_rows import roadmap_tasks
+    return _pipe_insert_tasks(roadmap_tasks(content), user_id, domain,
+                              'implementation', 'pipe_roadmap_to_tasks',
+                              'roadmap item')
 
 
 def pipe_kpis_to_tasks(content, user_id, domain='General'):
     """Parse KPI table → project_tasks (category=kpi)."""
-    import re
-    ids = []
-    # Match KPI rows: | # | KPI | Description | Current | Target | Justification | Timeframe | Source |
-    for m in re.finditer(r'\|\s*\d+\s*\|\s*([^|]{5,}?)\s*\|\s*([^|]{5,}?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|', content):
-        kpi_name = m.group(1).strip()
-        description = m.group(2).strip()
-        target = m.group(4).strip()
-        timeframe = m.group(6).strip()
-        # Skip headers and placeholders
-        if kpi_name.lower() in ('kpi', 'المؤشر', '---', '') or kpi_name.startswith('['):
-            continue
-        if 'kpi name' in kpi_name.lower() or 'اسم المؤشر' in kpi_name:
-            continue
-        title = kpi_name[:200]
-        desc = f"{description}\nTarget: {target}\nTimeframe: {timeframe}"
-        try:
-            conn = get_db()
-            conn.execute('''INSERT INTO project_tasks 
-                (user_id, domain, title, description, status, priority, category, source_type)
-                VALUES (?, ?, ?, ?, 'todo', 'medium', 'kpi', 'ai_strategy')''',
-                (user_id, domain, title, desc[:500]))
-            conn.commit()
-            ids.append(conn.execute('SELECT last_insert_rowid()').fetchone()[0])
-        except Exception:
-            pass
-    if ids:
-        log_action(user_id, 'pipe_kpis_to_tasks', {'domain': domain, 'count': len(ids)})
-        print(f"✅ PIPE: {len(ids)} KPI(s) → Tasks ({domain})", flush=True)
-    return ids
+    from release_engine_v3.strategy_task_rows import kpi_tasks
+    return _pipe_insert_tasks(kpi_tasks(content), user_id, domain, 'kpi',
+                              'pipe_kpis_to_tasks', 'KPI')
 
 
 # ============================================================================
