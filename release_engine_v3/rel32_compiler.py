@@ -622,6 +622,21 @@ def _build_kpis_section(
             f'{freq} | {owner} |')
         formula_rows.append(KpiFormulaRow(
             str(i), reg['label_ar'], reg['formula'], reg['source']))
+    # The saved document always carries the third-party risk indicator (the
+    # KPI substance pass adds it after compilation); the compiled section,
+    # which the export uses, did not, so the file had one KPI fewer than the
+    # screen. It is written here once, as a KRI.
+    if dcode == 'cyber' and not any(
+            ('الأطراف الثالثة' in r.name or 'أطراف ثالثة' in r.name
+             or 'مورد' in r.name) for r in kpi_rows):
+        _n = str(len(kpi_rows) + 1)
+        _tp = ('درجة مخاطر الأطراف الثالثة', 'KRI', '≤ 3 (منخفض)',
+               'متوسط درجة مخاطر الموردين السيبرانية المقيمة',
+               'منصة إدارة الموردين', 'ربع سنوي',
+               _domain_default_owner.get(dcode, '') or 'CISO')
+        kpi_rows.append(KpiRow(_n, *_tp, family='third_party_risk'))
+        parts.append('| ' + _n + ' | ' + ' | '.join(_tp) + ' |')
+        formula_rows.append(KpiFormulaRow(_n, _tp[0], _tp[3], _tp[4]))
     parts.append('')
     parts.append('### صيغة الاحتساب')
     parts.append('')
