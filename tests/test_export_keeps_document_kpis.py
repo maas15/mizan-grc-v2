@@ -66,7 +66,21 @@ def test_no_kpi_table_means_catalogue_as_before():
     assert gk.merge_generated_kpis('نص بلا جدول', reg, list(reg)) is None
     text, rows, _ = comp._build_kpis_section(
         '', lang='ar', backend={}, domain='Cyber Security')
-    assert 'الأطراف الثالثة' not in text and len(rows) == len(reg)
+    # the catalogue families, then the third-party risk indicator the saved
+    # document always carries
+    assert len(rows) == len(reg) + 1
+    assert rows[-1].name == 'درجة مخاطر الأطراف الثالثة'
+    assert rows[-1].kpi_type == 'KRI'
+
+
+def test_third_party_indicator_is_written_once():
+    text, rows, _ = comp._build_kpis_section(
+        SECTION, lang='ar', backend={}, domain='Cyber Security')
+    assert sum('الأطراف الثالثة' in r.name for r in rows) == 1
+    for dom in ('Artificial Intelligence', 'Data Management'):
+        t2, r2, _ = comp._build_kpis_section(
+            '', lang='ar', backend={}, domain=dom)
+        assert 'درجة مخاطر الأطراف الثالثة' not in t2
 
 
 def test_compiled_section_carries_the_document_kpis():
