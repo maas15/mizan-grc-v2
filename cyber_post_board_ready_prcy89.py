@@ -519,6 +519,23 @@ def canonicalize_kpi_final_row_model(
             main_rows[key] = parsed
 
     rows = list(main_rows.values())
+    if not rows:
+        # Nothing could be read from the KPI table (for example a saved
+        # English AI strategy whose header has six columns and whose rows
+        # carry type, target, formula and source). Rewriting the section
+        # from an empty row model replaced it with a header and no rows, and
+        # the export was then refused with ``kpi_tables_not_rendered``.
+        # The section is left as it is.
+        diag = {
+            'rows_before': len(numbers_before), 'rows_after': 0,
+            'numbers_before': numbers_before, 'numbers_after': [],
+            'duplicate_numbers_before': [], 'duplicate_numbers_after': [],
+            'gaps_after': [], 'formula_alignment_valid': False,
+            'kpi_metric_semantics_valid': True,
+            'action_taken': 'no_rows_parsed_section_kept',
+        }
+        _emit('KPI-FINAL-CANONICAL-ROW-MODEL', diag)
+        return sections, diag
     rows.sort(
         key=lambda r: (
             PRCY89_KPI_FAMILY_ORDER.index(r['family'])

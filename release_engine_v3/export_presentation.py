@@ -490,6 +490,38 @@ def ensure_guide_for_every_kpi(kpi_block: Dict[str, Any],
     return guides
 
 
+# --- 11c. English documents: measurement frequency in English ---------------
+
+_FREQ_EN = (('ربع سنوي', 'Quarterly'), ('نصف سنوي', 'Semi-annual'),
+            ('أسبوعي', 'Weekly'), ('يومي', 'Daily'), ('شهري', 'Monthly'),
+            ('سنوي', 'Annual'))
+
+
+def english_frequency(kpi_block: Dict[str, Any]) -> Dict[str, Any]:
+    """A frequency filled in by default arrives in Arabic; in an English
+    document it printed as black boxes (no Arabic glyphs in the Latin font)."""
+    blk = dict(kpi_block)
+    tables = []
+    for t in (blk.get('tables') or []):
+        if isinstance(t, dict) and t.get('schema') == 'kpi_main':
+            t = dict(t)
+            rows = []
+            for r in (t.get('rows') or []):
+                r = list(r)
+                if len(r) > 6:
+                    v = str(r[6]).strip()
+                    for ar_w, en_w in _FREQ_EN:
+                        if ar_w in v:
+                            v = en_w
+                            break
+                    r[6] = v
+                rows.append(r)
+            t['rows'] = rows
+        tables.append(t)
+    blk['tables'] = tables
+    return blk
+
+
 # --- 12. sub-heading letters ------------------------------------------------
 
 _LETTERS_AR = ('أ', 'ب', 'ج', 'د', 'هـ', 'و')
@@ -573,6 +605,8 @@ def polish_export_blocks(blocks: Dict[str, Any],
     # roadmap gate maps frameworks to the model rows by position)
 
     # 7, 8, 11 — appendix guides
+    if not ar and isinstance(out.get('kpi_kri_framework'), dict):
+        out['kpi_kri_framework'] = english_frequency(out['kpi_kri_framework'])
     appx = out.get('appendices')
     if isinstance(appx, dict):
         appx = dict(appx)
