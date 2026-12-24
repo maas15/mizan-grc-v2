@@ -82524,6 +82524,14 @@ def _strategy_display_content(content, row):
             _dom_code, _selected_frameworks_of_saved_strategy(row))
         if _proj is not None:
             text = _proj.text(text)
+        # the presentation rules of the exported file (phase order, wording
+        # for adopted standards, the phishing indicator) also on screen
+        from release_engine_v3.display_parity import display_as_exported
+        text = display_as_exported(
+            text,
+            lang=(row['language'] if 'language' in keys else 'ar') or 'ar',
+            domain=_dom_code,
+            selected=_selected_frameworks_of_saved_strategy(row))
     except Exception:  # noqa: BLE001
         pass
     return text
