@@ -451,6 +451,13 @@ def check_kpi_dlp_incident_as_percentage(blob: str) -> List[str]:
     if 'عدد حوادث تسرب البيانات الحرجة' not in text:
         return []
     idx = text.find('عدد حوادث تسرب البيانات الحرجة')
+    # The target is stated as a count: a percentage further on belongs to the
+    # next row (same exemption as check_dlp_incident_nonzero_tolerance). Text
+    # extracted from an Arabic PDF puts the 0 after the words, and the name
+    # wraps, so the first match can be the formula after the target.
+    if re.search(r'(?<!\d)0\s?حوادث|حوادث\s+حرجة\s?0(?!\d)',
+                 text[max(0, idx - 60):idx + 160]):
+        return []
     lines = text[idx:idx + 400].splitlines()
     if len(lines) >= 3:
         type_line = lines[1].strip().upper()
