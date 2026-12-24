@@ -5287,8 +5287,26 @@ def split_kpi_tables(
         i_formula = _col_index(hdr, ('صيغة الاحتساب', 'الصيغة', 'formula'))
         i_source = _col_index(hdr, ('مصدر البيانات', 'المصدر', 'مصدر',
                                     'source', 'data source'))
+        # A saved table can carry the old six-column header
+        # (# | KPI | Target | Formula | Justification | Timeframe) over rows
+        # written in the typed layout (# | KPI | Type | Target | Formula |
+        # Source). Read by the header, the target printed as "KPI" and the
+        # formula as "≥ 95%". When the header has no Type column and the
+        # third cell of the rows is KPI/KRI, the rows are read by their own
+        # layout.
+        if i_type < 0:
+            _body = [r for r in tbl[1:] if len(r) >= 6]
+            _typed = [r for r in _body
+                      if str(r[2]).strip().upper() in ('KPI', 'KRI')]
+            if _body and len(_typed) * 10 >= len(_body) * 6:
+                i_idx, i_name, i_type, i_target, i_formula, i_source = (
+                    0, 1, 2, 3, 4, 5)
+                i_freq = 6 if all(len(r) >= 8 for r in _body) else -1
+                i_owner = 7 if all(len(r) >= 8 for r in _body) else -1
         main_rows, formula_rows = [], []
         for n, r in enumerate(tbl[1:], 1):
+            # internal trace comments are not part of a cell
+            r = [re.sub(r'\s*<!--.*?-->\s*', ' ', str(c)).strip() for c in r]
             idx = _cell(r, i_idx, str(n)) if i_idx >= 0 else str(n)
             name = _cell(r, i_name if i_name >= 0 else 1)
             if not name or name == '—':
