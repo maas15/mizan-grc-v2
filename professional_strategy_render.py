@@ -696,6 +696,16 @@ def _repair_gap_header_fragments(text: str) -> str:
     return s
 
 
+def _words_within(s: str, limit: int) -> str:
+    """The whole words of ``s`` that fit in ``limit`` characters."""
+    cut = s[:max(1, limit)]
+    if len(s) > len(cut) and not s[len(cut)].isspace():
+        head = cut.rsplit(' ', 1)[0]
+        if len(head) >= len(cut) // 2:
+            cut = head
+    return cut.rstrip(' ،,;؛:-')
+
+
 def _truncate_roadmap_text(text: str, limit: int, lang: str = 'ar') -> str:
     """Shorten ``text`` to at most ``limit`` characters.
 
@@ -866,7 +876,7 @@ def _truncate_cell_for_profile(text: str, profile: Dict[str, Any]) -> str:
     s = str(text or '').strip()
     if len(s) <= max_len:
         return s
-    return s[:max_len - 1].rstrip() + '…'
+    return _words_within(s, max_len - 1) + '…'
 
 
 # PR-CY54 — vertical stack detection threshold (estimated lines).
@@ -6451,7 +6461,7 @@ def ensure_gap_action_table_min_rows(
     _own = str(_first[2] if len(_first) > 2 else '').strip()
     if _act and not _is_dash_cell(_act):
         if len(_act) > 70:
-            _act = _act[:69].rstrip() + '…'
+            _act = _words_within(_act, 69) + '…'
         _o = _own if (_own and not _is_dash_cell(_own)) else pads[0][1]
         if lang == 'ar':
             pads = (

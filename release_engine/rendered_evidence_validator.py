@@ -644,8 +644,11 @@ def _repair_shallow_pillars(text: str) -> str:
     }
     out = text or ''
     for shallow, deep in enrich.items():
-        if shallow in out:
-            out = out.replace(shallow, deep)
+        # a whole cell or line only: inside a longer phrase the wording is
+        # the document's own («ميثاق اللجنة وجدول الاجتماعات»)
+        out = re.sub(
+            rf'(?m)(^[ \t]*|\|[ \t]*){re.escape(shallow)}(?=[ \t]*(?:\||$))',
+            lambda m, deep=deep: m.group(1) + deep, out)
     return out
 
 

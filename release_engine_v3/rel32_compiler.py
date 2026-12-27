@@ -302,8 +302,13 @@ def _build_vision_section(
         lang: str,
         backend: Dict[str, Any],
         domain: str = 'cyber',
+        org: Sequence[Any] = (),
 ) -> Tuple[str, Tuple[StrategicObjectiveRow, ...]]:
+    from release_engine_v3 import org_facts, org_sections
     rows: List[StrategicObjectiveRow] = []
+    if org:
+        narrative = org_sections.vision_narrative(
+            narrative, org_facts.current() or {}, org)
     parts = [_heading_line('vision'), '']
     if narrative.strip():
         from release_engine.rendered_evidence_validator import _repair_arabic_blob
@@ -315,8 +320,9 @@ def _build_vision_section(
         'المبرر | الإطار الزمني |')
     parts.append('|---|---|---|---|---|')
     so_registry = resolve_strategic_objective_registry(domain)
-    for i, fam in enumerate(so_registry, 1):
-        cat = so_registry[fam]
+    pairs = (org_sections.objective_rows(so_registry, org) if org
+             else list(so_registry.items()))
+    for i, (fam, cat) in enumerate(pairs, 1):
         obj, tgt, rationale, tf = cat[0], cat[1], cat[2], cat[3]
         rows.append(StrategicObjectiveRow(
             str(i), obj, tgt, rationale, tf, family=fam))
@@ -329,6 +335,7 @@ def _build_pillars_section(
         *,
         lang: str,
         domain: str = '',
+        org: Sequence[Any] = (),
 ) -> Tuple[str, Tuple[PillarRow, ...], Tuple[PillarInitiativeRow, ...]]:
     from release_engine_v3.rel33_domain_substance import (
         require_rel33_substance_domain,
@@ -345,7 +352,14 @@ def _build_pillars_section(
 
     pillars: List[PillarRow] = []
     initiatives: List[PillarInitiativeRow] = []
-    for fam, catalog_rows in PILLAR_INITIATIVE_REGISTRY.items():
+    own = None
+    if org:
+        from release_engine_v3.org_sections import pillar_rows
+        own = pillar_rows(list(PILLAR_INITIATIVE_REGISTRY.values()), org)
+        parts = [_heading_line('pillars'), '']
+        narrative = ''
+    for n, (fam, catalog_rows) in enumerate(
+            PILLAR_INITIATIVE_REGISTRY.items()):
         heading = ''
         for h, rows in _PILLAR_CATALOG_AR:
             if rows == catalog_rows:
@@ -361,12 +375,26 @@ def _build_pillars_section(
             'التعافي من الكوارث': 'مدير BCP',
             'استمرارية الأعمال': 'مدير BCP',
         }
-        for init, desc, output in catalog_rows:
+        if own:
+            parts += [f'### {heading}', '']
+            if own[n][0]:
+                parts += [own[n][0], '']
+            parts += ['| المبادرة | الوصف | المخرج المتوقع | المسؤول |',
+                      '|---|---|---|---|']
+        for init, desc, output, *given in (
+                own[n][1] if own else catalog_rows):
             owner = owner_map.get(init, 'CISO')
             if 'SOC' in init:
                 owner = 'مدير SOC'
+            owner = next((o for o in given if o), owner)
             initiatives.append(PillarInitiativeRow(
                 init, desc, output, owner, pillar_family=fam))
+            if own:
+                parts.append(f'| {init} | {desc} | {output} | {owner} |')
+        if own:
+            parts.append('')
+    if own:
+        text = '\n'.join(parts).rstrip() + '\n'
     if narrative.strip():
         text = _heading_line('pillars') + '\n\n' + narrative.strip() + '\n\n' + '\n'.join(
             text.split('\n')[2:])
@@ -747,6 +775,7 @@ def _build_confidence_section(
         maturity_current: str = 'initial',
         maturity_target: str = '',
         horizon_months: int = 18,
+        org: Sequence[Any] = (),
 ) -> Tuple[str, Tuple[ConfidenceFactorRow, ...], Tuple[RiskRegisterRow, ...], str, str]:
     from release_engine.risk_treatment_model import (
         specific_risk_treatment_for_blob,
@@ -831,6 +860,9 @@ def _build_confidence_section(
             for r, lik, imp, theme, owner, treat
             in resolve_confidence_risk_rows(dcode)
         )
+    if org and dcode == 'cyber':
+        from release_engine_v3.org_sections import risk_rows as _org_risks
+        risk_labels = _org_risks(risk_labels, org)
     for i, row in enumerate(risk_labels, 1):
         risk, lik, imp, theme, owner = row[0], row[1], row[2], row[3], row[4]
         treatment = row[5] if len(row) > 5 and row[5] else RISK_TREATMENT_REGISTRY.get(
@@ -906,17 +938,26 @@ def _document_from_sections(
         domain: str,
         backend: Dict[str, Any],
 ) -> CanonicalStrategyDocument:
+    gaps_text, gaps, treatments = _build_gaps_section(
+        sections.get('gaps', ''), domain=domain)
+    org: List[Any] = []
+    if (normalize_domain_code(domain, default='') == 'cyber'
+            and not str(lang or 'ar').lower().startswith('en')):
+        from release_engine_v3.org_sections import organisation_gaps
+        from release_engine_v3.rel32_registries import (
+            resolve_gap_family_registry,
+        )
+        org = organisation_gaps(
+            gaps, treatments, resolve_gap_family_registry(domain)[1])
     vision_text, objectives = _build_vision_section(
         _extract_narrative_from_blob(sections.get('vision', '')),
-        lang=lang, backend=backend, domain=domain)
+        lang=lang, backend=backend, domain=domain, org=org)
     pillars_text, pillars, initiatives = _build_pillars_section(
         _extract_narrative_from_blob(sections.get('pillars', '')),
-        lang=lang, domain=domain)
+        lang=lang, domain=domain, org=org)
     env_text = _build_environment_section(
         _extract_narrative_from_blob(sections.get('environment', '')),
         domain=domain, lang=lang)
-    gaps_text, gaps, treatments = _build_gaps_section(
-        sections.get('gaps', ''), domain=domain)
     roadmap_text, roadmap = _build_roadmap_section(
         sections.get('roadmap', ''),
         lang=lang, domain=domain, backend=backend,
@@ -926,6 +967,15 @@ def _document_from_sections(
     _horizon = int(metadata.get('roadmap_horizon_months') or 18)
     _maturity_cur = str(
         metadata.get('maturity_level') or metadata.get('maturity') or 'initial')
+    # The level the user chose: from the request, or, for a saved document
+    # compiled again, from its own text. Some callers pass a default level.
+    from release_engine_v3 import org_facts as _facts
+    _stated = re.search(
+        r'(?:مستوى النضج الحالي|Current maturity level)\s*:[^\n(]*\((\w+)\)',
+        str(sections.get('confidence') or ''))
+    _maturity_cur = (str((_facts.current() or {}).get('maturity') or '')
+                     or (_stated.group(1) if _stated else '')
+                     or _maturity_cur)
     _maturity_tgt = str(metadata.get('maturity_target') or '')
     conf_text, factors, risks, score, rationale = _build_confidence_section(
         sections.get('confidence', ''),
@@ -934,6 +984,7 @@ def _document_from_sections(
         maturity_current=_maturity_cur,
         maturity_target=_maturity_tgt,
         horizon_months=_horizon,
+        org=org,
     )
     gov_text, gov_roles = _build_governance_section(domain=domain)
     trace_text, trace_gaps, trace_inits = _build_traceability_section(
