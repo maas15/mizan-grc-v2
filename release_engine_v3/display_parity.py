@@ -75,6 +75,12 @@ _KPI_SECTION_RE = re.compile(
     r'(?ms)^##[ \t]+(?:\d+[.)][ \t]*)?[^\n]*مؤشرات[^\n]*\n.*?(?=^##[ \t]|\Z)')
 
 
+def kpi_section_text(text: str) -> str:
+    """The KPI section of a document with its heading, or ''."""
+    m = _KPI_SECTION_RE.search(str(text or ''))
+    return m.group(0).strip() + '\n' if m else ''
+
+
 def kpi_section_as_exported(text: str, selected: Iterable[Any]) -> str:
     """An Arabic cyber KPI table saved without its type or owner column.
 

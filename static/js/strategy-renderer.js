@@ -55,6 +55,8 @@
     if(j===JSON.stringify(['#','المؤشر','النوع kpi/kri','القيمة المستهدفة','صيغة الاحتساب','مصدر البيانات','المالك','التكرار','الإطار الزمني'])) return 'kpi-summary';
     if(j===JSON.stringify(['#','الفجوة','الوصف','الأولوية','الحالة'])) return 'gap-analysis';
     if(j===JSON.stringify(['#','المخاطر','الاحتمالية','التأثير','خطة المعالجة'])) return 'key-risks';
+    // KPI assessment guides keep their own columns (method, tool, evidence)
+    if(norm.some(function(h){return /طريقة التقييم|^الأداة|assessment method|^tool\b/.test(h);})) return 'generic';
     if(norm.some(function(h){return /خطوة/.test(h);}) &&
        norm.some(function(h){return /إجراء/.test(h);})) return 'gap-action';
     if(norm.some(function(h){return /مرحلة/.test(h);}) &&

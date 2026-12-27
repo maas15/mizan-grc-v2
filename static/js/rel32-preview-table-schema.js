@@ -136,9 +136,17 @@
     return hits;
   }
 
+  // KPI assessment guides (method, tool, acceptance evidence) share column
+  // names with the KPI and gap tables; they keep their own columns.
+  function isAssessmentGuide(headers){
+    return (headers || []).some(function(h){
+      return /طريقة التقييم|^الأداة|assessment method|^tool\b/i.test(String(h || '').trim());
+    });
+  }
+
   function detectRel32PreviewSchema(headers){
     var hdr = headers || [];
-    if (!hdr.length) return null;
+    if (!hdr.length || isAssessmentGuide(hdr)) return null;
     var best = null;
     var bestScore = 0;
     Object.keys(REL32_PREVIEW_TABLE_SCHEMAS).forEach(function(id){
@@ -330,6 +338,7 @@
     if (tableIdAttr) return null;
     var detected = detectRel32PreviewSchema(headers);
     if (detected) return detected;
+    if (isAssessmentGuide(headers)) return null;
     if (headersLookLikeKpiMain(headers)) return 'kpi_main';
     if (headersLookLikeKpiFormula(headers)) return 'kpi_formula';
     if (headersLookLikeRoadmap(headers)) return 'roadmap';

@@ -20124,7 +20124,10 @@ def api_strategy_status(task_id):
                 _prev_secs = result.get('sections')
                 _prev_kpis = (_prev_secs.get('kpis') if isinstance(
                     _prev_secs, dict) else '') or ''
-                _prev_new = kpi_section_as_exported(_prev_kpis, _prev_sel)
+                _prev_new = (_kpi_section_of_viewer(result.get('strategy_id'))
+                             if _prev_kpis else '')
+                _prev_new = _prev_new or kpi_section_as_exported(
+                    _prev_kpis, _prev_sel)
                 if _prev_new != _prev_kpis:
                     _prev_secs = {**_prev_secs, 'kpis': _prev_new}
                     result = {
@@ -63218,6 +63221,7 @@ def api_generate_strategy():
             challenges=_model_challenges, technologies=technologies,
             additional_tech=_model_additional_tech, size=_model_size,
             budget=budget, maturity=maturity,
+            org_name=data.get('org_name'),
             frameworks=data.get('frameworks') or [])
         tech_list = ', '.join(technologies) if technologies else 'None specified'
         # Include additional_tech in the visible tech list for the LLM
@@ -64530,6 +64534,7 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             except Exception as _np_e:  # noqa: BLE001 — never block generation
                 print(f"[STRATEGY-DIAG] prompt_neutralize_skipped: {_np_e}", flush=True)
             content = generate_ai_content(prompt, lang, content_type='strategy')
+            org_facts.remember_draft(content)
         except Exception as _gen_exc:
             _elapsed = round(_time_mod.perf_counter() - _t0, 2)
             _gen_error = str(_gen_exc)
@@ -82560,6 +82565,22 @@ def _strategy_display_content(content, row):
     except Exception:  # noqa: BLE001
         pass
     return text
+
+
+def _kpi_section_of_viewer(strategy_id):
+    """The KPI section of a saved Arabic strategy as the viewer shows it, so
+    the page right after generation states the same indicators and targets as
+    the viewer and the exported files. Empty when there is none."""
+    try:
+        row = get_db().execute('SELECT * FROM strategies WHERE id = ?',
+                               (int(strategy_id or 0),)).fetchone()
+        if not row or not str(row['language'] or 'ar').startswith('ar'):
+            return ''
+        from release_engine_v3.display_parity import kpi_section_text
+        return kpi_section_text(
+            _strategy_display_content(row['content'], row))
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 def _fill_saved_strategy_export_context(data):

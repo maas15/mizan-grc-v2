@@ -20,6 +20,8 @@ from release_engine_v3.generated_gaps import (
 )
 
 _DOMAIN = 'cyber'
+# a gap that says the control exists but does not cover enough
+_PARTIAL = re.compile(r'محدودية|قصور|عدم\s+(?:اكتمال|شمول|انتظام)')
 _NUMBERED = re.compile(r'الفجوة\s+(?:رقم\s+)?(\d+)')
 # subject of a catalogue guide -> capability family of the gap table
 GUIDE_FAMILY = {
@@ -135,7 +137,8 @@ def trace_tables(split_tables: Sequence[Dict[str, Any]],
             rows.append(r)
         t['rows'] = rows
     in_place = {fam: v for fam, v in _IN_PLACE[_DOMAIN].items()
-                if v[1] in dict(gaps)}
+                if v[1] in dict(gaps) or any(
+                    _PARTIAL.match(n) for n in of_family.get(fam, ()))}
     for t in init_tables:
         t['rows'] = [
             [in_place[treat[c]][2]

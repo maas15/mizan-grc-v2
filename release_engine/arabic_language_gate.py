@@ -79,8 +79,11 @@ _GLUE_PREPOSITION_ALT = tuple(
     for p in _GLUE_PREPOSITIONS)
 # Only split when the letter before the preposition is a typical word ending
 # (e.g. للتعاملمع, الاجتماعيةضد) — avoids breaking الزمني, التشفير, etc.
+# After ل، ت، ا the short prepositions are also ordinary letters of a word
+# (المستفيدين، الجامعات، المجتمعية، الخلفية، المكلفين، الثقافية): there they
+# count as glued only when a definite noun or a pronoun follows.
 _GLUE_RE = re.compile(
-    r'([\u0600-\u06FF]*[لتةاءى])('
+    r'([\u0600-\u06FF]*(?:[ةءى]|[لتا](?!(?:في|مع|عن)(?!ال|ه(?:م|ما|ا)(?![\u0600-\u06FF])))))('
     + '|'.join(_GLUE_PREPOSITION_ALT)
     + r')(?=[\u0600-\u06FF])')
 # Live AI glue: حلولمن التهديدات (من before whitespace, not another letter).

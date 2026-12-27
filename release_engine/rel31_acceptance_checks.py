@@ -870,7 +870,9 @@ def repair_rel31_canonical_sections(
         repairs.append('rel31:removed_placeholder_pillar_from_objectives')
 
     # REL3.3 — never force Cyber canonical pillars into non-cyber domains.
-    if dcode == 'cyber':
+    # Pillars the compiler wrote from the organisation's gaps stay.
+    from release_engine_v3.org_sections import has_own_initiatives
+    if dcode == 'cyber' and not has_own_initiatives(out.get('pillars')):
         out['pillars'] = _build_canonical_pillars(lang)
     try:
         from release_engine.pillar_substance_model import finalize_pillar_substance

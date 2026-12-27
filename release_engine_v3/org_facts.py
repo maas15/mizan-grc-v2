@@ -42,12 +42,13 @@ def _items(value: Any) -> Iterable[str]:
 def build(*, challenges: Any = '', technologies: Any = (),
           additional_tech: Any = (), size: Any = '',
           budget: Any = '', frameworks: Any = (),
-          maturity: Any = '') -> Dict[str, Any]:
+          maturity: Any = '', org_name: Any = '') -> Dict[str, Any]:
     return {'challenges': _text(challenges)[:_MAX_CHALLENGES],
             'technologies': _items(list(_items(technologies))
                                    + list(_items(additional_tech))),
             'frameworks': [t for t in map(_text, frameworks or []) if t],
             'maturity': _text(maturity),
+            'org_name': _text(org_name),
             'size': _text(size), 'budget': _text(budget)}
 
 
@@ -55,6 +56,15 @@ def remember(**fields: Any) -> None:
     """Keep the facts for the rest of the current request only."""
     if has_app_context():
         g.strategy_org_facts = build(**fields)
+
+
+def remember_draft(content: Any) -> None:
+    """Keep the vision paragraphs of the first AI draft: later passes rewrite
+    the section around its table."""
+    facts = current()
+    if facts is not None:
+        from release_engine_v3.org_sections import draft_vision_paragraphs
+        facts['draft_vision'] = draft_vision_paragraphs(str(content or ''))
 
 
 def current() -> Optional[Dict[str, Any]]:

@@ -90,6 +90,12 @@ REQUIREMENTS: Tuple[Requirement, ...] = (
 )
 
 
+def short_names(selected: Iterable[Any]) -> List[str]:
+    """«NCA ECC (Essential …)» -> «NCA ECC», as the user selected them."""
+    names = [selected] if isinstance(selected, str) else list(selected or [])
+    return [re.sub(r'\s*\(.*$', '', str(n)).strip() for n in names if str(n).strip()]
+
+
 def selected_requirements(domain: Any, selected: Iterable[Any]
                           ) -> List[Requirement]:
     code = str(domain or '').strip().lower().replace(' ', '')
