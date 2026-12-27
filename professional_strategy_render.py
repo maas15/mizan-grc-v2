@@ -755,7 +755,11 @@ def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
     ]
     fw = str(out[5] or '').strip()
     if fw.upper().startswith('NCA'):
-        out[5] = 'NCA DCC' if 'DCC' in fw.upper() else 'NCA ECC'
+        from release_engine_v3.framework_requirements import (
+            initiative_framework,
+        )
+        out[5] = (initiative_framework(cells[2])
+                  or ('NCA DCC' if 'DCC' in fw.upper() else 'NCA ECC'))
     elif len(fw) > 24:
         out[5] = _compact_roadmap_cell(fw, lang, max_len=24)
     try:
@@ -2097,7 +2101,7 @@ def _to_short_framework_label(label: str) -> str:
         return FRAMEWORK_ORDER[0]
     if 'DCC' in upper or 'DATA CYBER' in upper:
         return FRAMEWORK_ORDER[1]
-    return s
+    return 'SAMA BCM' if upper == 'SAMA_BCM' else s
 
 
 def concise_framework_labels_from_keys(
@@ -2838,7 +2842,11 @@ def _fill_roadmap_row(
         init = raw_init
         out = raw_out if not _is_dash_cell(raw_out) else spec['output']
         owner = cells[3] if not _is_dash_cell(cells[3]) else spec['owner']
-        fw = raw_fw if not _is_dash_cell(raw_fw) else spec['fw']
+        from release_engine_v3.framework_requirements import (
+            initiative_framework,
+        )
+        fw = (initiative_framework(raw_init)
+              or (raw_fw if not _is_dash_cell(raw_fw) else spec['fw']))
     elif is_cyber_strategy(dcode or domain):
         fw = spec['fw']
         owner = spec['owner']

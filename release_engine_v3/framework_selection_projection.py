@@ -342,6 +342,68 @@ _GENERIC_SELECTED_RE = re.compile(
     r'الأطر المختارة|الأطر المرجعية المختارة|selected frameworks?', re.I)
 
 
+def name_others_beside_ecc_dcc(
+        sections: Dict[str, Any], domain: object,
+        selected_frameworks: Optional[Iterable[Any]],
+        lang: str = 'ar') -> Tuple[Dict[str, Any], bool]:
+    """ECC / DCC selected with something else: the compliance objective of an
+    AI-written table names every selected framework, not ECC / DCC alone."""
+    names = [str(f) for f in (selected_frameworks or []) if str(f).strip()]
+    if not isinstance(sections, dict) or domain_code(domain) != 'cyber':
+        return sections, False
+    own = [n for n in names
+           if _ECC_SELECTION.search(n) or _DCC_SELECTION.search(n)]
+    shorts = list(dict.fromkeys(_short_name(n) for n in names))
+    if not own or len(shorts) == len(own):
+        return sections, False
+    lines = str(sections.get('vision') or '').split('\n')
+    in_table, last, target = False, None, None
+    for i, line in enumerate(lines):
+        st = line.strip()
+        if _OBJECTIVES_HEADER_RE.match(st):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not st.startswith('|'):
+            if st:
+                break
+            continue
+        cells = st.strip('|').split('|')
+        if len(cells) < 4 or set(cells[1].strip()) <= set('-: '):
+            continue
+        last = (i, cells)
+        if _COMPLIANCE_ROW_RE.search(cells[1]):
+            if (_GENERIC_SELECTED_RE.search(cells[1])
+                    or all(s in cells[1] for s in shorts)):
+                return sections, False
+            target = target or last
+    if last is None:
+        return sections, False
+    ar = bool(re.search(r'[\u0600-\u06FF]', last[1][1]))
+    objective = (
+        ' تحقيق المواءمة مع الأطر المختارة والامتثال لها: '
+        + ' و'.join(shorts) + ' ' if ar
+        else ' Achieve compliance with the selected frameworks: '
+        + ', '.join(shorts) + ' ')
+    if target:
+        i, cells = target
+        cells[1] = objective
+        lines[i] = '|' + '|'.join(cells) + '|'
+    else:
+        i, new = last
+        idx = new[0].strip()
+        new = list(new)
+        new[0] = f' {int(idx) + 1} ' if idx.isdigit() else new[0]
+        new[1] = objective
+        new[2] = (' مستوى امتثال لا يقل عن 90% للأطر المختارة ' if ar else
+                  ' At least 90% compliance with the selected frameworks ')
+        new[3] = (' ربط الاستراتيجية بما اختارته الجهة من أطر ' if ar else
+                  ' Ties the strategy to the frameworks the entity selected ')
+        lines.insert(i + 1, '|' + '|'.join(new) + '|')
+    return {**sections, 'vision': '\n'.join(lines)}, True
+
+
 def ensure_compliance_objective_for_selection(
         sections: Dict[str, Any], domain: object,
         selected_frameworks: Optional[Iterable[Any]],
@@ -436,8 +498,13 @@ def apply_selected_framework_guarantees(
         add_iso27001_isms_context,
         add_nist_csf_context,
     )
+    from release_engine_v3.framework_requirements import (
+        add_framework_scope_context,
+    )
     for name, fn in (('iso27001_isms_context', add_iso27001_isms_context),
                      ('nist_csf_context', add_nist_csf_context),
+                     ('framework_scope_context', add_framework_scope_context),
+                     ('all_selected_in_objective', name_others_beside_ecc_dcc),
                      ('compliance_objective',
                       ensure_compliance_objective_for_selection)):
         try:

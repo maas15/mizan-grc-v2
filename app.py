@@ -4365,7 +4365,7 @@ _DOMAIN_STRATEGY_PROFILES: dict = {
         ],
         "framework_coverage_keys": [
             "ECC", "TCC", "CCC", "DCC", "CSCC",
-            "ISO27001", "NIST_CSF", "SAMA", "ISO22301",
+            "ISO27001", "NIST_CSF", "SAMA", "SAMA_BCM", "ISO22301",
         ],
         "gap_categories": [
             "governance & policy", "identity & access", "monitoring & SOC",
@@ -11116,6 +11116,7 @@ _GLOSSARY_DISPLAY_ACRONYM = {
     'RESIDUAL_RISK': 'Residual Risk',
     'ISO27001': 'ISO 27001',
     'ISO22301': 'ISO 22301',
+    'SAMA_BCM': 'SAMA BCM',
 }
 
 # PR-5B.9B / PR-5B.9C — cross-domain forbidden glossary acronyms.
@@ -11604,6 +11605,11 @@ def _build_scope_frameworks_block(metadata, selected_fws_keys, lang):
     for key in (selected_fws_keys or []):
         spec = _FRAMEWORK_COVERAGE_REQUIREMENTS.get(key)
         if not spec:
+            if ' ' in str(key):  # selected by name, no registry entry
+                out.append({'key': key, 'display': key, 'description': (
+                    'إطار اختارته الجهة ضمن نطاق هذه الاستراتيجية.'
+                    if lang == 'ar' else
+                    'Selected by the entity for the scope of this strategy.')})
             continue
         display = spec.get('display', key)
         caps = spec.get('capabilities', []) or []
@@ -14255,6 +14261,25 @@ def _export_quality_gate_check(domain_code, lang, content,
               flush=True)
 
 
+def _named_scope_frameworks(selected, keys, domain=None):
+    """``keys`` plus the short names of selected cyber frameworks that have
+    no coverage registry entry (NCA OTCC, PCI DSS …), in reading order, so
+    that the document lists every framework the user selected."""
+    out = list(keys or [])
+    if normalize_domain(domain or '') != 'cyber' or not out and not selected:
+        return out
+    from release_engine_v3.framework_selection_projection import _short_name
+    items = [selected] if isinstance(selected, str) else (selected or [])
+    for item in items:
+        name = str(item or '').strip()
+        if (name and name not in _FRAMEWORK_COVERAGE_REQUIREMENTS
+                and not _resolve_selected_frameworks([name])):
+            short = _short_name(name)
+            if short and short not in out:
+                out.append(short)
+    return out
+
+
 def _build_strategy_document_model(content, metadata=None, sections=None,
                                    selected_frameworks=None, lang='ar'):
     """Compose the ordered, professional strategy document model.
@@ -14422,11 +14447,15 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
     except Exception:
         _domain_code = 'cyber'
     doc_control_rows = _build_document_control_rows(metadata, lang_n)
+    _scope_fws = (list(fws_keys or []) if _frameworks_inferred else
+                  _named_scope_frameworks(
+                      selected_frameworks, fws_keys, domain))
     exec_paras       = _build_executive_summary_block(
-        content_sections, metadata, fws_keys, lang_n)
-    scope_items      = _build_scope_frameworks_block(metadata, fws_keys, lang_n)
+        content_sections, metadata, _scope_fws, lang_n)
+    scope_items      = _build_scope_frameworks_block(
+        metadata, _scope_fws, lang_n)
     methodology_rows = _build_methodology_block(
-        metadata, fws_keys, lang_n, domain_code=_domain_code)
+        metadata, _scope_fws, lang_n, domain_code=_domain_code)
     current_state_paras = _extract_first_paragraphs(
         (content_sections or {}).get('environment', ''),
         max_paras=2, max_chars=900,
@@ -14484,7 +14513,7 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
     traceability     = _build_traceability_matrix(
         content_sections, fws_keys, lang_n, domain_code=_domain_code)
     appendices       = _build_appendices_block(
-        fws_keys, lang_n, content_sections=content_sections,
+        _scope_fws, lang_n, content_sections=content_sections,
         domain_code=_domain_code)
 
     # Canonical ordered block list. ``strategy_body`` is the original
@@ -14705,7 +14734,12 @@ def compose_professional_strategy_narrative_ai(
         content=content,
         metadata=metadata,
         sections=sections,
-        selected_frameworks=kept,
+        # frameworks without a registry entry go along by name, for the
+        # scope statement
+        selected_frameworks=kept + [
+            x for x in explicit_input
+            if domain_code == 'cyber' and kept
+            and not _resolve_selected_frameworks([x])],
         lang=lang_n,
     )
 
@@ -28249,6 +28283,27 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
         "repair_targets": ["pillars", "environment", "gaps", "roadmap",
                             "kpis", "confidence"],
     },
+    "SAMA_BCM": {
+        "display": "SAMA BCM",
+        "aliases": ["sama bcm", "sama business continuity"],
+        "applicable_domains": ["Enterprise Risk Management",
+                                "Global Standards", "Cyber Security"],
+        "capabilities": [
+            ("bcm", ["إدارة استمرارية الأعمال", "استمرارية الأعمال",
+                      "BCM"],
+             ["business continuity management", "BCM",
+              "business continuity"]),
+            ("disaster_recovery", ["التعافي من الكوارث", "DR",
+                                     "خطط التعافي"],
+             ["disaster recovery", "DR", "recovery plan"]),
+            ("bia", ["تحليل الأثر على الأعمال", "BIA"],
+             ["business impact analysis", "BIA"]),
+        ],
+        "required_sections": ["pillars", "environment", "gaps", "roadmap",
+                               "kpis", "confidence"],
+        "repair_targets": ["pillars", "environment", "gaps", "roadmap",
+                            "kpis", "confidence"],
+    },
     "NIST_AI_RMF": {
         "display": "NIST AI Risk Management Framework",
         "aliases": ["nist ai rmf", "nist ai", "ai rmf",
@@ -28624,6 +28679,11 @@ def _resolve_selected_frameworks(selected, domain=None):
             return []
     if not items:
         return []
+    # SAMA BCM is neither the SAMA Cybersecurity Framework nor ISO 22301:
+    # only its own name is left for the matching below.
+    items = ['sama_bcm' if _ts_re.search(
+        r'(?i)\bSAMA\s+(?:BCM|Business\s+Continuity)\b', x) else x
+        for x in items]
     blob = ' '.join(items).lower()
     resolved = []
     seen = set()
@@ -28638,7 +28698,10 @@ def _resolve_selected_frameworks(selected, domain=None):
         for alias in candidates:
             if not alias:
                 continue
-            if alias.lower() in blob:
+            # whole words only: «NCA OTCC» is not «TCC»
+            if _ts_re.search(
+                    r'(?<![a-z0-9])' + _ts_re.escape(alias.lower())
+                    + r'(?![a-z_])', blob):
                 if (domain
                         and spec.get("applicable_domains")
                         and domain not in spec["applicable_domains"]):
@@ -31660,11 +31723,14 @@ def _convergence_cyber_framework_coverage_repair(
             family_lines.append(
                 f'- {fw}:{canon} — Arabic concepts: {ar_join}; '
                 f'English concepts: {en_join}')
-        guide = _CONV_CYBERFW_SECTION_GUIDANCE.get(sk, '')
+        # the guidance text is about NCA DCC only
+        guide = (_CONV_CYBERFW_SECTION_GUIDANCE.get(sk, '')
+                 if 'DCC' in resolved_fw else '')
         ve_base = (
             'Selected-framework coverage is missing for the Cyber '
-            f'Security {sk} section. The following NCA '
-            'DCC/ECC/CSCC/TCC capability families are not covered '
+            f'Security {sk} section. The following '
+            f'{"/".join(sorted({fw for fw, _ in miss_list}))} '
+            'capability families are not covered '
             'anywhere in the strategy and MUST be added to this '
             'section using the literal Arabic/English concept '
             'vocabulary shown below (do NOT paraphrase the named '
@@ -45060,7 +45126,7 @@ def _prcy39_framework_alias_terms(selected_frameworks):
             out.update(('nca dcc', 'dcc'))
         if 'cscc' in s:
             out.update(('nca cscc', 'cscc'))
-        if 'tcc' in s:
+        if 'tcc' in s.replace('otcc', ''):
             out.update(('nca tcc', 'tcc'))
         if 'iso' in s and '27001' in s:
             out.add('iso 27001')
