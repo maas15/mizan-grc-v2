@@ -245,7 +245,13 @@ def flat_roadmap_initiative_blob(blob: str) -> str:
 def count_flat_roadmap_initiatives(blob: str) -> int:
     """Count distinct flat-export roadmap initiative rows."""
     section = flat_roadmap_initiative_blob(blob) or (blob or '')
-    return len(re.findall(r'المرحلة\s*[123][:：]', section))
+    count = len(re.findall(r'المرحلة\s*[123][:：]', section))
+    if count:
+        return count
+    # PDF extraction reverses the right-to-left run: «:1 المرحلة» or
+    # «: تمكين2 المرحلة» at the start of the phase cell.
+    return len(re.findall(
+        r'(?m)^[ \t]*[:：][^\n]{0,30}?[123][ \t]*المرحلة[ \t]*$', blob or ''))
 
 
 def flat_kpi_kri_section_blob(blob: str) -> str:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from release_engine_v3.canonical_strategy_document import (
     CanonicalStrategyDocument,
@@ -454,12 +454,14 @@ def _build_gaps_section(
 ) -> Tuple[str, Tuple[GapRow, ...], Tuple[GapTreatmentRow, ...]]:
     from release_engine_v3.rel32_registries import resolve_gap_family_registry
     from release_engine_v3.generated_gaps import merge_generated_gaps
+    from release_engine_v3 import org_facts
     gap_order, gap_registry = resolve_gap_family_registry(domain)
     # The organisation's own gaps first; the catalogue fills the families
     # they do not cover. None: the catalogue table as before.
     rows = merge_generated_gaps(
         ai_gaps, gap_registry, gap_order,
-        domain=normalize_domain_code(domain, default=''))
+        domain=normalize_domain_code(domain, default=''),
+        technologies=(org_facts.current() or {}).get('technologies') or ())
     if rows is None:
         rows = [{
             'name': spec['gap_label'], 'description': spec['description'],
@@ -502,12 +504,38 @@ def _build_gaps_section(
     return '\n'.join(parts).strip() + '\n', tuple(gap_rows), tuple(treatments)
 
 
+def _gaps_of_the_organisation(
+        gaps: Sequence[GapRow],
+        treatments: Sequence[GapTreatmentRow],
+        domain: str,
+) -> List[Dict[str, str]]:
+    """Gap rows that are not from the catalogue, with the owner of their
+    first step and the output of their last one."""
+    from release_engine_v3.generated_gaps import _FAMILY_HINTS, in_place_names
+    from release_engine_v3.rel32_registries import resolve_gap_family_registry
+    code = normalize_domain_code(domain, default='')
+    if code not in _FAMILY_HINTS:
+        return []
+    order, registry = resolve_gap_family_registry(domain)
+    known = {registry[f]['gap_label'] for f in order} | set(
+        in_place_names(code))
+    out = []
+    for gap in gaps:
+        steps = [t for t in treatments if t.gap_label == gap.gap_label]
+        if gap.gap_label in known or not steps:
+            continue
+        out.append({'name': gap.gap_label, 'priority': gap.priority,
+                    'owner': steps[0].owner, 'output': steps[-1].output})
+    return out
+
+
 def _build_roadmap_section(
         ai_roadmap: str,
         *,
         lang: str,
         domain: str,
         backend: Dict[str, Any],
+        org_gaps: Sequence[Dict[str, str]] = (),
 ) -> Tuple[str, Tuple[RoadmapRow, ...]]:
     """Build roadmap from domain registry — never cyber fallback for data."""
     _ = ai_roadmap
@@ -515,6 +543,7 @@ def _build_roadmap_section(
         resolve_roadmap_families,
         resolve_roadmap_family_registry,
     )
+    from release_engine_v3.generated_gaps import org_initiative
     families = resolve_roadmap_families(domain)
     registry = resolve_roadmap_family_registry(domain)
     parts = [_heading_line('roadmap'), '']
@@ -529,6 +558,18 @@ def _build_roadmap_section(
         parts.append(
             f'| {cat[0]} | {cat[1]} | {cat[2]} | {cat[3]} | '
             f'{cat[4]} | {cat[5]} |')
+    # one initiative for each gap of the organisation itself
+    first = {f: tuple(registry.get(f) or ()) for f in families}
+    phases = {str(c[0])[:9]: c for c in reversed(list(first.values()))
+              if len(c) >= 6}
+    for gap in org_gaps:
+        urgent = gap['priority'] in ('حرجة', 'عالية')
+        cat = phases.get('المرحلة 1' if urgent else 'المرحلة 2')
+        if cat:
+            parts.append(
+                f'| {cat[0]} | {cat[1]} | '
+                f'{org_initiative(gap["name"])} | '
+                f'{gap["owner"]} | {gap["output"]} | {cat[5]} |')
     text = '\n'.join(parts) + '\n'
     from release_engine.roadmap_model import finalize_roadmap
     sections, _ = finalize_roadmap(
@@ -857,7 +898,8 @@ def _document_from_sections(
         sections.get('gaps', ''), domain=domain)
     roadmap_text, roadmap = _build_roadmap_section(
         sections.get('roadmap', ''),
-        lang=lang, domain=domain, backend=backend)
+        lang=lang, domain=domain, backend=backend,
+        org_gaps=_gaps_of_the_organisation(gaps, treatments, domain))
     kpis_text, kpis, formulas = _build_kpis_section(
         sections.get('kpis', ''), lang=lang, backend=backend, domain=domain)
     _horizon = int(metadata.get('roadmap_horizon_months') or 18)
@@ -1106,6 +1148,19 @@ def compile_canonical_strategy_document(
             repairs.append('framework_selection:unselected_defaults_removed')
     except Exception as _fsp_err:  # noqa: BLE001
         repairs.append(f'framework_selection:skipped:{_fsp_err!s:.60}')
+
+    # ECC / DCC selected together with other frameworks (SAMA CSF, ISO 27001):
+    # the compliance objective and indicator name all of them.
+    try:
+        from release_engine_v3.framework_selection_projection import (
+            name_all_selected_in_compliance_rows,
+        )
+        legacy, _all_named = name_all_selected_in_compliance_rows(
+            legacy, domain, backend.get('selected_frameworks'))
+        if _all_named:
+            repairs.append('framework_selection:all_selected_named')
+    except Exception as _all_err:  # noqa: BLE001
+        repairs.append(f'framework_selection:all_skipped:{_all_err!s:.60}')
 
     # Any other selection: the compliance objective names what was selected
     # (the save gate requires an objective row for the selected frameworks).

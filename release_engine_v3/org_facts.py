@@ -30,10 +30,13 @@ def _items(value: Any) -> Iterable[str]:
 
 def build(*, challenges: Any = '', technologies: Any = (),
           additional_tech: Any = (), size: Any = '',
-          budget: Any = '') -> Dict[str, Any]:
+          budget: Any = '', frameworks: Any = (),
+          maturity: Any = '') -> Dict[str, Any]:
     return {'challenges': _text(challenges)[:_MAX_CHALLENGES],
             'technologies': _items(list(_items(technologies))
                                    + list(_items(additional_tech))),
+            'frameworks': [t for t in map(_text, frameworks or []) if t],
+            'maturity': _text(maturity),
             'size': _text(size), 'budget': _text(budget)}
 
 
@@ -48,11 +51,12 @@ def current() -> Optional[Dict[str, Any]]:
 
 
 def prompt_block(facts: Any, section_key: str, lang: str) -> str:
-    """Prompt text for ``facts``; empty when the user entered neither
-    challenges nor technologies."""
+    """Prompt text for ``facts``; empty when the user entered no
+    challenges, technologies or frameworks."""
     facts = facts or {}
     challenges, tech = facts.get('challenges'), facts.get('technologies')
-    if not challenges and not tech:
+    frameworks = facts.get('frameworks')
+    if not challenges and not tech and not frameworks:
         return ''
     ar = lang == 'ar'
     out = ['حقائق المنظمة كما أدخلها المستخدم (إلزامية):' if ar else
@@ -61,6 +65,17 @@ def prompt_block(facts: Any, section_key: str, lang: str) -> str:
         out.append(('- الحجم: ' if ar else '- Size: ') + facts['size'])
     if facts.get('budget'):
         out.append(('- الميزانية: ' if ar else '- Budget: ') + facts['budget'])
+    if facts.get('maturity'):
+        out.append(('- مستوى النضج: ' if ar else '- Maturity: ')
+                   + facts['maturity'])
+    if frameworks:
+        out.append(('- الأطر المختارة: ' if ar else
+                    '- Selected frameworks: ') + '; '.join(frameworks))
+        out.append(
+            '- لا تذكر أي إطار أو معيار أو ضابط أو نظام آخر غير الأطر '
+            'المختارة، إلا إذا ورد اسمه في التحديات المُعلنة.' if ar else
+            '- Do not name any other framework, standard, control set or '
+            'regulation unless the stated challenges name it.')
     if challenges:
         out.append(('- التحديات المُعلنة: ' if ar else
                     '- Stated challenges: ') + challenges)

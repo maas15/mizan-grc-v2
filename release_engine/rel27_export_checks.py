@@ -545,8 +545,16 @@ def check_roadmap_coverage(blob: str, domain: str = 'cyber') -> Dict[str, Any]:
         if owner in FORBIDDEN_OWNERS or len(owner) < 3:
             weak_owners.append(owner or 'empty_owner')
 
+    # Text read back from a Word / PDF file has no table pipes: count the
+    # phase cells there, so a comparison with the canonical rows is real.
+    flat_count = 0
+    if not unique_rows:
+        from release_engine.rel31_acceptance_checks import (
+            count_flat_roadmap_initiatives,
+        )
+        flat_count = count_flat_roadmap_initiatives(blob or '')
     visible_count = max(
-        len(unique_rows),
+        len(unique_rows), flat_count,
         sum(1 for f in required_families if present.get(f)))
     defects: List[str] = []
     if visible_count < 10:
