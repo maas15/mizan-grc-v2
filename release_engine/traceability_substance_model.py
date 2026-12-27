@@ -372,8 +372,20 @@ def _gap_matches_expected(family: str, gap: str) -> bool:
     return any(exp and exp in (gap or '') for exp in _family_expected_gaps(family))
 
 
+def document_gap_of_family(family: str, gap: str) -> bool:
+    """True when ``gap`` is the document's own gap of this capability family
+    (the matrix names the gaps of the document, not of the catalogue)."""
+    try:
+        from release_engine_v3.document_gap_links import gap_family
+        return bool(family) and gap_family(gap) == family
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _bad_mapping(family: str, gap: str) -> bool:
     if pdf_trace_extract_artifact(gap):
+        return False
+    if document_gap_of_family(family, gap):
         return False
     g = (gap or '').lower()
     expected = _EXPECTED_GAPS.get(family, '')

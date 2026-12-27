@@ -111,6 +111,13 @@ def is_requirement_initiative(name: object) -> bool:
     return bool(initiative_framework(name))
 
 
+def own_framework_rows(table: Dict[str, Any]) -> Dict[str, Any]:
+    """Roadmap table whose requirement rows cite their own framework."""
+    rows = [[*r[:-1], initiative_framework(r[2]) or r[-1]]
+            if len(r) >= 6 else r for r in table.get('rows') or []]
+    return dict(table, rows=rows)
+
+
 def roadmap_rows(domain: Any, selected: Iterable[Any]) -> List[Dict[str, str]]:
     return [{'name': f'{INITIATIVE_PREFIX}{r.short}: {r.initiative}',
              'owner': r.owner, 'output': r.output, 'framework': r.short}

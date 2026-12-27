@@ -71,6 +71,42 @@ def sort_roadmap_table(text: str) -> str:
     return '\n'.join(lines)
 
 
+_KPI_SECTION_RE = re.compile(
+    r'(?ms)^##[ \t]+(?:\d+[.)][ \t]*)?[^\n]*مؤشرات[^\n]*\n.*?(?=^##[ \t]|\Z)')
+
+
+def kpi_section_as_exported(text: str, selected: Iterable[Any]) -> str:
+    """An Arabic cyber KPI table saved without its type or owner column.
+
+    The exported file completes and checks the table; the screen showed the
+    saved one, with shifted cells and a schema warning, and other targets
+    than the file. The section is written here by the same builder."""
+    m = _KPI_SECTION_RE.search(text)
+    if not m:
+        return text
+    lines = m.group(0).split('\n')
+    hdr = next((_cells(lines[h]) for h, _a, _b in _tables(lines)
+                if any('مؤشر' in c for c in _cells(lines[h]))), None)
+    if not hdr or ('النوع' in hdr and 'المالك' in hdr):
+        return text
+    from release_engine_v3.rel32_compiler import _build_kpis_section
+    built = _build_kpis_section(
+        m.group(0), lang='ar', domain='cyber',
+        backend={'domain': 'cyber', 'lang': 'ar',
+                 'selected_frameworks': list(selected or [])})[0]
+    body = built.split('\n', 1)[1].strip()
+    body = re.sub(r'(?m)^(\|[\s:|-]+\|)[ \t]*\n(?:[ \t]*\n)+(?=\|)',
+                  r'\1\n', body)
+    body = re.sub(r'\n+(?=#{3,4} )', '\n\n', body)
+    # the guide of the detection time quotes the target of the table
+    mttd = re.search(r'(?m)^\|[^|]*\|[^|]*زمن\s+(?:ال)?(?:اكتشاف|كشف)[^|]*\|'
+                     r'[^|]*\|\s*([^|]+?)\s*\|', body)
+    if mttd:
+        body = body.replace('≤ 15 دقيقة يدل', f'{mttd.group(1)} يدل')
+    return (text[:m.start()] + lines[0] + '\n\n' + body + '\n\n'
+            + text[m.end():])
+
+
 def kpi_rows_as_exported(text: str, lang: str = 'ar',
                          domain: str = '') -> str:
     """Rows of the KPI table whose indicator the export renames are shown in
@@ -143,6 +179,8 @@ def display_as_exported(text: str, *, lang: str = 'ar', domain: str = '',
     try:
         if str(domain or '').lower() in ('cyber', 'cyber security',
                                          'cybersecurity'):
+            if str(lang).startswith('ar'):
+                out = kpi_section_as_exported(out, selected or [])
             out = kpi_rows_as_exported(out, lang, 'Cyber Security')
     except Exception:  # noqa: BLE001
         pass

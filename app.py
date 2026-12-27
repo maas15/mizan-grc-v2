@@ -15841,7 +15841,7 @@ def ensure_markdown_formatting(text):
                 has_fat = any(len(r) > header_ncols for r in data_rows_raw)
                 if has_fat:
                     # Rebuild table with truncated rows
-                    sep_row = '|' + '|'.join(['---|'] * header_ncols)
+                    sep_row = '|' + '---|' * header_ncols
                     out.append('| ' + ' | '.join(header_cells) + ' |')
                     out.append(sep_row)
                     for row_num, r in enumerate(data_rows_raw):
@@ -15880,7 +15880,7 @@ def ensure_markdown_formatting(text):
                         else:
                             reshaped[j] = [str(j + 1)] + row[:header_ncols - 1]
             # Reconstruct table text
-            sep_row = '|' + '|'.join(['---|'] * header_ncols)
+            sep_row = '|' + '---|' * header_ncols
             out.append('| ' + ' | '.join(header_cells) + ' |')
             out.append(sep_row)
             for row in reshaped:
@@ -20116,6 +20116,24 @@ def api_strategy_status(task_id):
                              if _prev_dom_raw else '')
             except Exception:  # noqa: BLE001
                 _prev_dom = ''
+            if _prev_dom == 'cyber' and isinstance(result, dict):
+                # the KPI table as the exported file writes it
+                from release_engine_v3.display_parity import (
+                    kpi_section_as_exported,
+                )
+                _prev_secs = result.get('sections')
+                _prev_kpis = (_prev_secs.get('kpis') if isinstance(
+                    _prev_secs, dict) else '') or ''
+                _prev_new = kpi_section_as_exported(_prev_kpis, _prev_sel)
+                if _prev_new != _prev_kpis:
+                    _prev_secs = {**_prev_secs, 'kpis': _prev_new}
+                    result = {
+                        **result, 'sections': _prev_secs,
+                        'content_json': _sections_to_json(
+                            _prev_secs, domain=_prev_dom_raw, lang='ar',
+                            title=str((result.get('content_json') or {}).get(
+                                'title') or '') if isinstance(
+                                result.get('content_json'), dict) else '')}
             _prev_proj = _prev_fsp_for(_prev_dom, _prev_sel)
             if _prev_proj is not None and isinstance(result, dict):
                 result = dict(result)
@@ -26087,8 +26105,9 @@ def synthesize_environment_context(sections, lang, domain='Cyber Security',
                            ' في وقتٍ تتركز فيه الأولوية على تحسين النضج التشغيلي والحفاظ على الاستدامة.')
         _challenges_clause = ''
         if challenges and str(challenges).strip():
+            from release_engine_v3.org_facts import whole_sentences
             _challenges_clause = (f" كما تتضمن التحديات المُعلنة لـ{org_name} "
-                                  f"ما يلي: {str(challenges).strip()[:200]}.")
+                                  f"ما يلي: {whole_sentences(challenges)}.")
     else:
         _mode_advisory = {
             'consulting': ' Annual re-assessment against regulatory change and compliance-plan refresh are required.',
@@ -82527,8 +82546,6 @@ def _strategy_display_content(content, row):
             _dom_code = ''
         _proj = projection_for(
             _dom_code, _selected_frameworks_of_saved_strategy(row))
-        if _proj is not None:
-            text = _proj.text(text)
         # the presentation rules of the exported file (phase order, wording
         # for adopted standards, the phishing indicator) also on screen
         from release_engine_v3.display_parity import display_as_exported
@@ -82537,6 +82554,9 @@ def _strategy_display_content(content, row):
             lang=(row['language'] if 'language' in keys else 'ar') or 'ar',
             domain=_dom_code,
             selected=_selected_frameworks_of_saved_strategy(row))
+        # last: the rules above may add catalogue text of the domain
+        if _proj is not None:
+            text = _proj.text(text)
     except Exception:  # noqa: BLE001
         pass
     return text
@@ -90318,6 +90338,10 @@ def api_generate_pdf():
                             from release_engine_v3.export_presentation import (
                                 sort_roadmap_rows_by_phase as _rm_sort)
                             tbl = _rm_sort(tbl)
+                            # «متطلب SAMA CSF: …» was drawn under NCA ECC
+                            from release_engine_v3.framework_requirements import (
+                                own_framework_rows)
+                            tbl = own_framework_rows(tbl)
                         except Exception:  # noqa: BLE001
                             pass
                         nrows = len(tbl.get('rows') or [])
