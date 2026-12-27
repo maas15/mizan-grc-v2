@@ -101,7 +101,13 @@ def org_initiative(name: str) -> str:
 
 
 def is_org_initiative(name: object) -> bool:
-    return str(name or '').strip().startswith(ORG_INITIATIVE_PREFIX.strip())
+    """True for an initiative that comes from the user's own input: a gap of
+    the organisation, or a requirement of a framework they selected."""
+    from release_engine_v3.framework_requirements import (
+        is_requirement_initiative,
+    )
+    return (str(name or '').strip().startswith(ORG_INITIATIVE_PREFIX.strip())
+            or is_requirement_initiative(name))
 
 
 def _norm(text: object) -> str:

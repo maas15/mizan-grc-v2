@@ -427,13 +427,12 @@ def _build_environment_section(
         if str(lang or 'ar').lower().startswith('en'):
             default = (
                 'The regulatory environment includes NCA ECC and NCA DCC '
-                'requirements and national data-protection controls, with a '
+                'requirements, with a '
                 'threat context of phishing, malware, data leakage, '
                 'supply-chain risk, and operational impact on critical systems.')
         else:
             default = (
-                'تشمل البيئة التنظيمية متطلبات NCA ECC وNCA DCC '
-                'وضوابط حماية البيانات الوطنية، مع سياق تهديدات التصيد '
+                'تشمل البيئة التنظيمية متطلبات NCA ECC وNCA DCC، مع سياق تهديدات التصيد '
                 'والبرمجيات الخبيثة وتسرب البيانات ومخاطر سلسلة التوريد '
                 'والتشغيل على الأنظمة الحرجة.')
     else:
@@ -570,6 +569,14 @@ def _build_roadmap_section(
                 f'| {cat[0]} | {cat[1]} | '
                 f'{org_initiative(gap["name"])} | '
                 f'{gap["owner"]} | {gap["output"]} | {cat[5]} |')
+    # and one for the own subject of each selected framework
+    from release_engine_v3.framework_requirements import roadmap_rows
+    cat = phases.get('المرحلة 2')
+    for row in roadmap_rows(domain, backend.get('selected_frameworks')):
+        if cat:
+            parts.append(
+                f'| {cat[0]} | {cat[1]} | {row["name"]} | {row["owner"]} | '
+                f'{row["output"]} | {row["framework"]} |')
     text = '\n'.join(parts) + '\n'
     from release_engine.roadmap_model import finalize_roadmap
     sections, _ = finalize_roadmap(
@@ -1192,6 +1199,13 @@ def compile_canonical_strategy_document(
             legacy, domain, backend.get('selected_frameworks'), lang)
         if _csf_added:
             repairs.append('framework_selection:nist_csf_context_added')
+        from release_engine_v3.framework_requirements import (
+            add_framework_scope_context,
+        )
+        legacy, _scope_added = add_framework_scope_context(
+            legacy, domain, backend.get('selected_frameworks'), lang)
+        if _scope_added:
+            repairs.append('framework_selection:framework_scope_added')
     except Exception as _isms_err:  # noqa: BLE001
         repairs.append(f'framework_selection:isms_skipped:{_isms_err!s:.60}')
 
