@@ -25,8 +25,9 @@ _HEADER_KEYS = {
     'kpi_type': ('النوع', 'type'),
     'target': ('القيمة المستهدفة', 'المستهدف', 'target'),
     'formula': ('صيغة الاحتساب', 'الصيغة', 'formula'),
-    'source': ('مصدر البيانات', 'المصدر', 'مصدر', 'source'),
-    'frequency': ('التكرار', 'دورية', 'frequency'),
+    'source': ('مصدر البيانات', 'مصدر البيانات/الأداة', 'المصدر', 'مصدر',
+               'source'),
+    'frequency': ('التكرار', 'تواتر القياس', 'دورية', 'frequency'),
     'owner': ('المالك', 'المسؤول', 'owner'),
 }
 
@@ -51,6 +52,19 @@ def _usable(value: object) -> bool:
 def _usable_target(value: object) -> bool:
     v = str(value or '').strip()
     return _usable(v) and bool(re.search(r'\d', v)) and len(v) <= 80
+
+
+def _contradicts(row: Dict[str, str], family: str) -> bool:
+    """True when the row's formula measures something else than its name
+    (seen: a classification rate computed from encrypted data, a completion
+    rate computed from failed phishing tests)."""
+    name, formula = row.get('name') or '', row.get('formula') or ''
+    if family == 'data_classification' or (
+            'تصنيف' in name and 'تشفير' not in name):
+        if re.search(r'مشف|شفّ|تشفير', formula):
+            return True
+    failed = re.search(r'فشل|أخفق', formula)
+    return bool(failed) and not re.search(r'فشل|إخفاق|نقر', name)
 
 
 def _usable_formula(value: object, name: str) -> bool:
@@ -140,6 +154,8 @@ def merge_generated_kpis(
         if not fam:
             fam = canon_of.get(
                 resolve_kpi_canonical_family(row.get('name', '')) or '', '')
+        if _contradicts(row, fam):
+            continue
         if fam in registry:
             by_family.setdefault(fam, row)
         else:

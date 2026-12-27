@@ -110,6 +110,82 @@ def is_org_initiative(name: object) -> bool:
             or is_requirement_initiative(name))
 
 
+# Role names the AI leaves in English inside an Arabic document
+_ROLES_AR = (
+    (r'Cyber\s*security\s+Governance\s+(?:Lead|Manager|Officer)',
+     'مدير حوكمة الأمن السيبراني'),
+    (r'Data\s+Protection\s+(?:Lead|Manager|Officer)', 'مسؤول حماية البيانات'),
+    (r'(?:Chief\s+)?Compliance\s+(?:Lead|Manager|Officer)', 'مدير الامتثال'),
+    (r'(?:Third[- ]Party|Vendor)\s+Risk\s+(?:Lead|Manager|Officer)',
+     'مدير مخاطر الموردين'),
+    (r'Business\s+Continuity\s+(?:Lead|Manager|Officer)',
+     'مدير استمرارية الأعمال'),
+    (r'Vulnerability\s+(?:Management\s+)?(?:Lead|Manager|Officer)',
+     'مدير الثغرات'),
+    (r'Network\s+Security\s+(?:Lead|Manager|Officer)', 'مدير أمن الشبكات'),
+    (r'IT\s+(?:Lead|Manager|Director)', 'مدير تقنية المعلومات'),
+    (r'Risk\s+(?:Lead|Manager|Officer)', 'مدير المخاطر'),
+    (r'IAM(?:/PAM)?\s+(?:Lead|Manager)', 'مدير IAM/PAM'),
+    (r'SOC\s+(?:Lead|Manager)', 'مدير SOC'),
+    (r'CSIRT\s+(?:Lead|Manager)', 'قائد CSIRT'),
+)
+
+
+def arabic_role(text: object) -> str:
+    out = str(text or '')
+    for pat, role in _ROLES_AR:
+        out = re.sub(rf'\b{pat}\b', role, out, flags=re.I)
+    return out
+
+
+def _catalogue_steps(family: str, action: str, owner: str,
+                     in_place: bool) -> List[Dict[str, str]]:
+    """Guide of a catalogue gap: the steps of its own subject, or the steps
+    that extend a technology which is already in place."""
+    if in_place:
+        raw = (
+            ('حصر ما لا تغطيه القدرة القائمة من أنظمة وحسابات وبيانات',
+             owner, '1-2 شهر', 'قائمة معتمدة بما هو خارج التغطية'),
+            (action, owner, '2-6 أشهر', 'تغطية موسعة موثقة'),
+            ('قياس نسبة التغطية دورياً ومعالجة النقص', owner, 'ربع سنوي',
+             'تقرير تغطية'))
+    else:
+        from release_engine_v3.document_gap_links import GUIDE_FAMILY
+        from release_engine_v3.rel34_visible_output_quality import (
+            CYBER_GAP_ACTION_CATALOG,
+        )
+        raw = next((e['steps'] for e in CYBER_GAP_ACTION_CATALOG
+                    if GUIDE_FAMILY.get(e['key']) == family), ())
+    return [dict(zip(('action', 'owner', 'timeframe', 'output'), s))
+            for s in raw]
+
+
+def repeats_catalogue(name: str, challenges: str) -> bool:
+    """True when the catalogue roadmap already has the initiative that closes
+    this gap (a CISO, a SOC, a response team …) and the user did not state
+    the gap as a challenge of their own."""
+    fams = {f for f, pat in _ROADMAP_SUBJECT.items()
+            if re.search(pat, name, re.I)}
+    if not fams:
+        return False
+    words = {re.sub(r'^(?:و|ب|ل|ف)?(?:ال)?', '', w)
+             for w in re.findall(r'[\u0600-\u06FFA-Za-z]{4,}', name)}
+    said = {re.sub(r'^(?:و|ب|ل|ف)?(?:ال)?', '', w)
+            for w in re.findall(r'[\u0600-\u06FFA-Za-z]{4,}', challenges)}
+    return len({w for w in words & said if len(w) > 2}) < 2
+
+
+_ROADMAP_SUBJECT = {
+    'ecc_governance': r'\bCISO\b|هيكل\s+(?:ال)?حوكمة',
+    'ecc_iam': r'\b(?:IAM|PAM|MFA)\b|إدارة\s+الهوي(?:ة|ات)\s+والوصول',
+    'ecc_soc': r'\b(?:SOC|SIEM)\b|مركز\s+العمليات\s+الأمنية',
+    'ecc_incident_response': r'\bCSIRT\b|فريق\s+(?:ال)?استجابة',
+    'ecc_vulnerability': r'(?:برنامج|إدارة)\s+(?:إدارة\s+)?الثغرات',
+    'dlp': r'\bDLP\b',
+    'data_classification': r'تصنيف\s+(?:وجرد\s+)?البيانات',
+}
+
+
 def _norm(text: object) -> str:
     return re.sub(r'\s+', ' ', re.sub(r'[*_`]', '', str(text or ''))).strip()
 
@@ -133,7 +209,7 @@ def _guides(text: str) -> List[Tuple[str, str, List[Dict[str, str]]]]:
         if i_step < 0 or i_action < 0 or not m:
             continue
         steps = [{'action': _norm(_get(r, i_action)),
-                  'owner': _norm(_get(r, _col(hdr, _OWNER))),
+                  'owner': arabic_role(_norm(_get(r, _col(hdr, _OWNER)))),
                   'timeframe': _norm(_get(r, _col(hdr, _TIME))),
                   'output': _norm(_get(r, _col(hdr, _RESULT)))}
                  for r in rows if _get(r, i_action)]
@@ -233,6 +309,9 @@ def merge_generated_gaps(
         if fam in covered:
             continue
         spec = registry[fam]
+        steps = _catalogue_steps(
+            fam, _IN_PLACE[domain][fam][2] if fam in in_place else '',
+            spec['owner'], fam in in_place)
         if fam in in_place:
             _pat, name, action = _IN_PLACE[domain][fam]
             spec = dict(spec, gap_label=name, description=action,
@@ -241,8 +320,9 @@ def merge_generated_gaps(
             'name': spec['gap_label'], 'description': spec['description'],
             'priority': spec['priority'], 'status': spec['status'],
             'family': fam, 'framework': spec['framework'],
-            'steps': [{'action': spec['treatment'], 'owner': spec['owner'],
-                       'timeframe': '6-12 شهراً',
-                       'output': f'إغلاق فجوة {spec["gap_label"]}'}],
+            'steps': steps or [{
+                'action': spec['treatment'], 'owner': spec['owner'],
+                'timeframe': '6-12 شهراً',
+                'output': f'إغلاق فجوة {spec["gap_label"]}'}],
             'specific': False})
     return out

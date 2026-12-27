@@ -748,7 +748,7 @@ def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
         _compact_roadmap_cell(cells[0], lang, max_len=48),
         _compact_roadmap_cell(cells[1], lang, max_len=24),
         _compact_roadmap_cell(cells[2], lang, strip_dcc_clauses=strip),
-        _compact_roadmap_cell(cells[3], lang, max_len=24,
+        _compact_roadmap_cell(cells[3], lang, max_len=36,
                               strip_dcc_clauses=False),
         _compact_roadmap_cell(cells[4], lang, strip_dcc_clauses=strip),
         cells[5],
@@ -6696,13 +6696,32 @@ def _domain_exec_risk_defaults(domain: str, lang: str = 'ar') -> Tuple[str, ...]
     return catalogs[0] if lang == 'ar' else catalogs[1]
 
 
+def _organisation_priorities(
+        content_sections: Dict[str, str], limit: int = 3) -> List[str]:
+    """Roadmap initiatives that close a gap of the organisation itself."""
+    from release_engine_v3.generated_gaps import ORG_INITIATIVE_PREFIX
+    prefix = ORG_INITIATIVE_PREFIX.strip()
+    out: List[str] = []
+    for tbl in parse_markdown_tables(
+            (content_sections or {}).get('roadmap', '') or ''):
+        for r in tbl[1:]:
+            for c in r:
+                c = str(c).strip()
+                if c.startswith(prefix) and c not in out:
+                    out.append(c)
+    return out[:limit]
+
+
 def _derive_executive_priorities(
         content_sections: Dict[str, str],
         metadata: Dict[str, Any],
         lang: str = 'ar') -> List[str]:
     """PR-CY57 — fill executive-summary priorities from themes, roadmap, pillars."""
     seen: set = set()
-    out: List[str] = []
+    # The first initiatives of the organisation itself lead the list; the
+    # fixed themes used to fill all five places in every document.
+    out: List[str] = _organisation_priorities(content_sections)
+    seen.update(out)
     for t in (metadata or {}).get('mandatory_themes', []):
         label = prcy47_fix_ar_fragments(str(t).strip())
         if label and label not in seen:

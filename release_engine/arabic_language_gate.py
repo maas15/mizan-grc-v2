@@ -161,6 +161,10 @@ def _apply_glue_split(text: str) -> str:
         if whole in _GLUE_PROTECTED_WORDS or any(
                 w in whole for w in _GLUE_PROTECTED_WORDS):
             return m.group(0)
+        # «ال» or «لل» alone is the start of a word (المعزولة، للمعاملات),
+        # not a word with a preposition glued to its end.
+        if re.fullmatch(r'[وفبك]{0,2}(?:ال|لل)', g1):
+            return m.group(0)
         if g2 == 'من' and m.end() < len(text) and text[m.end()] == 'ع':
             if g1 == 'ل' or (g1.endswith('ل') and len(g1) <= 2):
                 return m.group(0)

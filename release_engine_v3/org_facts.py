@@ -22,6 +22,17 @@ def _text(value: Any) -> str:
     return '' if text.lower() in _EMPTY else text
 
 
+def whole_sentences(value: Any, limit: int = 900) -> str:
+    """The text on one line, shortened after a sentence or a word, without
+    its closing full stop. It used to be cut in the middle of a word."""
+    text = re.sub(r'\s+', ' ', str(value or '')).strip()
+    if len(text) > limit:
+        cut = text[:limit]
+        end = max(cut.rfind(m) for m in ('. ', '؛ ', '؟ '))
+        text = cut[:end] if end > limit // 2 else cut.rsplit(' ', 1)[0]
+    return text.rstrip(' .،؛')
+
+
 def _items(value: Any) -> Iterable[str]:
     if isinstance(value, str):
         value = re.split(r'[,،;\n]', value)

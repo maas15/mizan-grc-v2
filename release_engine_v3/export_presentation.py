@@ -231,7 +231,8 @@ def number_gap_guides(tables: Iterable[Dict[str, Any]],
 _KPI_NUM_RE = re.compile(r'(?:رقم|No\.?|#)\s*(\d+)', re.I)
 _LEAD_THRESHOLD_RE = re.compile(
     r'^\s*(?:[≤≥<>]=?|لا يتجاوز|لا يقل عن|أقل من|أكثر من)\s*[\d٠-٩]+(?:[.,٫][\d٠-٩]+)?\s*%?\s*'
-    r'(?:دقيقة|دقائق|ساعة|ساعات|يوم|أيام|minutes?|hours?|days?)?\s*')
+    r'(?:دقيقة|دقائق|ساعة|ساعات|يوم|أيام|minutes?|hours?|days?)?\s*'
+    r'(?:\([^)]*\)\s*)?')
 
 
 def align_kpi_guide_thresholds(guide_tables: Iterable[Dict[str, Any]],
@@ -629,8 +630,17 @@ def polish_export_blocks(blocks: Dict[str, Any],
                     gap_names = [str(r[1]) for r in (t.get('rows') or [])
                                  if len(r) > 1]
         if appx.get('gap_action_tables'):
+            from release_engine_v3.document_gap_links import match_gap_guides
             appx['gap_action_tables'] = number_gap_guides(
-                appx['gap_action_tables'], gap_names)
+                match_gap_guides(appx['gap_action_tables'], gap_names),
+                gap_names)
+            _tm = out.get('traceability_matrix')
+            if isinstance(_tm, dict) and _tm.get('split_tables'):
+                from release_engine_v3.document_gap_links import trace_tables
+                out['traceability_matrix'] = dict(
+                    _tm, split_tables=trace_tables(
+                        _tm['split_tables'], out.get('gap_analysis'),
+                        next((out[k] for k in out if 'roadmap' in k), None)))
         targets: Dict[str, str] = {}
         for t in ((out.get('kpi_kri_framework') or {}).get('tables') or []):
             if isinstance(t, dict) and t.get('schema') == 'kpi_main':

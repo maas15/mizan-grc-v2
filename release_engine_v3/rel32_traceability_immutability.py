@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from release_engine.traceability_substance_model import (
     TRACE_CANONICAL_REGISTRY,
     _parse_trace_rows,
+    document_gap_of_family,
 )
 from release_engine_v3.rel32_docx_traceability_evidence import (
     evaluate_docx_traceability_evidence,
@@ -64,6 +65,8 @@ def _route_mutations(
         if not actual_gap:
             continue
         if expected_gap in actual_gap or actual_gap == expected_gap:
+            continue
+        if document_gap_of_family(canon.get('family', ''), actual_gap):
             continue
         if (
                 cap == _SENSITIVE['capability']

@@ -489,7 +489,8 @@ def _build_gaps_section(
             st['timeframe'], st['output'])
             for n, st in enumerate(row['steps'], 1))
     parts.append('')
-    guided = max(5, sum(1 for r in rows if r['specific']))
+    # a guide for every gap when the table is the organisation's own
+    guided = len(rows) if any(r['specific'] for r in rows) else 5
     for i, row in enumerate(rows[:guided], 1):
         parts.append(f'#### دليل تطبيق الفجوة {i}: {row["name"]}')
         parts.append(
@@ -537,12 +538,14 @@ def _build_roadmap_section(
         org_gaps: Sequence[Dict[str, str]] = (),
 ) -> Tuple[str, Tuple[RoadmapRow, ...]]:
     """Build roadmap from domain registry — never cyber fallback for data."""
-    _ = ai_roadmap
+    from release_engine_v3 import org_facts
     from release_engine_v3.rel32_registries import (
         resolve_roadmap_families,
         resolve_roadmap_family_registry,
     )
-    from release_engine_v3.generated_gaps import org_initiative
+    from release_engine_v3.generated_gaps import (
+        ORG_INITIATIVE_PREFIX, org_initiative, repeats_catalogue,
+    )
     families = resolve_roadmap_families(domain)
     registry = resolve_roadmap_family_registry(domain)
     parts = [_heading_line('roadmap'), '']
@@ -561,7 +564,18 @@ def _build_roadmap_section(
     first = {f: tuple(registry.get(f) or ()) for f in families}
     phases = {str(c[0])[:9]: c for c in reversed(list(first.values()))
               if len(c) >= 6}
+    facts = org_facts.current()
+    # A saved document compiled again (no user input at hand) keeps the
+    # initiatives it was saved with.
+    saved = facts is None and ORG_INITIATIVE_PREFIX.strip() in (
+        ai_roadmap or '')
     for gap in org_gaps:
+        if saved:
+            if org_initiative(gap['name']) not in ai_roadmap:
+                continue
+        elif facts and repeats_catalogue(
+                gap['name'], str(facts.get('challenges') or '')):
+            continue
         urgent = gap['priority'] in ('حرجة', 'عالية')
         cat = phases.get('المرحلة 1' if urgent else 'المرحلة 2')
         if cat:
