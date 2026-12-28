@@ -271,6 +271,51 @@ def align_kpi_guide_thresholds(guide_tables: Iterable[Dict[str, Any]],
     return out
 
 
+def _is_leak_count(name: str, formula: str) -> bool:
+    return 'حوادث تسرب' in name and not re.search(r'[÷/×]', formula)
+
+
+LEAK_GUIDE_AR = {
+    'method': 'حصر حوادث تسرب البيانات الحرجة المسجلة خلال الفترة',
+    'evidence': 'سجل حوادث DLP وتقارير التحقيق في الحوادث',
+    'interpret': 'يحقق الحد المستهدف',
+}
+
+
+def align_guide_steps(guides: Iterable[Dict[str, Any]],
+                      kpi_rows: Iterable[List[Any]]) -> List[Dict[str, Any]]:
+    """Guide steps that describe another indicator than the table's row.
+
+    * the number of leak incidents was assessed by "evaluating compliance
+      with the reference frameworks", the steps of the coverage ratio the
+      row held before it was renamed;
+    * the tool of the formula step is the data source of the table."""
+    by_num = {str(r[0]).strip(): [str(c).strip() for c in r]
+              for r in (kpi_rows or []) if len(r) > 5}
+    out = []
+    for g in guides or []:
+        m = (_KPI_NUM_RE.search(str(g.get('title') or ''))
+             if isinstance(g, dict) else None)
+        ref = by_num.get(m.group(1)) if m else None
+        rows = [list(r) for r in (g.get('rows') or [])] if ref else []
+        at = next((i for i, r in enumerate(rows)
+                   if len(r) > 4 and _GUIDE_FORMULA_RE.match(str(r[1]))), -1)
+        if at < 0:
+            out.append(g)
+            continue
+        old_tool = str(rows[at][2]).strip()
+        if ref[5] and old_tool != ref[5]:
+            for r in rows:
+                if len(r) > 2 and str(r[2]).strip() == old_tool:
+                    r[2] = ref[5]
+        if _is_leak_count(ref[1], ref[4]) and at == 1 and len(rows) == 3:
+            rows[0][1] = LEAK_GUIDE_AR['method']
+            rows[0][4] = LEAK_GUIDE_AR['evidence']
+            rows[2][1] = f"تسجيل {ref[3]} {LEAK_GUIDE_AR['interpret']}"
+        out.append(dict(g, rows=rows))
+    return out
+
+
 # --- 9. "label:\nbody" paragraphs ------------------------------------------
 
 def join_label_line(paragraph: object) -> str:
@@ -647,6 +692,13 @@ def polish_export_blocks(blocks: Dict[str, Any],
                 for r in (t.get('rows') or []):
                     if len(r) > 3:
                         targets[str(r[0]).strip()] = str(r[3]).strip()
+        if appx.get('kpi_guide_tables') and ar:
+            appx['kpi_guide_tables'] = align_guide_steps(
+                appx['kpi_guide_tables'],
+                [r for t in ((out.get('kpi_kri_framework') or {})
+                             .get('tables') or [])
+                 if isinstance(t, dict) and t.get('schema') == 'kpi_main'
+                 for r in (t.get('rows') or [])])
         if appx.get('kpi_guide_tables') and targets:
             appx['kpi_guide_tables'] = align_kpi_guide_thresholds(
                 appx['kpi_guide_tables'], targets)
