@@ -34,6 +34,29 @@ def own_kpi_section(content: str, frozen_kpis: str,
                    r.source, r.frequency, r.owner] for r in rows]
 
 
+def _with_own_tree_hash(blob: Dict[str, Any]) -> Dict[str, Any]:
+    """The copy with the render tree hash of what it now contains.
+
+    The stored hash describes the catalogue table. A second export in the
+    same process compares its file with that hash, so with the old value
+    Word followed by PDF was refused."""
+    from release_engine_v3.rel32_frozen_artifact_persist import (
+        final_document_artifact_from_dict,
+    )
+    from release_engine_v3.render_tree import build_render_tree
+    art = dict(blob['artifact'])
+    tree = build_render_tree(
+        final_document_artifact_from_dict(art)).render_tree_hash
+    art['render_tree_hash'] = tree
+    art['export_manifest'] = dict(
+        art.get('export_manifest') or {}, render_tree_hash=tree)
+    routes = dict(blob.get('route_equivalence') or {})
+    routes['generation'] = dict(
+        routes.get('generation') or {}, render_tree_hash=tree)
+    return dict(blob, artifact=art, rel3_render_tree_hash=tree,
+                route_equivalence=routes)
+
+
 def with_own_kpis(content_json: Dict[str, Any], sections: Dict[str, Any],
                   content: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Copies of the loaded record with the document's own indicators."""
@@ -58,8 +81,9 @@ def with_own_kpis(content_json: Dict[str, Any], sections: Dict[str, Any],
             narrative='\n'.join(ln for ln in text.split('\n')
                                 if not ln.lstrip().startswith('|')))
     new_art = dict(art, legacy_sections=legacy, canonical_sections=canon)
+    new_blob = _with_own_tree_hash(dict(blob, artifact=new_art))
     new_sections = dict(sections)
     if new_sections.get('kpis'):
         new_sections['kpis'] = text
     return (dict(content_json, **{
-        REL32_FROZEN_DB_KEY: dict(blob, artifact=new_art)}), new_sections)
+        REL32_FROZEN_DB_KEY: new_blob}), new_sections)
