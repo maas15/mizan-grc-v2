@@ -218,6 +218,37 @@ def _guides(text: str) -> List[Tuple[str, str, List[Dict[str, str]]]]:
     return out
 
 
+_WORD = re.compile(r'[\u0621-\u064aA-Za-z]{3,}')
+_VAGUE = {'غياب', 'ضعف', 'قصور', 'عدم', 'دون', 'بيانات', 'نظام', 'أنظمة',
+          'الأمن', 'السيبراني', 'السيبرانية', 'خطة', 'على', 'عند', 'إلى',
+          'إدارة', 'قدرات', 'ضوابط'}
+
+
+def _stems(text: str) -> set:
+    plain = re.sub(r'[\u064b-\u0652\u0640]', '', str(text or ''))
+    plain = re.sub('[أإآ]', 'ا', plain)
+    vague = {re.sub('[أإآ]', 'ا', w) for w in _VAGUE}
+    plain = re.sub(r'اجهزة', 'جهاز', plain)
+    return {re.sub(r'(?:ية|ات|ين|ون|ة|ي)$', '',
+                   re.sub(r'^(?:وال|بال|لل|ال)', '', w)).lower()
+            for w in _WORD.findall(plain) if w not in vague}
+
+
+def closing_output(name: str, outputs: Sequence[str]) -> str:
+    """The output that shows the gap ``name`` is closed: the last step's when
+    it speaks of the gap (or no step does), else that of the step after the
+    first (which only takes stock) that shares most words with the gap."""
+    outs = [str(o or '').strip() for o in outputs]
+    outs = [o for o in outs[1:] if o] or [o for o in outs if o]
+    if not outs:
+        return ''
+    subject = _stems(name)
+    shared = [len(subject & _stems(o)) for o in outs]
+    if shared[-1] or not any(shared):
+        return outs[-1]
+    return outs[shared.index(max(shared))]
+
+
 def parse_generated_gaps(text: str) -> List[Dict[str, Any]]:
     """Rows of the gap table of ``text`` with their guide steps."""
     guides = _guides(text)

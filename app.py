@@ -11369,7 +11369,9 @@ def _build_executive_summary_block(content_sections, metadata, selected_fws_keys
             lead = (
                 f"تُقدّم هذه الوثيقة استراتيجية {domain} المُعدّة لـ{org} "
                 f"(القطاع: {sector})، مبنيةً على تحليل تشخيصي كامل ومُواءَمة "
-                f"مع {fw_count} من الأطر المرجعية المختارة: {fw_disp}."
+                + (f"مع الإطار المرجعي المختار: {fw_disp}." if fw_count == 1
+                   else f"مع {fw_count} من الأطر المرجعية المختارة: "
+                        f"{fw_disp}.")
             )
         else:
             lead = (
@@ -11381,8 +11383,10 @@ def _build_executive_summary_block(content_sections, metadata, selected_fws_keys
             lead = (
                 f"This document presents the {domain} strategy prepared for "
                 f"{org} (sector: {sector}), built on a full diagnostic "
-                f"baseline and aligned to {fw_count} selected reference "
-                f"framework(s): {fw_disp}."
+                f"baseline and aligned to "
+                + (f"the selected reference framework: {fw_disp}."
+                   if fw_count == 1 else
+                   f"{fw_count} selected reference frameworks: {fw_disp}.")
             )
         else:
             lead = (
@@ -95601,9 +95605,10 @@ def build_rel33_erm_pdf_evidence_diag(
         text = '\n'.join(p.get_text() for p in _doc)
         diag['pdf_text_extract_source'] = 'pymupdf'
         try:
+            from release_engine_v3.pdf_tables import find_page_tables
             _tables = 0
             for _p in _doc:
-                _found = _p.find_tables()
+                _found = find_page_tables(_p)
                 _tables += len(getattr(_found, 'tables', []) or [])
             diag['structured_table_count'] = _tables
         except Exception:  # noqa: BLE001

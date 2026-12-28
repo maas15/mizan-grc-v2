@@ -538,8 +538,9 @@ def _gaps_of_the_organisation(
         domain: str,
 ) -> List[Dict[str, str]]:
     """Gap rows that are not from the catalogue, with the owner of their
-    first step and the output of their last one."""
-    from release_engine_v3.generated_gaps import _FAMILY_HINTS, in_place_names
+    first step and the output that closes them."""
+    from release_engine_v3.generated_gaps import (
+        _FAMILY_HINTS, closing_output, in_place_names)
     from release_engine_v3.rel32_registries import resolve_gap_family_registry
     code = normalize_domain_code(domain, default='')
     if code not in _FAMILY_HINTS:
@@ -553,7 +554,9 @@ def _gaps_of_the_organisation(
         if gap.gap_label in known or not steps:
             continue
         out.append({'name': gap.gap_label, 'priority': gap.priority,
-                    'owner': steps[0].owner, 'output': steps[-1].output})
+                    'owner': steps[0].owner,
+                    'output': closing_output(
+                        gap.gap_label, [t.output for t in steps])})
     return out
 
 

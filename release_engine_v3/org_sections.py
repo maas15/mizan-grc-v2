@@ -85,7 +85,8 @@ class OrgGap(NamedTuple):
 
     @property
     def output(self) -> str:
-        return self.steps[-1][2] if self.steps else ''
+        from release_engine_v3.generated_gaps import closing_output
+        return closing_output(self.name, [s[2] for s in self.steps])
 
 
 _JOINT = re.compile(
