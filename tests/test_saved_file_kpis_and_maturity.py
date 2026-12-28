@@ -59,6 +59,28 @@ def test_frozen_catalogue_gives_way_to_the_documents_indicators():
     assert again is new_cj
 
 
+def test_the_copys_hash_describes_what_it_now_contains():
+    # the export lock compares the second file (PDF after Word) with it
+    from release_engine_v3.rel32_frozen_artifact_persist import (
+        final_document_artifact_from_dict,
+    )
+    from release_engine_v3.render_tree import build_render_tree
+    cj, secs = _record()
+    blob = cj[REL32_FROZEN_DB_KEY]
+    blob['artifact'].update(render_tree_hash='old', canonical_hash='c')
+    blob.update(rel3_render_tree_hash='old', rel3_canonical_hash='c')
+    new = with_own_kpis(cj, secs, CONTENT)[0][REL32_FROZEN_DB_KEY]
+    art = new['artifact']
+    tree = build_render_tree(
+        final_document_artifact_from_dict(art)).render_tree_hash
+    assert tree and tree != 'old'
+    assert art['render_tree_hash'] == new['rel3_render_tree_hash'] == tree
+    assert art['export_manifest']['render_tree_hash'] == tree
+    assert new['route_equivalence']['generation']['render_tree_hash'] == tree
+    assert art['canonical_hash'] == new['rel3_canonical_hash'] == 'c'
+    assert blob['rel3_render_tree_hash'] == 'old'
+
+
 def test_record_without_a_table_or_frozen_copy_is_left_alone():
     cj, secs = _record()
     assert with_own_kpis(cj, secs, 'بلا جدول') == (cj, secs)
