@@ -11369,7 +11369,9 @@ def _build_executive_summary_block(content_sections, metadata, selected_fws_keys
             lead = (
                 f"تُقدّم هذه الوثيقة استراتيجية {domain} المُعدّة لـ{org} "
                 f"(القطاع: {sector})، مبنيةً على تحليل تشخيصي كامل ومُواءَمة "
-                f"مع {fw_count} من الأطر المرجعية المختارة: {fw_disp}."
+                + (f"مع الإطار المرجعي المختار: {fw_disp}." if fw_count == 1
+                   else f"مع {fw_count} من الأطر المرجعية المختارة: "
+                        f"{fw_disp}.")
             )
         else:
             lead = (
@@ -11381,8 +11383,10 @@ def _build_executive_summary_block(content_sections, metadata, selected_fws_keys
             lead = (
                 f"This document presents the {domain} strategy prepared for "
                 f"{org} (sector: {sector}), built on a full diagnostic "
-                f"baseline and aligned to {fw_count} selected reference "
-                f"framework(s): {fw_disp}."
+                f"baseline and aligned to "
+                + (f"the selected reference framework: {fw_disp}."
+                   if fw_count == 1 else
+                   f"{fw_count} selected reference frameworks: {fw_disp}.")
             )
         else:
             lead = (
@@ -20151,16 +20155,27 @@ def api_strategy_status(task_id):
                 _prev_secs = result.get('sections')
                 _prev_kpis = (_prev_secs.get('kpis') if isinstance(
                     _prev_secs, dict) else '') or ''
-                _prev_new = (_kpi_section_of_viewer(result.get('strategy_id'))
-                             if _prev_kpis else '')
-                _prev_new = _prev_new or kpi_section_as_exported(
-                    _prev_kpis, _prev_sel)
+                _prev_new = kpi_section_as_exported(_prev_kpis, _prev_sel)
                 if _prev_new != _prev_kpis:
                     _prev_secs = {**_prev_secs, 'kpis': _prev_new}
                     result = {
                         **result, 'sections': _prev_secs,
                         'content_json': _sections_to_json(
                             _prev_secs, domain=_prev_dom_raw, lang='ar',
+                            title=str((result.get('content_json') or {}).get(
+                                'title') or '') if isinstance(
+                                result.get('content_json'), dict) else '')}
+            if isinstance(result, dict) and result.get('strategy_id'):
+                _prev_secs = _sections_as_viewer(
+                    result['strategy_id'], result.get('sections'))
+                if _prev_secs and _prev_secs != result.get('sections'):
+                    result = {
+                        **result, 'sections': _prev_secs,
+                        'content_json': _sections_to_json(
+                            _prev_secs, domain=_prev_dom_raw,
+                            lang=('en' if re.search(
+                                r'(?m)^##[^\n]*Vision',
+                                str(_prev_secs.get('vision') or '')) else 'ar'),
                             title=str((result.get('content_json') or {}).get(
                                 'title') or '') if isinstance(
                                 result.get('content_json'), dict) else '')}
@@ -20660,6 +20675,15 @@ def api_strategy_latest():
                     'language': _row_language,
                 }), 422
             _sj = _bound_latest.get('sections') or _sj
+            _shown = _sections_as_viewer(_row_id, _sj)
+            if _shown != _sj:
+                _sj = _shown
+                _cj = _sections_to_json(
+                    _sj, domain=_row_domain,
+                    lang='en' if str(_row_language or 'ar').startswith('en')
+                    else 'ar',
+                    title=str((_cj or {}).get('title') or '')
+                    if isinstance(_cj, dict) else '')
         except Exception as _rel36_latest_e:  # noqa: BLE001
             print(f'[REL36] latest bind failed (non-fatal): {_rel36_latest_e}',
                   flush=True)
@@ -32294,6 +32318,15 @@ def _apply_rel36_18_ai_sdaia_kpi_synth(
     Runs after REL36.17 and immediately before unchanged
     ``synthesize_kpi_depth``. Does not mark that gate passed.
     """
+    # This wrapper runs at every final repair point of every domain, so the
+    # confidence factors are graded here for documents the Arabic cyber
+    # compiler does not write.
+    try:
+        from release_engine_v3 import confidence_basis, org_facts
+        confidence_basis.grade_section(
+            sections, org_facts.current() or {}, lang)
+    except Exception:  # noqa: BLE001 — never skip the later gate
+        pass
     try:
         from release_engine_v3.rel36_18_ai_sdaia_kpi_synth import (
             apply_rel36_18_ai_sdaia_kpi_synth,
@@ -60017,7 +60050,7 @@ def ai_repair_strategy_section(
         prompt = (
             f"أنت خبير استراتيجي متخصص في مجال \"{domain_display}\". "
             f"المنظمة: {org_name}. القطاع: {sector}. "
-            f"مستوى النضج: {maturity or 'مبدئي'}. "
+            f"مستوى النضج: {maturity or 'ابتدائي'}. "
             f"وضع التوليد: {generation_mode}. "
             f"الأطر المختارة: {', '.join(fws) if fws else '— لم تُحدد —'}.\n\n"
             f"{schema_block}\n\n"
@@ -63259,6 +63292,7 @@ def api_generate_strategy():
             additional_tech=_model_additional_tech, size=_model_size,
             budget=budget, maturity=maturity,
             org_name=data.get('org_name'),
+            structure=data.get('org_structure'),
             frameworks=data.get('frameworks') or [])
         tech_list = ', '.join(technologies) if technologies else 'None specified'
         # Include additional_tech in the visible tech list for the LLM
@@ -82608,20 +82642,23 @@ def _strategy_display_content(content, row):
     return text
 
 
-def _kpi_section_of_viewer(strategy_id):
-    """The KPI section of a saved Arabic strategy as the viewer shows it, so
-    the page right after generation states the same indicators and targets as
-    the viewer and the exported files. Empty when there is none."""
+def _sections_as_viewer(strategy_id, sections):
+    """``sections`` with the text the viewer shows for the saved strategy, so
+    the page right after generation says what the viewer and the exported
+    files say. Sections the saved text does not have stay as they are."""
+    if not isinstance(sections, dict):
+        return sections
     try:
         row = get_db().execute('SELECT * FROM strategies WHERE id = ?',
                                (int(strategy_id or 0),)).fetchone()
-        if not row or not str(row['language'] or 'ar').startswith('ar'):
-            return ''
-        from release_engine_v3.display_parity import kpi_section_text
-        return kpi_section_text(
-            _strategy_display_content(row['content'], row))
+        if not row:
+            return sections
+        from release_engine_v3.display_parity import sections_of
+        shown = sections_of(_strategy_display_content(row['content'], row))
+        return {k: (shown.get(k) or v) if v else v
+                for k, v in sections.items()}
     except Exception:  # noqa: BLE001
-        return ''
+        return sections
 
 
 def _fill_saved_strategy_export_context(data):
@@ -95601,9 +95638,10 @@ def build_rel33_erm_pdf_evidence_diag(
         text = '\n'.join(p.get_text() for p in _doc)
         diag['pdf_text_extract_source'] = 'pymupdf'
         try:
+            from release_engine_v3.pdf_tables import find_page_tables
             _tables = 0
             for _p in _doc:
-                _found = _p.find_tables()
+                _found = find_page_tables(_p)
                 _tables += len(getattr(_found, 'tables', []) or [])
             diag['structured_table_count'] = _tables
         except Exception:  # noqa: BLE001

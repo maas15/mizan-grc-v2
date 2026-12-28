@@ -42,13 +42,15 @@ def _items(value: Any) -> Iterable[str]:
 def build(*, challenges: Any = '', technologies: Any = (),
           additional_tech: Any = (), size: Any = '',
           budget: Any = '', frameworks: Any = (),
-          maturity: Any = '', org_name: Any = '') -> Dict[str, Any]:
+          maturity: Any = '', org_name: Any = '',
+          structure: Any = '') -> Dict[str, Any]:
     return {'challenges': _text(challenges)[:_MAX_CHALLENGES],
             'technologies': _items(list(_items(technologies))
                                    + list(_items(additional_tech))),
             'frameworks': [t for t in map(_text, frameworks or []) if t],
             'maturity': _text(maturity),
             'org_name': _text(org_name),
+            'structure': str(structure or '').strip(),
             'size': _text(size), 'budget': _text(budget)}
 
 

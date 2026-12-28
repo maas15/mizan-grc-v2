@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict, List, Optional
 
@@ -253,7 +254,23 @@ def _kpi_table_looks_like_main(rows: List[List[str]]) -> bool:
         for t in ('مدير', 'مؤشر', 'مالك', 'مصدر', 'التكرار'))
 
 
+_LAST_PDF_ROWS: Dict[str, List[List[str]]] = {}
+
+
 def _kpi_rows_from_pdf_tables(raw: bytes) -> List[List[str]]:
+    """The rows of ``_read_kpi_rows_from_pdf_tables``; the schema and the
+    owner checks of one export read the same file, so it is parsed once."""
+    global _LAST_PDF_ROWS
+    key = hashlib.sha256(raw or b'').hexdigest()
+    rows = _LAST_PDF_ROWS.get(key)
+    if rows is None:
+        rows = _read_kpi_rows_from_pdf_tables(raw)
+        if rows:      # a file that gave nothing is read again
+            _LAST_PDF_ROWS = {key: rows}
+    return [list(r) for r in rows]
+
+
+def _read_kpi_rows_from_pdf_tables(raw: bytes) -> List[List[str]]:
     """Aggregate canonical 8-column KPI data rows across all PDF pages.
 
     Aggregating across pages fixes the case where a dense KPI table spans a
@@ -264,6 +281,7 @@ def _kpi_rows_from_pdf_tables(raw: bytes) -> List[List[str]]:
         arabic_token_present,
         normalize_arabic_loose,
     )
+    from release_engine_v3.pdf_tables import find_page_tables
     expected_ar = list(REL32_KPI_MAIN_EXPECTED_SCHEMA_AR)
     expected_en = list(REL32_KPI_MAIN_EXPECTED_SCHEMA_EN)
     expected = expected_ar
@@ -280,7 +298,7 @@ def _kpi_rows_from_pdf_tables(raw: bytes) -> List[List[str]]:
         return rows
     for page in doc:
         try:
-            found = page.find_tables()
+            found = find_page_tables(page)
             tables = found.tables if hasattr(found, 'tables') else list(found)
         except Exception:  # noqa: BLE001
             continue

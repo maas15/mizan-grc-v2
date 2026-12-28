@@ -6393,9 +6393,15 @@ def normalize_confidence_risk(
     factors = (CANONICAL_CONFIDENCE_FACTORS_AR if lang == 'ar' else
                CANONICAL_CONFIDENCE_FACTORS_EN)
     grade = str(min(5, max(1, round(score_val / 20))))
-    for fname, weight in factors:
+    # Documents graded from the user's inputs carry the grades in the text.
+    from release_engine_v3.confidence_basis import read as _read_grades
+    graded = _read_grades(section_text) or []
+    for i, (fname, weight) in enumerate(factors):
         w_pct = int(re.sub(r'\D', '', weight) or '0')
         contrib = f'{round(w_pct * score_val / 100, 1)}%'
+        if graded:
+            grade = str(graded[i].grade)
+            contrib = f'{graded[i].contribution}%'
         factor_rows.append([fname, weight, grade, contrib])
     return {
         'confidence_score': conf_score,

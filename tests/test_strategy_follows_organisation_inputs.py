@@ -192,11 +192,15 @@ def test_page_after_generation_shows_the_kpis_of_the_viewer():
         row = db.execute('SELECT * FROM strategies WHERE id = ?',
                          (cur.lastrowid,)).fetchone()
         shown = mizan._strategy_display_content(content, row)
-        kpis = mizan._kpi_section_of_viewer(cur.lastrowid)
+        secs = mizan._sections_as_viewer(
+            cur.lastrowid, {'vision': 'x', 'kpis': 'x', 'roadmap': 'kept'})
+        kpis = secs['kpis']
         db.rollback()
     assert kpis.startswith('## ') and kpis.strip() in shown
     assert 'أقل من 5%' in kpis
-    assert mizan._kpi_section_of_viewer(None) == ''
+    assert secs['vision'].strip() in shown and '12-18 شهراً' in secs['vision']
+    assert secs['roadmap'] == 'kept'      # not in the saved text
+    assert mizan._sections_as_viewer(None, {'kpis': 'x'}) == {'kpis': 'x'}
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='node is not installed')

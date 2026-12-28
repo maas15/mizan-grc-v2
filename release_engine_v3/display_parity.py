@@ -81,6 +81,26 @@ def kpi_section_text(text: str) -> str:
     return m.group(0).strip() + '\n' if m else ''
 
 
+_SECTION_WORDS = (
+    ('vision', r'الرؤية|Vision'), ('pillars', r'الركائز|Pillars'),
+    ('environment', r'البيئة|Environment'), ('gaps', r'الفجوات|Gap'),
+    ('roadmap', r'خارطة\s+الطريق|Roadmap'), ('kpis', r'مؤشرات|KPI|Indicators'),
+    ('confidence', r'الثقة|Confidence'))
+
+
+def sections_of(text: str) -> dict:
+    """The sections of a document by key, each with its heading."""
+    out = {}
+    for part in re.split(r'(?m)^(?=##[ \t])', str(text or '')):
+        head = part.split('\n', 1)[0]
+        key = next((k for k, words in _SECTION_WORDS
+                    if head.startswith('##') and re.search(words, head, re.I)),
+                   None)
+        if key and key not in out:
+            out[key] = re.sub(r'\n+-{3,}\s*\Z', '', part.strip()) + '\n'
+    return out
+
+
 def kpi_section_as_exported(text: str, selected: Iterable[Any]) -> str:
     """An Arabic cyber KPI table saved without its type or owner column.
 
@@ -116,7 +136,7 @@ def kpi_section_as_exported(text: str, selected: Iterable[Any]) -> str:
 def kpi_rows_as_exported(text: str, lang: str = 'ar',
                          domain: str = '') -> str:
     """Rows of the KPI table whose indicator the export renames are shown in
-    the exported form (name, type, target, formula)."""
+    the exported form (name, type, target, formula, source)."""
     try:
         import professional_strategy_render as psr
     except Exception:  # noqa: BLE001
@@ -140,19 +160,20 @@ def kpi_rows_as_exported(text: str, lang: str = 'ar',
         for k in range(a, b):
             c = _cells(lines[k])
             e = exported.get(c[0].strip()) if c else None
-            if len(c) < 8 or not e or len(e) < 5:
+            if len(c) < 8 or not e or len(e) < 6:
                 continue
             n, kt, t, f = (str(e[1]).strip(), str(e[2]).strip(),
                            str(e[3]).strip(), str(e[4]).strip())
             if n and n != c[1]:
-                renames.append((c[1], n, c[4], f, c[3], t))
-                c[1], c[2], c[3], c[4] = n, kt, t, f
+                src = str(e[5]).strip() or c[5]
+                renames.append((c[1], n, c[4], f, c[3], t, c[5], src))
+                c[1], c[2], c[3], c[4], c[5] = n, kt, t, f, src
                 lines[k] = _row(c)
         break
     if not renames:
         return text
     out = '\n'.join(lines)
-    for old_n, new_n, old_f, new_f, old_t, new_t in renames:
+    for old_n, new_n, old_f, new_f, old_t, new_t, old_s, new_s in renames:
         out = out.replace(old_n, new_n)
         fixed = []
         for ln in out.split('\n'):
@@ -161,6 +182,8 @@ def kpi_rows_as_exported(text: str, lang: str = 'ar',
                     ln = ln.replace(old_f, new_f)
                 if old_t and old_t != new_t:
                     ln = ln.replace(old_t, new_t)
+                if old_s and old_s != new_s:
+                    ln = ln.replace(f'| {old_s} |', f'| {new_s} |')
             fixed.append(ln)
         out = '\n'.join(fixed)
     return out
@@ -228,9 +251,77 @@ def kpi_guides_as_table(text: str) -> str:
     return text[:m.start()] + '\n'.join(lines) + text[m.end():]
 
 
+def objective_periods_as_exported(text: str) -> str:
+    """The saved objectives keep only the end of a period («18 شهر») where
+    the exported files give the whole of it («12-18 شهراً»)."""
+    from cyber_board_ready_prcy88 import (
+        PRCY88_SO_CATALOG_AR, _detect_so_family)
+    lines = str(text or '').split('\n')
+    inside = False
+    for i, line in enumerate(lines):
+        cells = _cells(line) if line.strip().startswith('|') else []
+        if len(cells) != 5:
+            inside = False
+            continue
+        if cells[0] == '#':
+            inside = 'الهدف' in cells[1] and 'الإطار الزمني' in cells[4]
+            continue
+        if not inside or _is_rule(line):
+            continue
+        whole = (PRCY88_SO_CATALOG_AR.get(
+            _detect_so_family(cells[1])) or ('',) * 4)[3]
+        period = re.fullmatch(r'\d+-(\d+) (?:شهراً|أشهر)', whole)
+        shown = re.fullmatch(r'(\d+) (?:شهراً|شهر|أشهر)', cells[4])
+        if period and shown and period.group(1) == shown.group(1):
+            lines[i] = _row(cells[:4] + [whole])
+    return '\n'.join(lines)
+
+
+def with_table_rules(text: str) -> str:
+    """A saved table without the rule under its header (the risk register)
+    is printed by the viewer as lines of pipes; the rule is put back."""
+    out: List[str] = []
+    lines = str(text or '').split('\n')
+    for i, line in enumerate(lines):
+        out.append(line)
+        if (line.lstrip().startswith('|') and not _is_rule(line)
+                and not (i and lines[i - 1].lstrip().startswith('|'))
+                and i + 1 < len(lines)
+                and lines[i + 1].lstrip().startswith('|')
+                and not _is_rule(lines[i + 1])
+                and len(_cells(line)) == len(_cells(lines[i + 1])) > 1):
+            out.append('|' + '---|' * len(_cells(line)))
+    return '\n'.join(out)
+
+
+_PLAN_OWNER = re.compile(r'\s+—\s+(?:المالك|Owner):\s*[^|]*$')
+
+
+def risk_plans_without_owner(text: str) -> str:
+    """A catalogue plan ends with an owner of its own («— المالك: CISO») next
+    to an owner column that may name another; the files leave it out."""
+    lines = str(text or '').split('\n')
+    for h, first, end in _tables(lines):
+        hdr = _cells(lines[h])
+        plan = next((i for i, c in enumerate(hdr)
+                     if c in ('خطة المعالجة', 'Treatment Plan')), -1)
+        if plan < 0 or not {'المالك', 'Owner'} & set(hdr):
+            continue
+        for i in range(first, end):
+            cells = _cells(lines[i])
+            if len(cells) == len(hdr) and _PLAN_OWNER.search(cells[plan]):
+                cells[plan] = _PLAN_OWNER.sub('', cells[plan])
+                lines[i] = _row(cells)
+    return '\n'.join(lines)
+
+
 def display_as_exported(text: str, *, lang: str = 'ar', domain: str = '',
                         selected: Optional[Iterable[Any]] = None) -> str:
     out = str(text or '')
+    try:
+        out = with_table_rules(out)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         out = sort_roadmap_table(out)
     except Exception:  # noqa: BLE001
@@ -252,6 +343,12 @@ def display_as_exported(text: str, *, lang: str = 'ar', domain: str = '',
             out = kpi_rows_as_exported(out, lang, 'Cyber Security')
             if str(lang).startswith('ar'):
                 out = kpi_guides_as_table(out)
+                out = objective_periods_as_exported(out)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from release_engine_v3.confidence_basis import with_factor_table
+        out = risk_plans_without_owner(with_factor_table(out))
     except Exception:  # noqa: BLE001
         pass
     return out

@@ -538,8 +538,9 @@ def _gaps_of_the_organisation(
         domain: str,
 ) -> List[Dict[str, str]]:
     """Gap rows that are not from the catalogue, with the owner of their
-    first step and the output of their last one."""
-    from release_engine_v3.generated_gaps import _FAMILY_HINTS, in_place_names
+    first step and the output that closes them."""
+    from release_engine_v3.generated_gaps import (
+        _FAMILY_HINTS, closing_output, in_place_names)
     from release_engine_v3.rel32_registries import resolve_gap_family_registry
     code = normalize_domain_code(domain, default='')
     if code not in _FAMILY_HINTS:
@@ -553,7 +554,9 @@ def _gaps_of_the_organisation(
         if gap.gap_label in known or not steps:
             continue
         out.append({'name': gap.gap_label, 'priority': gap.priority,
-                    'owner': steps[0].owner, 'output': steps[-1].output})
+                    'owner': steps[0].owner,
+                    'output': closing_output(
+                        gap.gap_label, [t.output for t in steps])})
     return out
 
 
@@ -776,6 +779,7 @@ def _build_confidence_section(
         maturity_target: str = '',
         horizon_months: int = 18,
         org: Sequence[Any] = (),
+        grades: Optional[Sequence[Any]] = None,
 ) -> Tuple[str, Tuple[ConfidenceFactorRow, ...], Tuple[RiskRegisterRow, ...], str, str]:
     from release_engine.risk_treatment_model import (
         specific_risk_treatment_for_blob,
@@ -789,6 +793,16 @@ def _build_confidence_section(
     m = re.search(r'(\d{1,3})\s*%', ai_confidence or '')
     if m:
         score = f'{m.group(1)}%'
+    from release_engine_v3 import confidence_basis as _basis
+    if grades:
+        score = f'{_basis.total(grades)}%'
+        rationale = _basis.rationale(grades)
+    else:
+        # a saved document compiled again keeps the grades it was given
+        grades = _basis.read(ai_confidence)
+        if grades:
+            score = f'{_basis.total(grades)}%'
+            rationale = _basis.rationale_in(ai_confidence)
     score_val = int(re.sub(r'\D', '', score) or '76')
     factor_rows: List[ConfidenceFactorRow] = []
     parts = [_heading_line('confidence'), '']
@@ -830,6 +844,9 @@ def _build_confidence_section(
     for i, (fname, weight) in enumerate(CONFIDENCE_FACTOR_REGISTRY, 1):
         w_pct = int(re.sub(r'\D', '', weight) or '0')
         contrib = f'{round(w_pct * score_val / 100, 1)}%'
+        if grades:
+            grade = str(grades[i - 1].grade)
+            contrib = f'{grades[i - 1].contribution}%'
         desc = _factor_desc.get(fname, fname)
         importance = 'عالية' if w_pct >= 20 else 'متوسطة'
         factor_rows.append(ConfidenceFactorRow(fname, weight, grade, contrib))
@@ -977,6 +994,14 @@ def _document_from_sections(
                      or (_stated.group(1) if _stated else '')
                      or _maturity_cur)
     _maturity_tgt = str(metadata.get('maturity_target') or '')
+    _grades = None
+    if _facts.current() and not str(lang or 'ar').lower().startswith('en'):
+        from release_engine_v3 import confidence_basis as _basis
+        _grades = _basis.assess(
+            _facts.current(), gaps=gaps, plan_text=roadmap_text + gaps_text
+            + vision_text + pillars_text,
+            maturity=_normalize_maturity_level(_maturity_cur),
+            horizon_months=_horizon)
     conf_text, factors, risks, score, rationale = _build_confidence_section(
         sections.get('confidence', ''),
         lang=lang,
@@ -985,6 +1010,7 @@ def _document_from_sections(
         maturity_target=_maturity_tgt,
         horizon_months=_horizon,
         org=org,
+        grades=_grades,
     )
     from release_engine_v3.maturity_path import with_vision_target
     conf_text = with_vision_target(conf_text, vision_text)
