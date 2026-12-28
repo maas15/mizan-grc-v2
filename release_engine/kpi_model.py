@@ -244,6 +244,11 @@ def repair_kpi_canonical_families(
     lines, rows = _parse_kpi_rows(main_blob)
     dup_fams_before, dup_labels_before = _duplicate_kpi_families_from_rows(rows)
     typed = _kpi_table_uses_type_column(lines, rows)
+    # Some callers do not pass a domain. A table with the detection or the
+    # incident response time is the cyber table, whose CISO owner is correct.
+    ciso_may_own = cyber_registry_allowed or (not _dcode and any(
+        resolve_kpi_canonical_family(c[1] if len(c) > 1 else '')
+        in ('soc_mttd', 'incident_response_mttr') for c in rows))
 
     merged: Dict[str, Dict[str, str]] = {}
     dropped: List[str] = []
@@ -284,7 +289,7 @@ def repair_kpi_canonical_families(
             pass
         # REL3.3 — never stamp Cyber CISO as default owner on non-cyber KPIs.
         if (
-                not cyber_registry_allowed
+                not ciso_may_own
                 and (row.get('owner') or '').strip().upper() == 'CISO'):
             row['owner'] = {
                 'data': 'CDO',

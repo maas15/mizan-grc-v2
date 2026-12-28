@@ -74,6 +74,19 @@ def _usable_formula(value: object, name: str) -> bool:
     return v != str(name or '').strip()
 
 
+_PERIOD_RE = re.compile(
+    r'خلال\s+(\d+)\s*(ساعة|ساعات|يوماً|يوما|يوم|أيام|دقيقة|شهراً|شهر|أشهر)')
+
+
+def _name_with_target_period(name: str, target: str) -> str:
+    """One period per row: «… خلال 30 يوماً» with the target «≥ 95% خلال 72
+    ساعة» states two. The target is the commitment the objectives repeat."""
+    stated, wanted = _PERIOD_RE.search(name), _PERIOD_RE.search(target)
+    if not stated or not wanted or stated.groups() == wanted.groups():
+        return name
+    return name[:stated.start()] + wanted.group(0) + name[stated.end():]
+
+
 _VENDOR_RISK = ('أطراف ثالثة', 'الأطراف الثالثة', 'موردين', 'مخاطر المورد',
                 'third party', 'third-party', 'vendor risk')
 
@@ -107,6 +120,11 @@ def parse_generated_kpi_rows(text: str) -> List[Dict[str, str]]:
             if {'name', 'target', 'formula'} <= set(idx):
                 rows: List[Dict[str, str]] = []
                 j = i + 2
+                # Saved documents carry a blank line between the header and
+                # the rows. Reading the table as empty there made the export
+                # replace the organisation's indicators by the catalogue.
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
                 while j < len(lines) and lines[j].lstrip().startswith('|'):
                     c = _cells(lines[j])
                     row = {k: (c[p] if p < len(c) else '')
@@ -211,4 +229,6 @@ def merge_generated_kpis(
         })
         seen.add(name)
         kept += 1
+    for row in out:
+        row['name'] = _name_with_target_period(row['name'], row['target'])
     return out

@@ -151,3 +151,55 @@ def test_kpi_without_a_guide_gets_one_from_its_row():
     assert 'متوسط درجة مخاطر الموردين' in g['rows'][1][1]
     assert g['rows'][2][1].startswith('≤ 3')
     assert ensure_guide_for_every_kpi(blk, out, 'ar') == out
+
+
+OWN = ('معدل نجاح اختبارات استعادة النسخ الاحتياطي لنظام الملف الصحي '
+       'الإلكتروني')
+
+
+def _with_gap_after_header():
+    rows = ROWS + (
+        f'| 5 | {OWN} | KPI | ≥ 99% | عدد عمليات النسخ الناجحة / إجمالي '
+        'عمليات النسخ × 100 | منصة النسخ الاحتياطي | شهري | مدير استمرارية '
+        'الأعمال |\n')
+    return '## مؤشرات الأداء الرئيسية\n\n' + HDR + '\n' + rows
+
+
+def test_blank_line_after_the_header_does_not_empty_the_table():
+    _, rows, _ = comp._build_kpis_section(
+        _with_gap_after_header(), lang='ar', backend={},
+        domain='Cyber Security')
+    names = [r.name for r in rows]
+    assert OWN in names
+    assert 'معدل نجاح النسخ الاحتياطي والاستعادة' not in names
+    assert any(r.target == '≥ 80%' for r in rows)
+
+
+def test_name_and_target_state_one_period():
+    own = 'نسبة الثغرات الأمنية الحرجة المُعالَجة خلال 30 يوماً'
+    assert gk._name_with_target_period(own, '≥ 95% خلال 72 ساعة') == \
+        'نسبة الثغرات الأمنية الحرجة المُعالَجة خلال 72 ساعة'
+    assert gk._name_with_target_period(own, '≥ 95%') == own
+    assert gk._name_with_target_period(own, '≥ 95% خلال 30 يوماً') == own
+
+
+def test_ciso_stays_owner_when_the_caller_gives_no_domain():
+    from release_engine.kpi_model import repair_kpi_canonical_families
+    mttd = ('| 5 | متوسط زمن اكتشاف الحوادث الأمنية | KPI | < 4 ساعات | '
+            'مجموع الأزمنة / عدد الحوادث | SIEM / SOC | شهري | مدير SOC |\n')
+    out, _ = repair_kpi_canonical_families(
+        {'kpis': '## x\n\n' + HDR + ROWS + mttd}, lang='ar')
+    assert 'مالك المؤشر' not in out['kpis'] and '| CISO |' in out['kpis']
+    # a table that is not the cyber one still gets no CISO by default
+    out, _ = repair_kpi_canonical_families(
+        {'kpis': '## x\n\n' + HDR + ROWS}, lang='ar')
+    assert '| CISO |' not in out['kpis']
+
+
+def test_deliverable_of_an_own_gap_is_not_cut():
+    full = 'تقرير اختبار الاختراق مع إغلاق جميع الثغرات المكتشفة'
+    row = psr._compact_roadmap_row([
+        'المرحلة 1: تأسيس', '1-6 أشهر',
+        'إغلاق فجوة: عدم فصل شبكة الزوار عن الشبكة السريرية', 'مدير SOC',
+        full, 'NCA ECC'])
+    assert row[4] == full
