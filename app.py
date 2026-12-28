@@ -792,7 +792,7 @@ def ensure_strategy_task_terminal_state(task_id, error_message=None, *,
 
 def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
                                         retry_delay_seconds=1.0,
-                                        language=None):
+                                        language=None, after_id=None):
     """Look up the most recently saved strategy for user+domain with a
     small retry loop to absorb DB-commit races.
 
@@ -806,8 +806,13 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
     Same equivalence classes documented on ``find_active_strategy_task``.
     Unknown domain variants fall back to strict equality so legacy
     callers don't silently match unrelated rows.
+
+    ``after_id`` is the newest strategy id the user had when this
+    generation started. Rows up to it belong to earlier generations and
+    are never returned as the result of this one.
     """
     import time as _time_lsr
+    min_id = int(after_id or 0)
     target_code = _strategy_domain_canonical(domain)
     want_lang = ''
     try:
@@ -827,8 +832,9 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
                         'SELECT id, sections_json, content_json, content, '
                         'domain, language, document_title, created_at '
                         'FROM strategies WHERE user_id = ? AND domain = ? '
+                        'AND id > ? '
                         'ORDER BY created_at DESC LIMIT 1',
-                        (user_id, domain)
+                        (user_id, domain, min_id)
                     ).fetchone()
                 else:
                     # Canonical match: pull recent rows for this user and
@@ -840,9 +846,9 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
                     candidates = conn.execute(
                         'SELECT id, sections_json, content_json, content, '
                         'domain, language, document_title, created_at '
-                        'FROM strategies WHERE user_id = ? '
+                        'FROM strategies WHERE user_id = ? AND id > ? '
                         'ORDER BY created_at DESC LIMIT 50',
-                        (user_id,)
+                        (user_id, min_id)
                     ).fetchall()
                     row = None
                     for cand in candidates:
@@ -877,6 +883,15 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
           f"user={user_id} domain={domain!r} attempts={max_retries}",
           flush=True)
     return last_row, max_retries
+
+
+def newest_strategy_id(user_id):
+    """Newest strategy id this user has, 0 if none."""
+    with closing(get_db_direct()) as conn:
+        row = conn.execute(
+            'SELECT MAX(id) FROM strategies WHERE user_id = ?',
+            (user_id,)).fetchone()
+    return int((row[0] if row else 0) or 0)
 
 
 def run_ai_task(task_id, prompt, lang, content_type=None):
@@ -19645,10 +19660,14 @@ def api_generate_strategy_async():
         print(f"[STRATEGY-ASYNC] active_task_lookup_error: {_eat_err}",
               flush=True)
         _existing_tid = None
+    # Read before the task starts, so the page can tell this generation's
+    # document from the ones saved earlier.
+    _after_id = newest_strategy_id(user_id)
     if _existing_tid:
         print(f"[STRATEGY-ASYNC] active_task_reused user={user_id} "
               f"domain={domain!r} task={_existing_tid[:8]}", flush=True)
-        return jsonify({'task_id': _existing_tid, 'reused': True})
+        return jsonify({'task_id': _existing_tid, 'reused': True,
+                        'after_strategy_id': _after_id})
 
     create_background_task(task_id, user_id, domain)
 
@@ -19659,7 +19678,7 @@ def api_generate_strategy_async():
     ).start()
 
     print(f"[STRATEGY] task {task_id[:8]} started — domain={domain!r}", flush=True)
-    return jsonify({'task_id': task_id})
+    return jsonify({'task_id': task_id, 'after_strategy_id': _after_id})
 
 
 @app.route('/api/strategy-status/<task_id>')
@@ -19802,6 +19821,7 @@ def api_strategy_status(task_id):
             payload.setdefault('updated_at', _updated_at_val)
             payload.setdefault('elapsed_s', _elapsed_s)
             payload.setdefault('idle_s', _idle_s)
+            payload.setdefault('idle_threshold_s', IDLE_THRESHOLD_SECONDS)
             payload.setdefault('in_ai_call', _in_ai_call_bool)
             _attach_strategy_progress_fields(
                 payload,
@@ -20225,6 +20245,7 @@ def api_strategy_latest():
         row, attempts = ensure_latest_strategy_recoverable(
             session['user_id'], domain, max_retries=3, retry_delay_seconds=0.5,
             language=_latest_lang,
+            after_id=request.args.get('after_id', type=int),
         )
         if not row:
             # PR-CY12 Part A — do NOT return "No strategy found" while the

@@ -1839,6 +1839,12 @@ try{
   var IDLE_CEILING_S=180;
   var WALL_CEILING_S=1500;
   var tid=startData.task_id;var tries=0;
+  /* Newest strategy saved before this generation started: recovery must
+     never show that one, or an older one, as this generation's result. */
+  var afterStrategyId=startData.after_strategy_id;
+  if(startData.reused){
+    Toast.info(isRtl?'يوجد توليد سابق ما زال جارياً لهذا المجال، وستُعرض نتيجته هو. أعد الطلب بعد اكتماله لاستخدام مدخلاتك الجديدة.':'An earlier generation for this domain is still running and its result will be shown. Submit again after it finishes to use your new inputs.');
+  }
   /* Legacy maxTries kept ONLY as a defensive absolute ceiling far above
      WALL_CEILING_S/3s so a runaway poll loop can never spin forever even
      if the backend stops returning telemetry; not a generation timeout. */
@@ -1875,6 +1881,11 @@ try{
         Toast.error((isRtl?'خطأ: ':'Error: ')+ts.result.error);
         return;
       }
+      if(ts && ts.status==='done' && ts.result &&
+         (ts.result.sections || ts.result.content_json)){
+        _onStrategyResult(ts.result);
+        return;
+      }
       /* Step 2: no real error available — proceed with original recovery. */
       _doRecoveryFetch(reason);
     }).catch(function(){
@@ -1884,7 +1895,8 @@ try{
   }
 
   function _doRecoveryFetch(reason){
-    fetch('/api/strategy/latest?domain='+encodeURIComponent(data.domain)+'&lang='+encodeURIComponent(data.language||lang||''))
+    fetch('/api/strategy/latest?domain='+encodeURIComponent(data.domain)+'&lang='+encodeURIComponent(data.language||lang||'')+
+      (afterStrategyId==null?'':'&after_id='+encodeURIComponent(afterStrategyId)))
     .then(function(r){return r.json().catch(function(){return null;});})
     .then(function(d){
       /* PR-CY12 Part A — backend now distinguishes "no strategy at all"
@@ -2022,6 +2034,9 @@ try{
            hard try-count ceiling. */
         var _elapsed = (typeof s.elapsed_s === 'number') ? s.elapsed_s : null;
         var _idle    = (typeof s.idle_s    === 'number') ? s.idle_s    : null;
+        /* One AI call can be quiet for longer than IDLE_CEILING_S while the
+           backend still counts the task as healthy: follow its threshold. */
+        var _idleLimit = Math.max(IDLE_CEILING_S, s.idle_threshold_s||0);
         /* Wall-clock ceiling: hand off to /api/strategy/latest recovery,
            which tries to surface a real saved strategy before falling
            back to the generic timeout toast. */
@@ -2039,9 +2054,9 @@ try{
            extra status call so the backend has a chance to terminalize
            the task; surface the resulting error verbatim, or fall back
            to recovery if the task is still not terminal. */
-        if(_idle !== null && _idle >= IDLE_CEILING_S){
+        if(_idle !== null && _idle >= _idleLimit){
           console.warn('[STRATEGY-UI] poll_idle_ceiling task='+tid.slice(0,8)+
-                       ' idle_s='+_idle+' ceiling='+IDLE_CEILING_S+
+                       ' idle_s='+_idle+' ceiling='+_idleLimit+
                        ' issuing_terminalization_probe=true');
           fetch('/api/strategy-status/'+tid).then(function(rr){
             return rr.json().catch(function(){return null;});

@@ -780,14 +780,20 @@ def _compact_roadmap_row(row: List[str], lang: str = 'ar') -> List[str]:
             'phase': out[0], 'period': out[1], 'initiative': out[2],
             'owner': out[3], 'output': out[4], 'framework': out[5],
         }
-        markers = stamp_roadmap_family_markers(row_dict)
+        # The coverage markers belong to the catalogue rows. On a row that
+        # closes the organisation's own gap they only took the room of its
+        # deliverable, which then ended in the middle of a word.
+        markers = stamp_roadmap_family_markers(row_dict) if strip else ''
         if markers and markers not in str(out[4]):
             # Shrink body so final deliverable cell stays within density max;
             # never truncate the intact ``family:<id>`` marker itself.
             body = str(out[4] or '').strip()
             reserve = len(markers) + 1  # leading space
             max_body = max(8, ROADMAP_CELL_MAX_LEN - reserve)
-            body = _truncate_roadmap_text(body, max_body, lang)
+            if lang == 'ar':
+                body = _words_within(body, max_body)
+            else:
+                body = _truncate_roadmap_text(body, max_body, lang)
             out[4] = f'{body} {markers}'.strip()
             if len(out[4]) > ROADMAP_CELL_MAX_LEN:
                 # Last resort: markers alone (still intact family evidence).
@@ -4960,7 +4966,8 @@ def _apply_kpi_metric_family_spec(
         t = '0 حوادث حرجة' if ar else '0 critical incidents'
         f = ('عدد حوادث تسرب البيانات الحرجة خلال الفترة' if ar else
              'Count of critical data breach incidents in period')
-        s = ('منصة DLP / SIEM' if ar else 'DLP / SIEM platform')
+        s = _own_text(
+            s, 'منصة DLP / SIEM' if ar else 'DLP / SIEM platform')
     elif family == 'data_protection_encryption_dlp':
         kt = 'KPI'
         t = _own_pct_target(t, (
