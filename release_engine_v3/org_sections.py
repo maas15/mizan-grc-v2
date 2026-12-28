@@ -252,7 +252,9 @@ def risk_rows(catalogue: Sequence[Sequence[str]], org: Sequence[OrgGap]
     rows, themes = [], set()
     for g in own:
         first = _cut(g.steps[0][0], 90) if g.steps else 'تنفيذ خطة المعالجة'
-        last = (f' ثم {_cut(g.steps[-1][0], 80)}' if len(g.steps) > 1 else '')
+        closing = next((s for s in g.steps[1:] if s[2] == g.output),
+                       g.steps[-1] if len(g.steps) > 1 else None)
+        last = f' ثم {_cut(closing[0], 80)}' if closing else ''
         theme = _THEME[g.objective]
         themes.add(theme)
         plan = f'{first}{last}، ضمن {_LINK[g.objective]}'
