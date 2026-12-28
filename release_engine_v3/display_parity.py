@@ -166,6 +166,68 @@ def kpi_rows_as_exported(text: str, lang: str = 'ar',
     return out
 
 
+def _main_kpi_rows(lines: List[str]) -> List[List[str]]:
+    for h, a, b in _tables(lines):
+        hdr = _cells(lines[h])
+        if len(hdr) >= 8 and hdr[2] == 'النوع':
+            return [c for c in (_cells(ln) for ln in lines[a:b])
+                    if len(c) >= 8]
+    return []
+
+
+def kpi_guides_as_table(text: str) -> str:
+    """Each assessment guide states the name, formula, tool and target of
+    its row in the KPI table, by the same rules as the exported file.
+
+    Seen: the guide of the leak incidents count applied an encryption ratio,
+    and the guide of the phishing failure rate (< 5%) a success rate ≥ 85%."""
+    from release_engine_v3 import export_presentation as ep
+    m = _KPI_SECTION_RE.search(text)
+    if not m:
+        return text
+    lines = m.group(0).split('\n')
+    rows = _main_kpi_rows(lines)
+    if not rows:
+        return text
+    targets = {r[0]: r[3] for r in rows}
+    by_name = {r[1]: r for r in rows}
+    for h, a, b in list(_tables(lines)):
+        hdr = _cells(lines[h])
+        if hdr[0] == 'المؤشر' and 'تفسير النتيجة' in hdr:
+            # one line per indicator
+            col = {n: hdr.index(n) for n in (
+                'طريقة التقييم', 'دليل القبول', 'تفسير النتيجة') if n in hdr}
+            for k in range(a, b):
+                c = _cells(lines[k])
+                ref = by_name.get(c[0])
+                if not ref or len(c) != len(hdr) or len(col) != 3:
+                    continue
+                g = {'title': f'رقم {ref[0]}',
+                     'rows': [['1', c[col['تفسير النتيجة']]]]}
+                g = ep.align_kpi_guide_thresholds([g], targets)[0]
+                c[col['تفسير النتيجة']] = g['rows'][0][1]
+                if ep._is_leak_count(ref[1], ref[4]):
+                    c[col['طريقة التقييم']] = ep.LEAK_GUIDE_AR['method']
+                    c[col['دليل القبول']] = ep.LEAK_GUIDE_AR['evidence']
+                    c[col['تفسير النتيجة']] = (
+                        f"تسجيل {ref[3]} {ep.LEAK_GUIDE_AR['interpret']}")
+                lines[k] = _row(c)
+            continue
+        t = next((i for i in range(h - 1, max(h - 4, -1), -1)
+                  if lines[i].strip()), -1)
+        if t < 0 or not re.match(
+                r'#{3,4}\s+دليل تقييم المؤشر رقم\s*\d+', lines[t]):
+            continue
+        g = {'title': lines[t], 'rows': [_cells(x) for x in lines[a:b]]}
+        block = {'tables': [{'schema': 'kpi_main', 'rows': rows}]}
+        g = ep.reconcile_kpis(block, [g], 'ar')[1]
+        g = ep.align_guide_steps(g, rows)
+        g = ep.align_kpi_guide_thresholds(g, targets)[0]
+        lines[t] = g['title']
+        lines[a:b] = [_row([str(c) for c in r]) for r in g['rows']]
+    return text[:m.start()] + '\n'.join(lines) + text[m.end():]
+
+
 def display_as_exported(text: str, *, lang: str = 'ar', domain: str = '',
                         selected: Optional[Iterable[Any]] = None) -> str:
     out = str(text or '')
@@ -188,6 +250,8 @@ def display_as_exported(text: str, *, lang: str = 'ar', domain: str = '',
             if str(lang).startswith('ar'):
                 out = kpi_section_as_exported(out, selected or [])
             out = kpi_rows_as_exported(out, lang, 'Cyber Security')
+            if str(lang).startswith('ar'):
+                out = kpi_guides_as_table(out)
     except Exception:  # noqa: BLE001
         pass
     return out
