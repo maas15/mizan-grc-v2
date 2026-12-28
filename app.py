@@ -14489,6 +14489,13 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
             (content_sections or {}).get('gaps', ''), lang_n)
         if _cs_gap_summary:
             current_state_paras = [_cs_gap_summary]
+        # The section is titled "... and maturity level" and stated none.
+        from release_engine_v3.maturity_path import maturity_sentence
+        _cs_maturity = maturity_sentence(
+            (content_sections or {}).get('confidence', ''),
+            (content_sections or {}).get('vision', ''))
+        if _cs_maturity:
+            current_state_paras = [_cs_maturity] + list(current_state_paras)
     except Exception as _cs_err:  # noqa: BLE001
         print(f'[EXPORT-DIAG] current_state_gap_summary_skipped: {_cs_err}',
               flush=True)
@@ -39553,6 +39560,15 @@ def _load_sealed_strategy_export_bundle(artifact_id, user_id):
         _cm.setdefault('quality_gate_passed', True)
     _row_domain = _row['domain'] if 'domain' in _keys else ''
     _row_language = _row['language'] if 'language' in _keys else ''
+    if (_strategy_domain_canonical(_row_domain) == 'cyber'
+            and str(_row_language or '').lower().startswith('ar')):
+        try:
+            from release_engine_v3.saved_kpis import with_own_kpis
+            _cj_parsed, _sections = with_own_kpis(
+                _cj_parsed, _sections, _content or '')
+        except Exception as _own_err:  # noqa: BLE001
+            print(f'[EXPORT-DIAG] saved_own_kpis_skipped: {_own_err}',
+                  flush=True)
     if _row_domain:
         _cm.setdefault('domain', _row_domain)
     if _row_language:
@@ -82583,6 +82599,10 @@ def _strategy_display_content(content, row):
         # last: the rules above may add catalogue text of the domain
         if _proj is not None:
             text = _proj.text(text)
+        from release_engine_v3.maturity_path import (
+            document_with_vision_target,
+        )
+        text = document_with_vision_target(text)
     except Exception:  # noqa: BLE001
         pass
     return text

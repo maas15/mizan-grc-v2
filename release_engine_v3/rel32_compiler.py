@@ -986,6 +986,8 @@ def _document_from_sections(
         horizon_months=_horizon,
         org=org,
     )
+    from release_engine_v3.maturity_path import with_vision_target
+    conf_text = with_vision_target(conf_text, vision_text)
     gov_text, gov_roles = _build_governance_section(domain=domain)
     trace_text, trace_gaps, trace_inits = _build_traceability_section(
         lang=lang, domain=domain, backend=backend)
