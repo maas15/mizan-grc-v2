@@ -209,7 +209,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="{{ url_for('static', filename='js/vendor/marked-15.0.12.min.js') }}"></script>
 <script>
 /* Tab switching */
 document.querySelectorAll('.hist-tab').forEach(function(tab){
