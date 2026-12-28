@@ -945,11 +945,13 @@
 #awareness-quiz-content h3,#awareness-learn-content h2,#awareness-learn-content h3,#awareness-learn-content p,#awareness-learn-content span,#awareness-results-content h2,#awareness-results-content h3,#awareness-results-content p{color:var(--text-primary,#e2e8f0)}
 </style>
 
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="{{ url_for('static', filename='js/vendor/marked-15.0.12.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/strategy-renderer.js') }}?v={{ static_version }}"></script>
 <script>
 /* ═══ MARKED CONFIGURATION — Ensure GFM tables render properly ═══ */
-if(typeof marked.use === 'function'){
+if(typeof marked === 'undefined'){
+    console.error('Mizan GRC: marked.js is missing');
+} else if(typeof marked.use === 'function'){
     marked.use({gfm: true, breaks: false});
 } else if(typeof marked.setOptions === 'function'){
     marked.setOptions({gfm: true, breaks: false});

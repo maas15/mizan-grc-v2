@@ -670,7 +670,7 @@ function profileViewDoc(type, id) {
         var w=window.open('','_blank','width=900,height=700');
         var html='<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Document Preview</title>';
         html+='<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/default.min.css">';
-        html+='<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"><\/script>';
+        html+='<script src="{{ url_for('static', filename='js/vendor/marked-15.0.12.min.js') }}"><\/script>';
         html+='<style>body{font-family:Calibri,Arial,sans-serif;max-width:900px;margin:0 auto;padding:2rem;color:#1e293b;line-height:1.7}';
         html+='h1{font-size:1.6rem;color:#1B2A4A;border-bottom:3px solid #2E75B6;padding-bottom:.5rem}';
         html+='h2{font-size:1.2rem;color:#2E75B6;margin-top:2rem;padding-bottom:.3rem;border-bottom:2px solid rgba(46,117,182,.2)}';
