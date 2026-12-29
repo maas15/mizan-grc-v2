@@ -351,12 +351,12 @@ def risk_rules(lang):
     if str(lang or '').startswith('ar'):
         return '''
 ابدأ بعنوان الوثيقة في سطر يبدأ بعلامة #. سلّم التقييم: الاحتمالية من 1 إلى 5 والتأثير من 1 إلى 5، والدرجة حاصل ضربهما: 1–5 منخفض، 6–11 متوسط، 12–19 عالٍ، 20–25 حرج. استخدم هذا السلم وحده في الوثيقة كلها، واجعل كل درجة مساوية لحاصل الضرب فعلاً.
-اعتمد على وصف المستخدم للتهديد والأصل؛ وما تفترضه زيادةً على ذلك اكتبه صراحة تحت «الافتراضات». لا تكتب حوادث أو أرقاماً عن المنظمة لم يذكرها.
+اعتمد على وصف المستخدم للتهديد والأصل؛ وما تفترضه زيادةً على ذلك اكتبه صراحة تحت «الافتراضات». لا تكتب حوادث أو أرقاماً عن المنظمة لم يذكرها، ولا تخترع رقماً مرجعياً للوثيقة.
 أضف الدرجة المتبقية المتوقعة بعد المعالجة. رقّم الأقسام بالتسلسل. كل صف في الجدول بعدد أعمدة العنوان، ولا تستخدم الرمز | خارج الجداول.
 '''
     return '''
 Start with the document title on a line beginning with #. Rating scale: likelihood 1 to 5 and impact 1 to 5; the score is their product: 1-5 Low, 6-11 Medium, 12-19 High, 20-25 Critical. Use this scale only, and make every score equal the actual product.
-Rely on the user's description of the threat and asset; anything you assume beyond it goes under "Assumptions". State no incidents or figures about the organisation that the user did not give.
+Rely on the user's description of the threat and asset; anything you assume beyond it goes under "Assumptions". State no incidents or figures about the organisation that the user did not give, and invent no document reference number.
 Add the expected residual score after treatment. Number the sections in order. Every table row has as many cells as the header, and never use the | character outside tables.
 '''
 

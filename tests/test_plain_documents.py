@@ -374,3 +374,12 @@ def test_every_document_exports_in_every_domain(client, lang, domain, kind):
         # No strategy sections were added: cover, and the few written pages.
         assert 2 <= len(f) <= 5
         assert '**' not in ''.join(p.get_text() for p in f)
+
+
+def test_a_word_repair_does_not_touch_other_words():
+    from professional_strategy_render import prcy47_fix_ar_fragments as fix
+    for text in ('فتح إجراء الإنهاء في السجل', 'ناتج العملية', 'خلال مسؤول الوحدة',
+                 'مسؤول الالتزام', 'من خلال ناتج القياس'):
+        assert fix(text) == text
+    assert fix('جراء الإ') == 'الإجراء' and fix('| طوة الخ |') == '| الخطوة |'
+    assert fix('مسؤول ال |') == 'المسؤول |'

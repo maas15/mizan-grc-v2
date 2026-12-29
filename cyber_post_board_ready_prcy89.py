@@ -35,8 +35,8 @@ PRCY89_KPI_FAMILY_ORDER = (
 
 _KPI_MAIN_HDR_AR = (
     '| # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب |'
-    ' مصدر البيانات/الأداة | تواتر القياس |\n'
-    '|---|---|---|---|---|\n'
+    ' مصدر البيانات/الأداة | تواتر القياس | المالك |\n'
+    '|---|---|---|---|---|---|---|\n'
 )
 _KPI_FORMULA_HDR_AR = (
     '\n### صيغة الاحتساب\n\n'
@@ -607,13 +607,15 @@ def canonicalize_kpi_final_row_model(
         freq = row.get('frequency', 'شهري' if is_ar else 'Monthly')
         if is_ar:
             out.append(
-                '| {num} | {name} | {target} | {formula} | {source} | {freq} |'.format(
+                '| {num} | {name} | {target} | {formula} | {source} | '
+                '{freq} | {owner} |'.format(
                     num=row['num'],
                     name=row.get('name', ''),
                     target=row.get('target', '—'),
                     formula=row.get('formula', '—'),
                     source=row.get('source', '—'),
                     freq=freq,
+                    owner=row.get('owner') or 'CISO',
                 ))
         else:
             out.append(

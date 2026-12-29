@@ -281,7 +281,7 @@ def _build_per_kpi_guide_blocks(
                 f'| 2 | تطبيق صيغة الاحتساب: {row["formula"]} | '
                 f'{row["source"]} | {row["owner"]} | قيمة المؤشر |')
             parts.append(
-                f'| 3 | {defs["interpret"]} | — | {row["owner"]} | '
+                f'| 3 | {defs["interpret"]} | لوحة متابعة المؤشرات | {row["owner"]} | '
                 f'تقرير التقييم |')
         else:
             parts.append(f'#### KPI #{num} Assessment Guide: {name}')
@@ -296,7 +296,7 @@ def _build_per_kpi_guide_blocks(
                 f'| 2 | Apply formula: {row["formula"]} | '
                 f'{row["source"]} | {row["owner"]} | KPI value |')
             parts.append(
-                f'| 3 | {defs["interpret"]} | — | {row["owner"]} | '
+                f'| 3 | {defs["interpret"]} | KPI dashboard | {row["owner"]} | '
                 f'Assessment report |')
         parts.append('')
     return '\n'.join(parts)

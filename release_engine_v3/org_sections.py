@@ -7,12 +7,15 @@ challenges with their guides. The catalogue fills what the organisation's own
 gaps do not cover, within the limits the document checks require: one objective
 per capability family, three to five initiatives per pillar, six to eight
 risks. Nothing is invented: names, descriptions, owners and outputs come from
-the gap rows. Arabic cyber documents only.
+the gap rows. Arabic documents only; the subjects of the domains other than
+cyber are in ``domain_subjects``.
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Sequence, Tuple
+
+from release_engine_v3.domain_subjects import INITIATIVES, SUBJECTS, subject_of
 
 _RANK = {'حرجة': 0, 'عالية': 1, 'متوسطة': 2, 'منخفضة': 3}
 
@@ -118,7 +121,8 @@ def objective_family(name: str, gap_family: str = '') -> str:
 
 
 def organisation_gaps(gaps: Sequence[Any], treatments: Sequence[Any],
-                      registry: Dict[str, Dict[str, str]]) -> List[OrgGap]:
+                      registry: Dict[str, Dict[str, str]],
+                      domain: str = 'cyber') -> List[OrgGap]:
     """The gap rows that are not catalogue text, most urgent first. A row
     about a technology that is in place but incomplete is the organisation's."""
     known = {s['gap_label'] for s in registry.values()}
@@ -131,14 +135,16 @@ def organisation_gaps(gaps: Sequence[Any], treatments: Sequence[Any],
         # A gap that names a catalogue subject in passing («حسابات مشتركة»)
         # is placed by its own subject.
         out.append(OrgGap(g.gap_label, g.description, g.priority, g.family,
-                          objective_family(g.gap_label, g.family), steps))
+                          subject_of(g.gap_label, domain)[2]
+                          if domain in SUBJECTS
+                          else objective_family(g.gap_label, g.family), steps))
     return sorted(out, key=lambda g: _RANK.get(g.priority, 2))
 
 
 # --- objectives ------------------------------------------------------------
 
 def objective_rows(registry: Dict[str, Sequence[str]],
-                   org: Sequence[OrgGap]
+                   org: Sequence[OrgGap], domain: str = 'cyber'
                    ) -> List[Tuple[str, Tuple[str, str, str, str]]]:
     """(family, cells) per objective, the organisation's priorities first."""
     from cyber_board_ready_prcy88 import _detect_so_family
@@ -146,7 +152,11 @@ def objective_rows(registry: Dict[str, Sequence[str]],
     for pos, (fam, cat) in enumerate(registry.items()):
         own = [g for g in org if g.objective == fam]
         cells = tuple(cat[:4])
-        if own and fam in _LEAD:
+        if own and domain in SUBJECTS:
+            why = _cut(own[0].description, 105)
+            cells = (f'{cat[0]}، بدءاً بمعالجة «{_cut(own[0].name, 70)}»',
+                     cat[1], why if len(why) > 20 else cat[2], cat[3])
+        elif own and fam in _LEAD:
             lead = _LEAD[fam]
             if fam in _EXPAND and any(
                     g.family and _PARTIAL.search(g.name) for g in own):
@@ -172,14 +182,20 @@ def has_own_initiatives(pillars: object) -> bool:
     return f'| {OWN_INITIATIVE}' in str(pillars or '')
 
 
+def _pillar(gap: OrgGap, domain: str) -> int:
+    return (subject_of(gap.name, domain)[3] if domain in SUBJECTS
+            else _OBJECTIVE_TO_PILLAR[gap.objective])
+
+
 def pillar_rows(catalogue: Sequence[Sequence[Sequence[str]]],
-                org: Sequence[OrgGap]
+                org: Sequence[OrgGap], domain: str = 'cyber'
                 ) -> List[Tuple[str, List[Tuple[str, str, str, str]]]]:
     """(intro, rows) per pillar; an empty owner keeps the catalogue owner."""
     from release_engine.pillar_substance_model import _ENRICHED_OUTPUTS
+    covers = INITIATIVES.get(domain, _CATALOGUE_INITIATIVE)
     out = []
     for i, catalogue_rows in enumerate(catalogue):
-        own = [g for g in org if _OBJECTIVE_TO_PILLAR[g.objective] == i][:4]
+        own = [g for g in org if _pillar(g, domain) == i][:4]
         rows = []
         for g in own:
             # the exported tables show about 118 characters of a cell
@@ -201,14 +217,15 @@ def pillar_rows(catalogue: Sequence[Sequence[Sequence[str]]],
                          g.owner))
         covered = {g.family for g in own if g.family}
         rest = [r for r in catalogue_rows
-                if _CATALOGUE_INITIATIVE.get(r[0], '-') not in covered]
+                if covers.get(r[0], '-') not in covered]
         spare = [r for r in catalogue_rows if r not in rest]
         # a subject the own gaps cover returns only to reach the minimum
         for r in rest + spare:
             if len(rows) >= (3 if r in spare
                              else max(3, min(5, len(own) + 2))):
                 break
-            rows.append((r[0], r[1], _ENRICHED_OUTPUTS.get(r[2], r[2]), ''))
+            rows.append((r[0], r[1], _ENRICHED_OUTPUTS.get(r[2], r[2]),
+                         r[3] if len(r) > 3 else ''))
         intro = ''
         if own:
             intro = ('تركز هذه الركيزة على '
@@ -237,16 +254,33 @@ _LINK = {
     'governance_ciso': 'الامتثال والحوكمة',
     'compliance_ecc_dcc': 'الامتثال',
 }
+# the same for the other domains, by the theme of the risk
+_THEME_LINK = {
+    'compliance': 'برنامج الامتثال',
+    'data_protection': 'ضوابط الجودة والحماية',
+    'capabilities': 'بناء القدرات والتقييم الدوري',
+    'incident_response': 'المتابعة والاستجابة المبكرة',
+    'third_party': 'إدارة الموردين',
+    'resource_capacity': 'تنمية الكفاءات',
+    'awareness': 'برنامج التوعية والتغيير',
+    'operational_continuity': 'استمرارية الخدمات',
+}
 MAX_RISKS = 8
 
 
-def risk_rows(catalogue: Sequence[Sequence[str]], org: Sequence[OrgGap]
+def _theme(gap: OrgGap, domain: str) -> str:
+    return (subject_of(gap.name, domain)[4] if domain in SUBJECTS
+            else _THEME[gap.objective])
+
+
+def risk_rows(catalogue: Sequence[Sequence[str]], org: Sequence[OrgGap],
+              domain: str = 'cyber'
               ) -> List[Tuple[str, str, str, str, str, str]]:
     """(risk, likelihood, impact, theme, owner, treatment) rows."""
     own = [g for g in org if _RANK.get(g.priority, 2) <= 1][:5]
     # the catalogue keeps every required theme the own risks do not cover
     while own and len(own) + sum(
-            r[3] not in {_THEME[g.objective] for g in own}
+            r[3] not in {_theme(g, domain) for g in own}
             for r in catalogue) > MAX_RISKS:
         own.pop()
     rows, themes = [], set()
@@ -255,9 +289,12 @@ def risk_rows(catalogue: Sequence[Sequence[str]], org: Sequence[OrgGap]
         closing = next((s for s in g.steps[1:] if s[2] == g.output),
                        g.steps[-1] if len(g.steps) > 1 else None)
         last = f' ثم {_cut(closing[0], 80)}' if closing else ''
-        theme = _THEME[g.objective]
+        theme = _theme(g, domain)
         themes.add(theme)
-        plan = f'{first}{last}، ضمن {_LINK[g.objective]}'
+        plan = f'{first}{last}'
+        link = (_THEME_LINK[theme] if domain in SUBJECTS
+                else _LINK[g.objective])
+        plan += f'، ضمن {link}'
         if len(plan.split()) < 12:
             plan += '، وفق خطة معالجة معتمدة مع متابعة شهرية للتنفيذ'
         rows.append((

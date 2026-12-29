@@ -79,10 +79,12 @@ def clean_dialogue(value, at_least=10):
 EDUCATION_RULES_AR = '''
 - الأمثلة والسيناريوهات افتراضية: قدّمها بصيغة «لنفترض أن جهة…» ولا تنسب حادثة أو رقماً أو إحصائية إلى جهة حقيقية.
 - لا تذكر أرقام بنود أو ضوابط أو غرامات أو مهل نظامية؛ وإن لزم فأحل القارئ إلى النص الرسمي.
+- لا تقل إن نظاماً أو استراتيجية وطنية أو جهة تنظيمية «تُلزم» أو «تشترط» أو «توجّه إلى» شيء بعينه؛ اشرح الممارسة نفسها، وأحل إلى النص الرسمي لمعرفة ما يلزم.
 - التزم بالموضوع، ولا تذكر إطاراً أو معياراً لا يخصه.'''
 EDUCATION_RULES_EN = '''
 - Examples and scenarios are hypothetical: introduce them as "Suppose an organisation..." and attribute no incident, figure or statistic to a real one.
 - State no clause or control numbers, fines or legal deadlines; where one matters, refer the reader to the official text.
+- Do not say that a law, a national strategy or a regulator "requires" or "directs" something specific; explain the practice itself and refer to the official text for what is mandatory.
 - Keep to the topic and name no framework or standard that does not belong to it.'''
 
 

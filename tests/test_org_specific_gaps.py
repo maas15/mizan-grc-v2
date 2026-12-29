@@ -89,8 +89,8 @@ def test_without_usable_gaps_the_catalogue_is_written():
     empty = _names({})
     assert len(empty) == 10
     assert _names({'gaps': gaps([('فجوة عامة', 'x', 'عالية', [])])}) == empty
-    # a domain whose hints are not reviewed yet keeps its catalogue
-    assert _names({'gaps': BANK}, 'ai') == _names({}, 'ai')
+    # every other domain keeps the organisation's gaps in the same way
+    assert _names({'gaps': BANK}, 'ai') != _names({}, 'ai')
 
 
 def test_priorities_are_ordered_and_limited():

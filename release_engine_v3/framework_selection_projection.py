@@ -404,6 +404,15 @@ def name_others_beside_ecc_dcc(
     return {**sections, 'vision': '\n'.join(lines)}, True
 
 
+MAX_OBJECTIVES = 8          # the export checks refuse a longer table
+_ALIGNMENT_CELLS = {        # measure and reason, by «the table is Arabic»
+    True: [' مستوى مواءمة لا يقل عن 90% مع الأطر المختارة ',
+           ' ربط الاستراتيجية بما اختارته الجهة من أطر ومعايير '],
+    False: [' At least 90% alignment with the selected frameworks ',
+            ' Ties the strategy to the frameworks the entity selected '],
+}
+
+
 def ensure_compliance_objective_for_selection(
         sections: Dict[str, Any], domain: object,
         selected_frameworks: Optional[Iterable[Any]],
@@ -417,7 +426,21 @@ def ensure_compliance_objective_for_selection(
         return sections, False
     proj = projection_for(domain, selected_frameworks)
     if proj is None or getattr(proj, 'same_family', False):
-        return sections, False
+        # The projection is about cyber selections. In the other domains the
+        # objective simply names what was selected.
+        ar = str(lang or '').startswith('ar')
+        shorts = list(dict.fromkeys(
+            _short_name(f) for f in (selected_frameworks or [])
+            if str(f).strip()))
+        if domain_code(domain) == 'cyber' or not shorts:
+            return sections, False
+        label = ('، ' if ar else ', ').join(shorts)
+        if any(ln.lstrip().startswith('|') and _COMPLIANCE_ROW_RE.search(ln)
+               and all(n in ln for n in shorts)
+               for ln in str(sections.get('vision') or '').split('\n')):
+            return sections, False
+    else:
+        label = proj.label
     vision = str(sections.get('vision') or '')
     if not vision.strip():
         return sections, False
@@ -448,15 +471,22 @@ def ensure_compliance_objective_for_selection(
             return sections, False
     arabic = bool(re.search(r'[\u0600-\u06FF]', rows[0][1][1]))
     objective = (
-        f'تحقيق المواءمة مع الأطر المختارة والامتثال لها: {proj.label}'
+        f'تحقيق المواءمة مع الأطر المختارة والامتثال لها: {label}'
         if arabic else
         f'Achieve alignment and compliance with the selected frameworks: '
-        f'{proj.label}')
+        f'{label}')
     target = None
     for i, cells in rows:
-        if _COMPLIANCE_ROW_RE.search(cells[1]):
+        # an objective about a gap of the organisation stays
+        if _COMPLIANCE_ROW_RE.search(cells[1]) and '«' not in cells[1]:
             target = (i, cells)
             break
+    if target is None and len(rows) >= MAX_OBJECTIVES:
+        # no room for one more: it takes the place of the last objective that
+        # is not about a gap of the organisation
+        target = next(((i, c) for i, c in reversed(rows) if '«' not in c[1]),
+                      rows[-1])
+        target[1][2:4] = _ALIGNMENT_CELLS[arabic]
     if target is not None:
         i, cells = target
         cells = list(cells)
@@ -468,12 +498,7 @@ def ensure_compliance_objective_for_selection(
         idx = new[0].strip()
         new[0] = f' {int(idx) + 1} ' if idx.isdigit() else new[0]
         new[1] = f' {objective} '
-        new[2] = (' مستوى مواءمة لا يقل عن 90% مع الأطر المختارة '
-                  if arabic else
-                  ' At least 90% alignment with the selected frameworks ')
-        new[3] = (' ربط الاستراتيجية بما اختارته الجهة من أطر ومعايير '
-                  if arabic else
-                  ' Ties the strategy to the frameworks the entity selected ')
+        new[2:4] = _ALIGNMENT_CELLS[arabic]
         lines.insert(i + 1, '|' + '|'.join(new) + '|')
     out = dict(sections)
     out['vision'] = '\n'.join(lines)

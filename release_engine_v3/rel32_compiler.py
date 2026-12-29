@@ -306,6 +306,10 @@ def _build_vision_section(
 ) -> Tuple[str, Tuple[StrategicObjectiveRow, ...]]:
     from release_engine_v3 import org_facts, org_sections
     rows: List[StrategicObjectiveRow] = []
+    # The notice of the drafting mode is for the screen, not for the document;
+    # it also passed for a vision statement and the real one was not written.
+    narrative = '\n'.join(
+        ln for ln in narrative.split('\n') if not ln.lstrip().startswith('>'))
     if org:
         narrative = org_sections.vision_narrative(
             narrative, org_facts.current() or {}, org)
@@ -320,7 +324,8 @@ def _build_vision_section(
         'المبرر | الإطار الزمني |')
     parts.append('|---|---|---|---|---|')
     so_registry = resolve_strategic_objective_registry(domain)
-    pairs = (org_sections.objective_rows(so_registry, org) if org
+    pairs = (org_sections.objective_rows(
+        so_registry, org, normalize_domain_code(domain, default='')) if org
              else list(so_registry.items()))
     for i, (fam, cat) in enumerate(pairs, 1):
         obj, tgt, rationale, tf = cat[0], cat[1], cat[2], cat[3]
@@ -343,7 +348,7 @@ def _build_pillars_section(
     dcode = require_rel33_substance_domain(domain, 'pillars_section')
     if dcode != 'cyber':
         return _build_domain_pillars_section(
-            narrative, lang=lang, domain=dcode)
+            narrative, lang=lang, domain=dcode, org=org)
     from release_engine.pillar_model import _build_canonical_pillars
 
     text = _build_canonical_pillars(lang)
@@ -406,11 +411,21 @@ def _build_domain_pillars_section(
         *,
         lang: str,
         domain: str,
+        org: Sequence[Any] = (),
 ) -> Tuple[str, Tuple[PillarRow, ...], Tuple[PillarInitiativeRow, ...]]:
-    """REL3.3 — non-cyber pillars come from the domain substance catalog only."""
+    """Non-cyber pillars: the organisation's own gaps first, then the catalogue."""
     _ = lang
     from release_engine_v3.rel32_registries import resolve_pillar_catalog
     catalog = resolve_pillar_catalog(domain)
+    if org:
+        from release_engine_v3.org_sections import pillar_rows
+        own = pillar_rows([c[2] for c in catalog], org, domain)
+        catalog = [
+            (heading, f'{intro} {text}'.strip(),
+             [(r[0], r[1], r[2], r[3] or inits[0][3]) for r in rows])
+            for (heading, text, inits), (intro, rows) in zip(catalog, own)]
+        # the paragraphs of the draft belong to pillars it named itself
+        narrative = ''
     parts = [_heading_line('pillars'), '']
     if narrative.strip():
         from release_engine.rendered_evidence_validator import _repair_arabic_blob
@@ -540,10 +555,10 @@ def _gaps_of_the_organisation(
     """Gap rows that are not from the catalogue, with the owner of their
     first step and the output that closes them."""
     from release_engine_v3.generated_gaps import (
-        _FAMILY_HINTS, closing_output, in_place_names)
+        closing_output, has_own_gaps, in_place_names)
     from release_engine_v3.rel32_registries import resolve_gap_family_registry
     code = normalize_domain_code(domain, default='')
-    if code not in _FAMILY_HINTS:
+    if not has_own_gaps(code):
         return []
     order, registry = resolve_gap_family_registry(domain)
     known = {registry[f]['gap_label'] for f in order} | set(
@@ -605,7 +620,8 @@ def _build_roadmap_section(
             if org_initiative(gap['name']) not in ai_roadmap:
                 continue
         elif facts and repeats_catalogue(
-                gap['name'], str(facts.get('challenges') or '')):
+                gap['name'], str(facts.get('challenges') or ''),
+                normalize_domain_code(domain, default='')):
             continue
         urgent = gap['priority'] in ('حرجة', 'عالية')
         cat = phases.get('المرحلة 1' if urgent else 'المرحلة 2')
@@ -692,7 +708,7 @@ def _build_kpis_section(
     # source, frequency, owner); the catalogue fills what is missing. See
     # release_engine_v3/generated_kpis.py.
     _merged = None
-    if dcode == 'cyber':
+    if dcode:
         try:
             from release_engine_v3.generated_kpis import merge_generated_kpis
             _merged = merge_generated_kpis(
@@ -877,9 +893,9 @@ def _build_confidence_section(
             for r, lik, imp, theme, owner, treat
             in resolve_confidence_risk_rows(dcode)
         )
-    if org and dcode == 'cyber':
+    if org:
         from release_engine_v3.org_sections import risk_rows as _org_risks
-        risk_labels = _org_risks(risk_labels, org)
+        risk_labels = _org_risks(risk_labels, org, dcode)
     for i, row in enumerate(risk_labels, 1):
         risk, lik, imp, theme, owner = row[0], row[1], row[2], row[3], row[4]
         treatment = row[5] if len(row) > 5 and row[5] else RISK_TREATMENT_REGISTRY.get(
@@ -958,14 +974,14 @@ def _document_from_sections(
     gaps_text, gaps, treatments = _build_gaps_section(
         sections.get('gaps', ''), domain=domain)
     org: List[Any] = []
-    if (normalize_domain_code(domain, default='') == 'cyber'
-            and not str(lang or 'ar').lower().startswith('en')):
+    if not str(lang or 'ar').lower().startswith('en'):
         from release_engine_v3.org_sections import organisation_gaps
         from release_engine_v3.rel32_registries import (
             resolve_gap_family_registry,
         )
         org = organisation_gaps(
-            gaps, treatments, resolve_gap_family_registry(domain)[1])
+            gaps, treatments, resolve_gap_family_registry(domain)[1],
+            normalize_domain_code(domain, default=''))
     vision_text, objectives = _build_vision_section(
         _extract_narrative_from_blob(sections.get('vision', '')),
         lang=lang, backend=backend, domain=domain, org=org)
@@ -1208,6 +1224,12 @@ def compile_canonical_strategy_document(
     backend = dict(ctx.get('backend') or {})
     backend.setdefault('lang', lang)
     backend.setdefault('selected_frameworks', ctx.get('selected_frameworks') or [])
+    # a saved document gives its selection as one line of text
+    if isinstance(backend['selected_frameworks'], str):
+        backend['selected_frameworks'] = [
+            f.strip() for f in re.split(
+                r'[,،;](?![^()]*\))', backend['selected_frameworks'])
+            if f.strip()]
 
     repairs: List[str] = ['rel32:compiler_first_authority']
     ai_sections, _raw_md = _normalize_raw_input(raw_ai_output)
@@ -1275,6 +1297,17 @@ def compile_canonical_strategy_document(
     except Exception as _obj_err:  # noqa: BLE001
         repairs.append(f'framework_selection:objective_skipped:{_obj_err!s:.60}')
 
+    # The other domains: when no objective names the selected framework, one
+    # is added that does.
+    if domain != 'cyber':
+        from release_engine_v3.framework_selection_projection import (
+            ensure_compliance_objective_for_selection,
+        )
+        legacy, _obj_added = ensure_compliance_objective_for_selection(
+            legacy, domain, backend.get('selected_frameworks'), lang)
+        if _obj_added:
+            repairs.append('framework_selection:compliance_objective_added')
+
     # ISO/IEC 27001 selected: the document states the ISMS it runs inside
     # (scope, risk assessment and treatment, Statement of Applicability).
     try:
@@ -1301,6 +1334,12 @@ def compile_canonical_strategy_document(
             repairs.append('framework_selection:framework_scope_added')
     except Exception as _isms_err:  # noqa: BLE001
         repairs.append(f'framework_selection:isms_skipped:{_isms_err!s:.60}')
+
+    # The Arabic digital-transformation export prints the saved text letter for
+    # letter, the marks of bold text included.
+    if domain == 'dt':
+        legacy = {k: (v.replace('**', '') if isinstance(v, str) else v)
+                  for k, v in legacy.items()}
 
     doc.metadata['_compiled_sections'] = legacy
     doc.roadmap = tuple(_parse_roadmap_rows(legacy.get('roadmap', '')))
@@ -1421,7 +1460,9 @@ def apply_compiler_first_save_gate_sections(
             'maturity_level': maturity_level,
             'maturity': maturity_level,
             'roadmap_horizon_months': roadmap_horizon_months,
-            'selected_frameworks': list(selected_frameworks or []),
+            'selected_frameworks': (
+                selected_frameworks if isinstance(selected_frameworks, str)
+                else list(selected_frameworks or [])),
             'backend': _backend,
             'flags': dict(flags or {}),
             'generation_mode': _backend.get('generation_mode') or 'drafting',

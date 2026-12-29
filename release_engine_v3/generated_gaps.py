@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from release_engine_v3.domain_subjects import SUBJECTS, families_of
 from release_engine_v3.strategy_task_rows import (
     _DESCRIPTION, _GAP, _OUTPUT, _OWNER, _PRIORITY, _PRIORITY_VALUES, _TIME,
     _col, _get, _tables,
@@ -160,12 +161,14 @@ def _catalogue_steps(family: str, action: str, owner: str,
             for s in raw]
 
 
-def repeats_catalogue(name: str, challenges: str) -> bool:
+def repeats_catalogue(name: str, challenges: str, domain: str = 'cyber'
+                      ) -> bool:
     """True when the catalogue roadmap already has the initiative that closes
     this gap (a CISO, a SOC, a response team …) and the user did not state
     the gap as a challenge of their own."""
-    fams = {f for f, pat in _ROADMAP_SUBJECT.items()
-            if re.search(pat, name, re.I)}
+    fams = (set(families_of(name, domain)) if domain in SUBJECTS else
+            {f for f, pat in _ROADMAP_SUBJECT.items()
+             if re.search(pat, name, re.I)})
     if not fams:
         return False
     words = {re.sub(r'^(?:و|ب|ل|ف)?(?:ال)?', '', w)
@@ -186,6 +189,11 @@ _ROADMAP_SUBJECT = {
 }
 
 
+def has_own_gaps(domain: str) -> bool:
+    """True when the organisation's gaps can be placed in this domain."""
+    return domain in _FAMILY_HINTS or domain in SUBJECTS
+
+
 def _norm(text: object) -> str:
     return re.sub(r'\s+', ' ', re.sub(r'[*_`]', '', str(text or ''))).strip()
 
@@ -196,6 +204,8 @@ def _usable_name(name: str) -> bool:
 
 
 def covered_families(name: str, domain: str) -> List[str]:
+    if domain in SUBJECTS:
+        return families_of(name, domain)
     return [fam for fam, pat in _FAMILY_HINTS.get(domain, {}).items()
             if re.search(pat, name, re.I)]
 
@@ -289,7 +299,7 @@ def merge_generated_gaps(
     """Rows for the compiled gap table, or ``None`` when the catalogue table
     is to be written as before (no reviewed hints for the domain, or no gap of
     the organisation in ``text``)."""
-    if domain not in _FAMILY_HINTS:
+    if not has_own_gaps(domain):
         return None
     catalogue = {registry[f]['gap_label'] for f in order}
     reworded = in_place_names(domain)
@@ -342,7 +352,7 @@ def merge_generated_gaps(
         spec = registry[fam]
         steps = _catalogue_steps(
             fam, _IN_PLACE[domain][fam][2] if fam in in_place else '',
-            spec['owner'], fam in in_place)
+            spec['owner'], fam in in_place) if domain == 'cyber' else []
         if fam in in_place:
             _pat, name, action = _IN_PLACE[domain][fam]
             spec = dict(spec, gap_label=name, description=action,
