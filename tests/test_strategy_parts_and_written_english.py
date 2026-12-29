@@ -174,5 +174,31 @@ class Tasks(unittest.TestCase):
         self.assertEqual(initiative_tasks(pil), [])
 
 
+class IntegratedPlan(unittest.TestCase):
+    def test_sections_are_joined_in_order_from_their_own_part(self):
+        import re
+        from unittest import mock
+        text = {n: f'## {n}. قسم {n}\n\nنص {n}' for n in range(1, 6)}
+
+        def fake(prompt, lang, kind, user_id=None, rounds=3):
+            want = re.search('الأقسام الخمسة (?:القسم|القسمين) ([\\d و]+) فقط', prompt)
+            nums = [int(x) for x in re.findall(r'\d', want.group(1))]
+            # a part that also repeats section 1 does not duplicate it
+            return '\n[SECTION]\n'.join([text[1]] * (1 not in nums)
+                                        + [text[n] for n in nums]), True
+        with mock.patch.object(A, '_generate_document', fake):
+            out, complete = A._generate_master_text('طلب', 'ar', 1)
+        self.assertTrue(complete)
+        self.assertEqual(re.findall(r'(?m)^## (\d)', out), list('12345'))
+
+
+class ControlNames(unittest.TestCase):
+    def test_a_lesson_on_the_nca_is_told_what_each_code_means(self):
+        from release_engine_v3.document_prompts import nca_names
+        self.assertIn('CSCC ضوابط الأنظمة الحساسة', nca_names('أطر NCA', 'ar'))
+        self.assertIn('CCC cloud', nca_names('NCA frameworks', 'en'))
+        self.assertEqual(nca_names('ISO 42001', 'en'), '')
+
+
 if __name__ == '__main__':
     unittest.main()

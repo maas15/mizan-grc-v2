@@ -284,6 +284,7 @@ def master_prompt(lang, *, org_name='', sector='', domains=()):
 القواعد:
 - لا تضف مجالاً خارج القائمة، ولا إطاراً غير الأطر المختارة المذكورة تحت كل مجال، ولا رقم ضابط.
 - الفجوات والمؤشرات والمبادرات والمخاطر من النصوص أعلاه. اذكر المستهدفات والمدد كما وردت فيها، وما لم يرد له رقم اكتب «يُحدد بعد قياس خط الأساس».
+- لا تنسب إلى المنظمة واقعة لم ترد في النصوص (كأن يكون المورد واحداً في المجالين)، ولا تصف فجوة بأنها مخالفة قانونية.
 - قيمة الخطة في الربط: ما يتكرر بين المجالات فيُنفذ مرة واحدة، وما يعتمد على غيره، وما يتعارض وكيف يُحسم.
 - اكتب بالعربية، بجمل قصيرة، دون شعارات. كل صف في الجدول بعدد أعمدة العنوان، ولا تستخدم الرمز | خارج الجداول.
 
@@ -307,6 +308,7 @@ Domains covered, and the plan's whole scope: {names}.
 Rules:
 - Add no domain outside the list, no framework other than the selected ones under each domain, and no control number.
 - Gaps, indicators, initiatives and risks come from the texts above. Give targets and durations as they appear there; where no figure is given, write "to be set after baseline".
+- State no fact about the organisation that the texts do not give (for example that two domains share one supplier), and do not call a gap a breach of law.
 - The value of the plan is in the links: what repeats across domains and can be done once, what depends on what, what conflicts and how to settle it.
 - Short sentences, no slogans. Every table row has as many cells as the header, and never use the | character outside tables.
 
@@ -316,6 +318,29 @@ Write five sections separated by a line holding only [SECTION], with no document
 ## 3. Governance and Accountability (shared structure, then a RACI table of activities shared by two or more domains; one A and at least one R in every row)
 ## 4. Roadmap (three phases, each with a ### sub-heading and a table: # / Activity / Domains / Owner / Duration / Output / Depends on)
 ## 5. Shared Risks and Success Factors (risk table: # / Risk / Domains affected / Effect / Treatment / Owner, then success factors: # / Factor / Why / Action within 90 days)'''
+
+
+def master_part_prompt(prompt, numbers, lang):
+    """``prompt`` with the request to write only the sections ``numbers``."""
+    if _ar(lang):
+        which = ' و'.join(map(str, numbers))
+        return (f'{prompt}\n\nاكتب الآن من الأقسام الخمسة '
+                + (f'القسم {which} فقط' if len(numbers) == 1
+                   else f'القسمين {which} فقط')
+                + ' بعنوانه ورقمه. تُكتب بقية الأقسام في طلب آخر، فلا تكتبها.')
+    which = ' and '.join(map(str, numbers))
+    return (f'{prompt}\n\nNow write only section{"s" * (len(numbers) > 1)} '
+            f'{which} of the five, with heading and number. The others are '
+            'written by another request: do not write them.')
+
+
+def numbered_sections(text):
+    """Number -> text of each level-two section («## 3. ...»)."""
+    body = re.sub(r'(?m)^\s*\[SECTION\]\s*$', '', str(text or ''))
+    marks = list(re.finditer(r'(?m)^##\s+([1-9])[.)]', body))
+    return {int(m.group(1)): body[m.start():(
+        marks[i + 1].start() if i + 1 < len(marks) else len(body))].strip()
+        for i, m in enumerate(marks)}
 
 
 def split_master(text):

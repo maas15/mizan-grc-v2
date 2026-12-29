@@ -20433,17 +20433,9 @@ def api_strategy_latest():
             row['document_type'] if 'document_type' in _row_keys else None)
         _cj = _json_sl.loads(_content_json_raw) if _content_json_raw else None
         _sj = _json_sl.loads(_sections_json_raw) if _sections_json_raw else None
-        _as_written = _written_strategy_sections(row)
-        if _as_written:
-            from release_engine_v3.written_strategy import document as _ws_doc
-            return jsonify({
-                'success': True, 'id': _row_id, 'strategy_id': _row_id,
-                'sections': _as_written, 'content_json': _cj,
-                'domain': row['domain'], 'language': _row_language,
-                'document_title': row['document_title'] or '',
-                'recovery_attempts': attempts,
-                'content': _ws_doc(_as_written),
-                'canonical_source': 'as_written'})
+        _kept = _latest_written_strategy(row, _cj, attempts)
+        if _kept is not None:
+            return _kept
         if not _row_document_type and isinstance(_sj, dict):
             _row_document_type = _sj.get('_document_type')
         if not _row_document_type and isinstance(_cj, dict):
@@ -20847,9 +20839,9 @@ def api_generate_master_strategy():
             'the integrated plan.')}), 400
 
     try:
-        content, _complete = _generate_document(
+        content, _complete = _generate_master_text(
             _sp.master_prompt(lang, org_name=org_name, sector=sector,
-                              domains=domains), lang, 'master')
+                              domains=domains), lang, user_id)
     except Exception as _me:
         print(f"[MASTER-STRATEGY] AI generation failed: {_me}", flush=True)
         return jsonify({'success': False, 'error': str(_me)}), 503
@@ -92656,7 +92648,7 @@ Important rules:
         
         from release_engine_v3 import supporting_prompts as _sp
         result, _err = _ai_json(
-            prompt + _sp.education_rules(lang), lang, 'podcast',
+            prompt + _sp.education_rules(lang) + _nca_names(prompt, lang), lang, 'podcast',
             _sp.clean_dialogue)
         if not result:
             return jsonify({'success': False, 'error': _err}), 502
@@ -92741,7 +92733,7 @@ Content must be different each time with examples relevant to GRC professionals.
         
         from release_engine_v3 import supporting_prompts as _sp
         result, _err = _ai_json(
-            prompt + _sp.education_rules(lang), lang, 'training',
+            prompt + _sp.education_rules(lang) + _nca_names(prompt, lang), lang, 'training',
             _sp.clean_quiz if content_type == 'quiz' else _sp.clean_lesson)
         if not result:
             return jsonify({'success': False, 'error': _err}), 502
@@ -94187,6 +94179,21 @@ def _written_strategy_sections(row):
     return _ws.cleaned(sections) if _ws.is_as_written(sections) else None
 
 
+def _latest_written_strategy(row, content_json, attempts):
+    """The page's answer for a saved strategy that is kept as written."""
+    sections = _written_strategy_sections(row)
+    if not sections:
+        return None
+    from release_engine_v3.written_strategy import document
+    return jsonify({
+        'success': True, 'id': row['id'], 'strategy_id': row['id'],
+        'sections': sections, 'content_json': content_json,
+        'domain': row['domain'], 'language': row['language'],
+        'document_title': row['document_title'] or '',
+        'recovery_attempts': attempts, 'content': document(sections),
+        'canonical_source': 'as_written'})
+
+
 def _written_strategy_export(data, row):
     """Export request of a strategy kept as written: its text is the
     document, like a policy. The approval rule of its mode still applies."""
@@ -94208,6 +94215,31 @@ def _written_strategy_export(data, row):
                sector=out.get('sector') or row['sector'] or '',
                domain=row['domain'] or out.get('domain') or '')
     return out
+
+
+def _generate_master_text(prompt, lang, user_id):
+    """The integrated plan, its sections written side by side. In one answer
+    it ran past the size limit twice and took over four minutes."""
+    from concurrent.futures import ThreadPoolExecutor
+    from release_engine_v3 import supporting_prompts as _sp
+
+    def _ask(numbers):
+        return _generate_document(
+            _sp.master_part_prompt(prompt, numbers, lang), lang, 'master',
+            user_id=user_id, rounds=2)
+    parts = ((1, 2), (3,), (4,), (5,))
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        answers = list(pool.map(_ask, parts))
+    for text, _done in answers:
+        if _ai_fallback_advisory_error(text, lang):
+            return text, False
+    found = {}
+    for numbers, (text, _done) in zip(parts, answers):
+        for n, body in _sp.numbered_sections(text).items():
+            if n in numbers:
+                found[n] = body
+    return ('\n\n[SECTION]\n\n'.join(found[n] for n in sorted(found)),
+            len(found) == 5 and all(done for _t, done in answers))
 
 
 def _section_of_heading(line):
@@ -96777,6 +96809,11 @@ def _generate_ai_content_for_user(user_id, prompt, language='en',
             prompt, language, task_type=task_type, content_type=content_type)
 
 
+def _nca_names(prompt, lang):
+    from release_engine_v3.document_prompts import nca_names
+    return nca_names(prompt, lang)
+
+
 def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
                        task_type='generate'):
     """Generate one document to its end. Returns ``(text, complete)``.
@@ -98631,7 +98668,7 @@ def _build_training_prompt(data):
                 f'Minimum 1000 words.'
             )
     from release_engine_v3.document_prompts import training_rules
-    prompt += '\n' + training_rules(lang)
+    prompt += '\n' + training_rules(lang) + _nca_names(prompt, lang)
     return prompt
 
 

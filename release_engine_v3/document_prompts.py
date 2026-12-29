@@ -164,6 +164,29 @@ Writing rules:
 '''
 
 
+# What the NCA control sets are called. A generated lesson presented CSCC (the
+# critical systems controls) as the cloud controls, which are CCC.
+NCA_NAMES = {
+    'ar': ('- أسماء ضوابط الهيئة الوطنية للأمن السيبراني، إن ذكرت أياً منها: '
+           'ECC الضوابط الأساسية، CSCC ضوابط الأنظمة الحساسة، CCC ضوابط '
+           'الحوسبة السحابية، DCC ضوابط البيانات، TCC ضوابط العمل عن بعد، '
+           'OTCC ضوابط الأنظمة التشغيلية، OSMACC ضوابط حسابات التواصل '
+           'الاجتماعي للجهات. لا تستخدم رمزاً مكان آخر.'),
+    'en': ('- Names of the NCA control sets, if you mention any: ECC essential '
+           'controls, CSCC critical systems, CCC cloud computing, DCC data, '
+           'TCC telework, OTCC operational technology, OSMACC organisations\' '
+           'social media accounts. Never use one code for another.'),
+}
+
+
+def nca_names(prompt, lang):
+    """The names, for a prompt that is about the NCA or its controls."""
+    if not re.search(r'\bNCA\b|\b(?:ECC|CSCC|CCC|DCC|TCC|OTCC)\b'
+                     r'|الهيئة الوطنية للأمن السيبراني', str(prompt or '')):
+        return ''
+    return '\n' + NCA_NAMES['ar' if str(lang or '').startswith('ar') else 'en']
+
+
 def _rules(lang):
     return _RULES_AR if str(lang or '').startswith('ar') else _RULES_EN
 
