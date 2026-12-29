@@ -4385,3 +4385,44 @@ select option,
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content th.num { width: 3rem !important; min-width: 0 !important; white-space: nowrap; }
 /* Wide tables scroll inside their own box instead of widening the page. */
 .main-content { min-width: 0; }
+
+/* ═══ Documents shown as written (risk appetite, handoff pack, lessons) ═══
+   Same paper colours in both themes. Outside the five main previews the dark
+   theme painted white headings on light bars and dark text on dark cells, and
+   the last column was squeezed to one letter a line. */
+.output-content.plain-doc h2,
+.output-content.plain-doc h3,
+.output-content.plain-doc h4 { color: #1D2B4F !important; }
+.output-content.plain-doc h2 { color: #ffffff !important; }
+.output-content.plain-doc p,
+.output-content.plain-doc li { color: #334155 !important; }
+.output-content.plain-doc p strong,
+.output-content.plain-doc li strong { color: #1D2B4F !important; }
+.output-content.plain-doc .table-wrapper { overflow-x: auto; }
+.output-content.plain-doc table {
+    width: 100% !important;
+    table-layout: auto !important;
+    background: #ffffff !important;
+    border-collapse: collapse !important;
+}
+.output-content.plain-doc thead th {
+    background: #1D2B4F !important;
+    color: #ffffff !important;
+}
+.output-content.plain-doc th,
+.output-content.plain-doc td {
+    width: auto !important;
+    min-width: 90px !important;
+    max-width: none !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
+    white-space: normal !important;
+    vertical-align: top !important;
+    padding: 10px 12px !important;
+}
+.output-content.plain-doc tbody td {
+    background: #ffffff !important;
+    color: #334155 !important;
+    border-bottom: 1px solid #e8edf5 !important;
+}
+.output-content.plain-doc tbody tr:nth-child(even) td { background: #f8fafc !important; }

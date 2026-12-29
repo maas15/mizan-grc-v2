@@ -328,7 +328,7 @@
                         <tbody id="risk-register-body"><tr><td colspan="10" style="text-align:center;padding:2rem;color:#888;"><i class="fas fa-info-circle"></i> {% if is_rtl %}لا توجد مخاطر مسجلة.{% else %}No risks registered.{% endif %}</td></tr></tbody>
                     </table>
                 </div>
-                <div id="risk-appetite-output" class="hidden" style="margin-top:1.5rem;background:var(--card-bg);border-radius:12px;padding:1.5rem;border:1px solid var(--border-color);"><h4><i class="fas fa-balance-scale"></i> {% if is_rtl %}بيان شهية المخاطر{% else %}Risk Appetite Statement{% endif %}</h4><div id="risk-appetite-content" class="output-content"></div><div class="download-buttons" style="margin-top:1rem;"><button class="btn btn-primary" onclick="downloadRiskAppetite('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadRiskAppetite('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
+                <div id="risk-appetite-output" class="hidden" style="margin-top:1.5rem;background:var(--card-bg);border-radius:12px;padding:1.5rem;border:1px solid var(--border-color);"><h4><i class="fas fa-balance-scale"></i> {% if is_rtl %}بيان شهية المخاطر{% else %}Risk Appetite Statement{% endif %}</h4><div id="risk-appetite-content" class="output-content plain-doc"></div><div class="download-buttons" style="margin-top:1rem;"><button class="btn btn-primary" onclick="downloadRiskAppetite('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadRiskAppetite('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
             </div>
         </div>
         <!-- Tasks Management Tab (domain-scoped) -->
@@ -3578,7 +3578,7 @@ async function generateHandoffPack() {
       +'<button class="btn btn-danger btn-sm" data-act="pdf"><i class="fas fa-file-pdf"></i> PDF</button>'
       +'<button class="btn btn-outline btn-sm" data-act="copy"><i class="fas fa-copy"></i> '+(isRtl?'نسخ':'Copy')+'</button>'
       +'<button class="btn btn-outline btn-sm" data-act="close" aria-label="'+(isRtl?'إغلاق':'Close')+'">&times;</button></div>'
-      +'<div id="handoff-content" class="output-content">'+grcPlainMarkdownToHTML(d.content)+'</div></div>';
+      +'<div id="handoff-content" class="output-content plain-doc">'+grcPlainMarkdownToHTML(d.content)+'</div></div>';
     overlay.addEventListener('click', function(ev){
       var b = ev.target.closest('[data-act]');
       if(ev.target === overlay || (b && b.dataset.act === 'close')){ overlay.remove(); return; }
@@ -4142,7 +4142,7 @@ window.renderPublishabilityStrip = function(d){
             <div class="spinner" style="width:40px;height:40px;margin:0 auto 1rem;border:4px solid var(--border-color);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;"></div>
             <p style="color:var(--text-secondary);">{% if is_rtl %}جارٍ الإنشاء…{% else %}Generating…{% endif %}</p>
         </div>
-        <div id="tr-result-content" class="output-content grc-document-view" style="display:none;"></div>
+        <div id="tr-result-content" class="output-content grc-document-view plain-doc" style="display:none;"></div>
         <div id="tr-result-actions" style="display:none;margin-top:1rem;display:flex;gap:0.75rem;">
             <button onclick="copyTrainingResult()" class="btn btn-secondary" style="padding:8px 18px;"><i class="fas fa-copy"></i> {% if is_rtl %}نسخ{% else %}Copy{% endif %}</button>
             <button onclick="downloadTraining('docx')" class="btn btn-primary" style="padding:8px 18px;"><i class="fas fa-file-word"></i> Word</button>

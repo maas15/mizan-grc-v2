@@ -147,3 +147,14 @@ def test_exactly_full_page_leaves_no_blank_page():
         md = '\n\n'.join(f'#### جدول {k}\n\n{head}{row * n}' for k in range(3))
         pages = pymupdf.open(stream=render_saved_pdf('## قسم\n\n' + md, cover, font))
         assert all(len(p.get_text()) > 12 for p in pages), n
+
+
+def test_appetite_level_and_accepted_score_agree_and_owner_is_passed():
+    from release_engine_v3 import document_prompts as dp
+    risk = {'name': 'تأخر التوريد', 'category': 'تشغيلي', 'likelihood': 4,
+            'impact': 5, 'treatment': 'تخفيف', 'owner': 'مدير الصيدلية',
+            'treatment_plan': 'مورد بديل'}
+    ar = dp.appetite_prompt([risk], 'ar')
+    assert 'المالك: مدير الصيدلية' in ar and 'الخطة: مورد بديل' in ar
+    assert 'منخفضة = 5' in ar
+    assert 'low = 5' in dp.appetite_prompt([risk], 'en')

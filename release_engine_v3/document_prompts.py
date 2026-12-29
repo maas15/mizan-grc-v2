@@ -578,34 +578,40 @@ def appetite_prompt(risks, lang):
         counts[_band(score)] += 1
         if len(rows) < 40:
             rows.append(f"- {clean(r.get('name'))}؛ {clean(r.get('category'))}؛ {score} ({names[_band(score)]})"
-                        + (f"؛ {clean(r.get('treatment'))}" if r.get('treatment') else ''))
+                        + ''.join(f"؛ {label}: {clean(r.get(key))}" for key, label in (
+                            ('treatment', 'المعالجة' if ar else 'treatment'),
+                            ('owner', 'المالك' if ar else 'owner'),
+                            ('treatment_plan', 'الخطة' if ar else 'plan'))
+                            if r.get(key)))
     count_txt = '، '.join(f'{n}: {c}' for n, c in zip(names, counts))
     register = '\n'.join(rows)
     if ar:
-        return f'''أنت خبير في إدارة المخاطر المؤسسية. اكتب بيان شهية المخاطر اعتماداً على سجل مخاطر المستخدم التالي وحده (الخطر؛ الفئة؛ الدرجة من 25؛ المعالجة):
+        return f'''أنت خبير في إدارة المخاطر المؤسسية. اكتب بيان شهية المخاطر اعتماداً على سجل مخاطر المستخدم التالي وحده (الخطر؛ الفئة؛ الدرجة من 25؛ ثم المعالجة والمالك والخطة إن وُجدت):
 {register}
 الإجمالي {len(risks)} ({count_txt}). السلم: 1–5 منخفض، 6–11 متوسط، 12–19 عالٍ، 20–25 حرج.
 
 لا تستشهد بأي معيار أو إطار لم يذكره المستخدم.
+مستوى الشهية يحدد أعلى درجة مقبولة، فلا يتعارضان: منخفضة = 5، معتدلة = 11، مرتفعة = 19. ولا تُقبل درجة حرجة (20 فأعلى) في أي فئة. كل خطر درجته فوق المقبول لفئته يُذكر في القسم 3 مع مالكه وخطته كما وردا في السجل.
 
 # بيان شهية المخاطر
 ## 1. البيان العام
 ## 2. شهية المخاطر حسب الفئة (جدول: الفئة / مستوى الشهية / أعلى درجة مقبولة من 25 / المبرر من السجل؛ صف لكل فئة وردت في السجل فقط)
-## 3. المخاطر التي تتجاوز الشهية (جدول: الخطر / الدرجة الحالية / الدرجة المقبولة لفئته / الإجراء)
+## 3. المخاطر التي تتجاوز الشهية (جدول: الخطر / الدرجة الحالية / الدرجة المقبولة لفئته / الإجراء / المالك)
 ## 4. حدود التحمل والتصعيد (جدول: مستوى الخطر / الإجراء / جهة التصعيد / المهلة)
 ## 5. الأدوار والمسؤوليات
 ## 6. المراجعة والتحديث
 {_RULES_AR}'''
-    return f'''You are an enterprise risk specialist. Write a risk appetite statement from the user's risk register below and nothing else (risk; category; score out of 25; treatment):
+    return f'''You are an enterprise risk specialist. Write a risk appetite statement from the user's risk register below and nothing else (risk; category; score out of 25; then treatment, owner and plan where given):
 {register.replace('؛', ';')}
 Total {len(risks)} ({count_txt.replace('،', ',')}). Scale: 1-5 Low, 6-11 Medium, 12-19 High, 20-25 Critical.
 
 Cite no standard or framework that the user did not mention.
+The appetite level sets the highest accepted score, so the two never disagree: low = 5, moderate = 11, high = 19. No category accepts a critical score (20 or more). Every risk scoring above what its category accepts is listed in section 3 with its owner and plan as the register gives them.
 
 # Risk Appetite Statement
 ## 1. General Statement
 ## 2. Appetite by Category (table: Category / Appetite level / Highest accepted score out of 25 / Reason from the register; one row per category in the register only)
-## 3. Risks Above Appetite (table: Risk / Current score / Accepted score for its category / Action)
+## 3. Risks Above Appetite (table: Risk / Current score / Accepted score for its category / Action / Owner)
 ## 4. Tolerance and Escalation (table: Risk level / Action / Escalate to / Deadline)
 ## 5. Roles and Responsibilities
 ## 6. Review and Update
