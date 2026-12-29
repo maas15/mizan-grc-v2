@@ -3736,6 +3736,13 @@ select option,
 }
 
 /* Implementation and assessment guides: the step number needs little room */
+/* framework, requirement, gap, initiative, indicator, risk */
+.document-page table.trace-cols { table-layout: fixed; }
+.document-page table.trace-cols th,
+.document-page table.trace-cols td { width: 18% !important; min-width: 0 !important; }
+.document-page table.trace-cols th:first-child,
+.document-page table.trace-cols td:first-child { width: 10% !important; }
+
 .document-page table.step-first-col th:first-child,
 .document-page table.step-first-col td:first-child {
     width: 76px !important; text-align: center !important; white-space: nowrap !important;

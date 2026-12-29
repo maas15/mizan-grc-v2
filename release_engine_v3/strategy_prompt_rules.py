@@ -55,7 +55,8 @@ def must_haves(lang: str, topics: Topics, no_structure: bool = False) -> str:
 PARTS: Tuple[Tuple[str, ...], ...] = (
     ('vision', 'pillars', 'environment'),
     ('gaps',),
-    ('roadmap', 'kpis'),
+    ('roadmap',),
+    ('kpis',),
     ('confidence',),
 )
 _ORDER = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis',

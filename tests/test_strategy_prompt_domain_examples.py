@@ -63,7 +63,7 @@ class StrategyPromptExampleTests(unittest.TestCase):
             'generation_mode': 'drafting'})
         # the gaps first, then one request per part of the document, with
         # the same rules in each
-        self.assertEqual(len(seen), 5, 'the main AI calls must be reached')
+        self.assertEqual(len(seen), 6, 'the main AI calls must be reached')
         return seen[1]
 
     def test_forbidden_terms_remain_only_in_prohibitions(self):

@@ -2598,42 +2598,17 @@ def pipe_risk_assessment_to_register(content, user_id, domain='General', asset='
     and creates an entry in the risk_register with proper domain tagging.
     Returns the inserted risk_register id, or None.
     """
-    import re
-    
-    # Extract risk level
-    level_match = re.search(
-        r'(?:Risk Level|مستوى الخطر)\s*\|\s*(Critical|High|Medium|Low|حرج|عالي|متوسط|منخفض)',
-        content, re.IGNORECASE
-    )
-    # Extract risk score
-    score_match = re.search(r'(?:Risk Score|درجة الخطر)\s*\|\s*(\d+)\s*/\s*10', content)
-    
-    if not level_match and not score_match:
+    from release_engine_v3.risk_level import likelihood_and_impact
+    scores = likelihood_and_impact(content)
+    if not scores:
         return None
-    
-    # Map text levels to likelihood/impact scores
-    level_text = level_match.group(1).strip().lower() if level_match else 'medium'
-    score_val = int(score_match.group(1)) if score_match else 5
-    
-    # Map to 1-5 scores
-    if score_val >= 9 or level_text in ('critical', 'حرج'):
-        likelihood, impact = 5, 5
-    elif score_val >= 7 or level_text in ('high', 'عالي'):
-        likelihood, impact = 4, 4
-    elif score_val >= 4 or level_text in ('medium', 'متوسط'):
-        likelihood, impact = 3, 3
-    else:
-        likelihood, impact = 2, 2
+    likelihood, impact = scores
+    arabic = bool(re.search('[\u0600-\u06ff]', f'{threat}{asset}{content[:500]}'))
     
     # Build risk name
     risk_name = threat[:100] if threat else 'Risk from assessment'
     if asset:
         risk_name = f"{threat[:80]} → {asset[:40]}" if threat else f"Risk to {asset[:80]}"
-    
-    # Extract category from AI output
-    cat_match = re.search(r'(?:Risk Category|فئة الخطر)\s*\|\s*([^|\n]+)', content)
-    if cat_match:
-        category = cat_match.group(1).strip()[:50]
     
     try:
         conn = get_db()
@@ -2643,13 +2618,15 @@ def pipe_risk_assessment_to_register(content, user_id, domain='General', asset='
              treatment, treatment_plan, status, domain, source_type)
             VALUES (?, ?, ?, ?, ?, ?, 'Mitigate', '', 'Open', ?, 'ai_risk_assessment')
         ''', (user_id, risk_name[:200],
-              f"Auto-extracted from {domain} risk assessment. Score: {score_val}/10",
+              (f'من تحليل المخاطر الذي ولّده النظام. الدرجة: {likelihood * impact} من 25'
+               if arabic else
+               f'From the generated risk analysis. Score: {likelihood * impact} of 25'),
               category, likelihood, impact, domain))
         conn.commit()
         reg_id = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
         log_action(user_id, 'pipe_risk_to_register', {
             'domain': domain, 'risk_register_id': reg_id,
-            'score': score_val, 'level': level_text
+            'score': likelihood * impact
         })
         print(f"✅ PIPE: Risk assessment → Risk Register #{reg_id} ({domain})", flush=True)
         return reg_id
@@ -4193,6 +4170,26 @@ def domain_label(raw, lang='en'):
 
 
 app.jinja_env.globals['domain_label'] = domain_label
+
+_REGION_AR = {
+    'KSA': 'المملكة العربية السعودية', 'GCC': 'دول الخليج العربي',
+    'EU': 'الاتحاد الأوروبي', 'US': 'الولايات المتحدة',
+    'International': 'المعايير الدولية',
+    'International Standards': 'المعايير الدولية',
+    'Quality & Management': 'الجودة والإدارة',
+    'Business Continuity': 'استمرارية الأعمال',
+    'Audit & Assurance': 'التدقيق والتأكيد', 'Governance': 'الحوكمة',
+    'Sector-Specific': 'قطاعي', 'Financial Risk': 'المخاطر المالية',
+    'Operational Risk': 'المخاطر التشغيلية', 'Regional': 'إقليمي',
+}
+
+
+def region_label(region, lang='en'):
+    """Name of a group of frameworks, in the language of the page."""
+    return _REGION_AR.get(region, region) if lang == 'ar' else region
+
+
+app.jinja_env.globals['region_label'] = region_label
 
 
 def domain_slug(raw: str) -> str:
@@ -17580,7 +17577,8 @@ def dashboard():
         rows = conn.execute(f'SELECT DISTINCT domain FROM {table} WHERE user_id = ?', (user_id,)).fetchall()
         for row in rows:
             if row['domain']:
-                active_domains.add(row['domain'])
+                # one domain, whichever language its name was saved in
+                active_domains.add(domain_display_name(row['domain'], 'en'))
     
     # Get risk register data for unified RR on dashboard
     risk_register = []
@@ -63243,7 +63241,19 @@ def api_generate_strategy():
 - الصيغة معادلة رياضية محددة وليس وصفاً
 - القيمة المستهدفة واقعية لمنظمة بنضج {maturity} تحقق الهدف في الإطار الزمني المحدد
 
-(اكتفِ بالجدول: يبني النظام أدلة تقييم المؤشرات منه.)
+### أدلة تقييم مؤشرات الأداء
+
+(دليل واحد لكل مؤشر في الجدول أعلاه، بالترتيب نفسه. خطوات كل دليل تخص مؤشره: من أين تؤخذ بياناته في هذه المنظمة، وكيف تُحسب، ومن يتحقق منها، وإلى من تُرفع. لا تكرر الخطوات نفسها بين المؤشرات.)
+
+#### دليل تقييم المؤشر رقم 1: (اسم المؤشر كما ورد في الجدول)
+
+| الخطوة | الإجراء | النظام/الأداة | المسؤول | المخرج |
+|--------|---------|---------------|---------|--------|
+(4 صفوف. لا خلايا فارغة.)
+
+**الصيغة:** (المعادلة كما وردت في الجدول)
+
+(تابع مع المؤشر رقم 2، 3، إلخ — دليل واحد لكل مؤشر.)
 
 [SECTION]
 
@@ -63935,10 +63945,11 @@ CORRECT: | 2 | Regulatory Interpretation Alignment | Consistent {fw_short} appli
             return jsonify({'success': False, 'error': _advisory_err,
                             'limit_reached': bool(_is_quota)}), 503
 
-        # An English strategy that came back complete is saved as written.
-        if (lang == 'en' and _document_type == 'strategy'
+        # A strategy that came back complete is saved as written.
+        if (_document_type == 'strategy'
                 and not is_board_summary):
-            _written = _save_written_strategy(content, prompt, data, domain)
+            _written = _save_written_strategy(
+                content, prompt, data, domain, lang)
             if _written is not None:
                 return _written
 
@@ -77610,7 +77621,7 @@ def api_chat_document():
             return jsonify({'success': False, 'error': 'Missing content or question'}), 400
         
         # Truncate content if too long
-        max_content_length = 8000
+        max_content_length = 90000
         if len(document_content) > max_content_length:
             document_content = document_content[:max_content_length] + "..."
         
@@ -78238,25 +78249,9 @@ def api_analyze_risk():
         
         # ── Extract risk level from AI-generated content ──
         import re
-        risk_level = 'HIGH'  # Default
-        level_patterns = [
-            (r'(?:Risk Level|مستوى الخطر)\s*\|\s*(Critical|High|Medium|Low|حرج|عالي|متوسط|منخفض)', 1),
-            (r'(?:Risk Score|درجة الخطر)\s*\|\s*(\d+)/10', 1),
-        ]
-        for pattern, group in level_patterns:
-            match = re.search(pattern, content, re.IGNORECASE)
-            if match:
-                val = match.group(group).strip().lower()
-                if val in ['critical', 'حرج'] or (val.isdigit() and int(val) >= 9):
-                    risk_level = 'CRITICAL'
-                elif val in ['high', 'عالي'] or (val.isdigit() and int(val) >= 7):
-                    risk_level = 'HIGH'
-                elif val in ['medium', 'متوسط'] or (val.isdigit() and int(val) >= 4):
-                    risk_level = 'MEDIUM'
-                else:
-                    risk_level = 'LOW'
-                break
-        
+        from release_engine_v3.risk_level import concluded, stated
+        risk_level = concluded(content) or stated(data) or 'MEDIUM'
+
         # Save to database
         risk_id = None
         # ── Repair + pre-save structural validation ──────────────────────────────
@@ -78365,8 +78360,6 @@ def api_generate_audit():
         
         # Read generated policy content (sent from frontend if user generated a policy first)
         policy_content = request.form.get('policy_content', '').strip()
-        if policy_content and len(policy_content) > 10000:
-            policy_content = policy_content[:10000] + "\n..."
         
         uploaded_content, _unreadable = _read_evidence_files(
             request.files.getlist('evidence'))
@@ -92998,100 +92991,8 @@ def api_diagnostic_questions():
 @app.route('/api/review-document', methods=['POST'])
 @login_required
 def api_review_document():
-    """Run consulting-quality review on a generated document."""
-    try:
-        data = request.get_json()
-        doc_type = data.get('doc_type', 'strategy')
-        content = data.get('content', '')
-        domain = data.get('domain', 'Cyber Security')
-        sector = data.get('sector', 'Government')
-        org_name = data.get('org_name', 'The Organization')
-        lang = data.get('language', 'en')
-        doc_id = data.get('doc_id')
-
-        if not content or len(content.strip()) < 200:
-            return jsonify({'success': False, 'error': 'Insufficient content for review'}), 400
-
-        review_prompt = (
-            f"You are a Big4 senior partner conducting a quality gate review of a {doc_type} document.\n"
-            f"Organization: {org_name} | Domain: {domain} | Sector: {sector}\n\n"
-            f"Document excerpt (first 3000 chars):\n{content[:3000]}\n\n"
-            "Assess the following dimensions (score 0-100 each):\n"
-            "1. Strategic coherence — are sections aligned and logically sequenced?\n"
-            "2. Consulting tone — does it read like a Big4 deliverable?\n"
-            "3. Executive relevance — is it appropriate for C-suite/Board?\n"
-            "4. Implementation realism — are roadmap items achievable?\n"
-            "5. KPI measurability — are metrics specific, quantified, time-bound?\n"
-            "6. Regulatory mapping — are framework references credible and correct?\n"
-            "7. Completeness — are all required sections present and substantial?\n"
-            "8. Table integrity — do tables have real data rows (not placeholders)?\n\n"
-            "Return ONLY valid JSON, no markdown:\n"
-            '{"overall_score":75,"dimension_scores":{"strategic_coherence":80,"consulting_tone":70,'
-            '"executive_relevance":75,"implementation_realism":65,"kpi_measurability":80,'
-            '"regulatory_mapping":70,"completeness":85,"table_integrity":75},'
-            '"issues":[{"severity":"high","section":"KPIs","issue":"...","suggestion":"..."}],'
-            '"recommendation":"management_review",'
-            '"publishability":"pass",'
-            '"summary":"..."}'
-        )
-
-        raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rev
-        raw = _re_rev.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rev.MULTILINE).strip()
-
-        try:
-            result = json.loads(raw)
-        except Exception:
-            result = {
-                'overall_score': 60,
-                'dimension_scores': {},
-                'issues': [],
-                'recommendation': 'management_review',
-                'publishability': 'conditional',
-                'summary': raw[:400] if raw else 'Review could not be parsed.',
-            }
-
-        score = result.get('overall_score', 60)
-        passed = 1 if score >= 70 else 0
-
-        conn = get_db()
-        conn.execute(
-            '''INSERT INTO document_reviews
-               (user_id, doc_type, doc_id, domain, publishability_score, quality_issues,
-                recommendation, passed)
-               VALUES (?,?,?,?,?,?,?,?)''',
-            (session['user_id'], doc_type, doc_id, domain, score,
-             json.dumps(result.get('issues', []), ensure_ascii=False),
-             result.get('recommendation', 'management_review'), passed)
-        )
-
-        # ── Propagate review verdict to artifact table (same as v2) ──────────
-        if doc_id:
-            _rev_table = _DOC_TABLE_MAP.get(doc_type, 'strategies')
-            # Determine new state via the enforced transition helper
-            _rec = result.get('recommendation', 'draft_only')
-            if score >= 70:
-                _new_art_status = 'publishable'
-            elif _rec == 'needs_consultant':
-                _new_art_status = 'requires_consultant'
-            else:
-                _new_art_status = 'reviewed'
-            try:
-                conn.execute(
-                    f'UPDATE {_rev_table} SET publishability_score=?, artifact_status=? '
-                    f'WHERE id=? AND user_id=?',
-                    (score, _new_art_status, doc_id, session['user_id'])
-                )
-            except Exception as _ue:
-                print(f'[REVIEW-v1] Artifact status update failed (non-fatal): {_ue}', flush=True)
-
-        conn.commit()
-
-        return jsonify({'success': True, **result})
-
-    except Exception as e:
-        print(f"[REVIEW] Error: {e}", flush=True)
-        return jsonify({'success': False, 'error': str(e)}), 500
+    """Older address of the document review."""
+    return api_review_document_v2()
 
 
 @app.route('/api/org-memory', methods=['GET'])
@@ -93548,12 +93449,12 @@ def _generate_strategy_text(prompt, lang, in_parts=True):
     return join_parts(answers, _section_of_heading)
 
 
-def _save_written_strategy(content, prompt, data, domain):
-    """Save an English strategy as the model wrote it and answer the page.
+def _save_written_strategy(content, prompt, data, domain, lang='en'):
+    """Save a strategy as the model wrote it and answer the page.
 
-    A section that is missing, cut off or thin is asked for again on its own,
-    twice at most. Returns ``None`` when a section stays unusable; the older
-    repair path then takes the answer.
+    A section that is missing, cut off, thin or names a standard the user did
+    not select is asked for again on its own, twice at most. Returns ``None``
+    when a section stays unusable; the older repair path then takes the answer.
     """
     from concurrent.futures import ThreadPoolExecutor
     from release_engine_v3 import confidence_basis, org_facts
@@ -93561,45 +93462,93 @@ def _save_written_strategy(content, prompt, data, domain):
     from release_engine_v3.strategy_prompt_rules import part_prompt
     if prompt.count('[SECTION]') < 6:
         return None
+    lang = 'ar' if lang == 'ar' else 'en'
     user_id = session['user_id']
+    frameworks = [str(f) for f in (
+        data.get('frameworks') or data.get('selected_frameworks') or [])]
+    allowed = ' '.join([*frameworks, json.dumps(
+        {k: v for k, v in data.items() if k != 'content'},
+        ensure_ascii=False, default=str)])
     sections = _ws.split(content, _section_of_heading)
-    bad = _ws.problems(sections)
+
+    def _others(secs):
+        """Sections that name a standard the user did not select."""
+        out = {}
+        for key in _ws.ORDER if frameworks else ():
+            names = _ws.not_selected(secs.get(key) or '', allowed)
+            if names:
+                out[key] = ('يذكر أطراً لم تُختر: ' if lang == 'ar' else
+                            'it names standards that were not selected: '
+                            ) + ', '.join(names)
+        return out
+
+    bad = _ws.problems(sections, lang)
     for _round in range(2):
-        if not bad:
+        ask_for = dict(_others(sections), **bad)
+        if not ask_for:
             break
-        print(f'[STRATEGY-EN] asking again for {bad}', flush=True)
+        print(f'[STRATEGY-{lang}] asking again for {ask_for}', flush=True)
 
         def _again(item):
             key, why = item
-            ask = part_prompt(prompt, (key,), 'en') + (
+            ask = part_prompt(prompt, (key,), lang) + (
+                f' تعذر استخدام إجابة سابقة لهذا القسم ({why}): اكتبه كاملاً '
+                'بكل جداوله، ولا تذكر إطاراً أو معياراً غير الأطر المختارة.'
+                if lang == 'ar' else
                 f' An earlier answer for this section could not be used ({why}): '
-                'write it complete, with every table filled.')
+                'write it complete, with every table filled, and name no '
+                'framework or standard other than the selected ones.')
             return key, _generate_document(
-                ask, 'en', 'strategy', user_id=user_id, rounds=1)[0]
+                ask, lang, 'strategy', user_id=user_id, rounds=1)[0]
         _strategy_heartbeat_begin_ai_call(section='strategy')
         try:
             with ThreadPoolExecutor(max_workers=4) as pool:
-                for key, text in pool.map(_in_this_context(_again), bad.items()):
+                for key, text in pool.map(
+                        _in_this_context(_again), ask_for.items()):
                     got = _ws.split(text, _section_of_heading).get(key)
-                    if got and (key not in sections or key not in
-                                _ws.problems(dict(sections, **{key: got}))):
+                    if not got:
+                        continue
+                    trial = dict(sections, **{key: got})
+                    if key not in sections or (
+                            key not in _ws.problems(trial, lang)
+                            and (key in bad or key not in _others(trial))):
                         sections[key] = got
         except Exception as exc:  # noqa: BLE001
-            print(f'[STRATEGY-EN] second request failed: {exc}', flush=True)
+            print(f'[STRATEGY-{lang}] second request failed: {exc}', flush=True)
         finally:
             _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
-        bad = _ws.problems(sections)
+        bad = _ws.problems(sections, lang)
     if bad:
-        print(f'[STRATEGY-EN] not complete, older path: {bad}', flush=True)
+        print(f'[STRATEGY-{lang}] not complete, older path: {bad}', flush=True)
         return None
+    left = _others(sections)
+    if left:
+        print(f'[STRATEGY-{lang}] still names other standards: {left}',
+              flush=True)
     try:
         confidence_basis.grade_section(
-            sections, org_facts.current() or {}, 'en')
+            sections, org_facts.current() or {}, lang)
     except Exception as exc:  # noqa: BLE001
-        print(f'[STRATEGY-EN] confidence not graded: {exc}', flush=True)
-    title = strategy_document_title(domain, 'en')
+        print(f'[STRATEGY-{lang}] confidence not graded: {exc}', flush=True)
+    keep = {k: sections[k] for k in _ws.ORDER}
+    if lang == 'ar' and frameworks:
+        _strategy_heartbeat_begin_ai_call(section='strategy')
+        try:
+            names = [f.split(' (')[0].strip() for f in frameworks]
+            trace = _ws.trace_section(
+                _generate_document(
+                    _ws.trace_prompt(keep, names, lang), lang, 'strategy',
+                    user_id=user_id, rounds=1)[0], keep, names, lang)
+            if trace:
+                keep[_ws.TRACE] = trace
+            else:
+                print('[STRATEGY-ar] no traceability matrix', flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[STRATEGY-ar] no traceability matrix: {exc}', flush=True)
+        finally:
+            _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
     return _store_written_strategy(
-        {k: sections[k] for k in _ws.ORDER}, data, domain, 'en', title)
+        keep, data, domain, lang, strategy_document_title(domain, lang))
 
 
 def _store_written_strategy(sections, data, domain, lang, title, board=False):
@@ -93612,6 +93561,16 @@ def _store_written_strategy(sections, data, domain, lang, title, board=False):
     text = _ws.document(sections)
     content_json = _sections_to_json(
         sections, domain=domain, lang=lang, title=title)
+    if sections.get(_ws.TRACE) and isinstance(content_json, dict):
+        # the eighth section, read by the same rules as the seventh
+        more = (_sections_to_json({'confidence': sections[_ws.TRACE]},
+                                  domain=domain, lang=lang)
+                or {}).get('sections') or []
+        head = re.match(r'##\s*\d+\.\s*([^\n]+)', sections[_ws.TRACE])
+        for section in more:
+            section.update(key=_ws.TRACE, number=str(len(_ws.ORDER) + 1),
+                           title=head.group(1).strip())
+        content_json.setdefault('sections', []).extend(more)
     if isinstance(content_json, dict):
         content_json['selected_frameworks'] = frameworks
         content_json['frameworks'] = frameworks
@@ -93757,7 +93716,8 @@ def _written_strategy_export(data, row):
     out = dict(data)
     out.update(content=text, language=lang, artifact_type='derived_report',
                document_type='derived_report', doc_type=(
-                   'Strategic Plan' if not board else
+                   ('خطة استراتيجية' if lang == 'ar' else 'Strategic Plan')
+                   if not board else
                    'ملخص مجلس الإدارة' if lang == 'ar' else
                    'Board Executive Summary'),
                artifact_id=None, strategy_id=None, generation_mode='drafting',
@@ -95723,6 +95683,7 @@ def api_coaching_message():
         challenge_inj = _SIMULATOR_CHALLENGE_INJECTIONS.get(lang, _SIMULATOR_CHALLENGE_INJECTIONS['en'])
 
         if lang == 'ar':
+            domain = domain_label(domain, 'ar')
             system_prompt = (
                 f"أنت في جلسة استشارية مع {role} في مجال {domain}، قطاع {sector}.\n"
                 f"السياق: {role_context}\n\n"
@@ -95745,7 +95706,15 @@ def api_coaching_message():
         for msg in messages[-10:]:
             prefix = 'User' if msg.get('role') == 'user' else 'Advisor'
             history_text += f"{prefix}: {msg.get('content', '')}\n\n"
-        full_prompt = history_text + f"User: {user_message}\n\nAdvisor:"
+        if not messages or messages[-1].get('content') != user_message:
+            history_text += f"User: {user_message}\n\n"
+        full_prompt = (
+            system_prompt
+            + ('\nهذا حوار: رد كما يرد محاورك، دون عناوين أو جداول.\n\nالحوار:\n'
+               if lang == 'ar' else
+               '\nThis is a conversation: answer as the person you play, with no '
+               'headings or tables.\n\nConversation:\n')
+            + history_text + 'Advisor:')
 
         response = generate_ai_content(
             full_prompt, language=lang, task_type='generate', content_type='coaching'
@@ -96201,32 +96170,21 @@ def api_review_document_v2():
             except Exception:
                 pass
 
-        review_prompt = (
-            f"You are a Big4 senior partner conducting a quality gate review of a {doc_type} document.\n"
-            f"Organisation: {org_name} | Domain: {domain} | Sector: {sector}\n"
-            f"{mem_ctx}{evidence_ctx}\n"
-            f"Document excerpt (first 3000 chars):\n{content[:3000]}\n\n"
-            "Assess these dimensions (0-100 each):\n"
-            "1. Strategic coherence\n2. Consulting tone\n3. Executive relevance\n"
-            "4. Implementation realism\n5. KPI measurability\n"
-            "6. Regulatory mapping\n7. Completeness\n8. Table integrity\n\n"
-            "If org memory specifies approved terminology or roles, penalise deviations.\n"
-            "If evidence gaps exist, penalise sections that do not acknowledge them.\n\n"
-            "Return ONLY valid JSON:\n"
-            '{"overall_score":75,"dimension_scores":{"strategic_coherence":80},'
-            '"issues":[{"severity":"high","section":"KPIs","issue":"...","suggestion":"..."}],'
-            '"recommendation":"management_review","publishability":"conditional","summary":"..."}'
-        )
-
-        raw = generate_ai_content(review_prompt, language='en', task_type='review', content_type='review')
-        import re as _re_rv
-        raw = _re_rv.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_rv.MULTILINE).strip()
-        try:
-            result = json.loads(raw)
-        except Exception:
-            result = {'overall_score': 60, 'dimension_scores': {}, 'issues': [],
-                      'recommendation': 'management_review', 'publishability': 'conditional',
-                      'summary': raw[:400] if raw else 'Review could not be parsed.'}
+        from release_engine_v3 import quality_review as _qr
+        raw = generate_ai_content(
+            _qr.prompt(content, doc_type,
+                       domain_label(domain, 'ar' if lang == 'ar' else 'en'),
+                       sector, '' if org_name == 'The Organization' else org_name,
+                       lang, f'{mem_ctx}{evidence_ctx}'),
+            language=lang, task_type='review', content_type='review')
+        advisory = _ai_fallback_advisory_error(raw, lang)
+        result = None if advisory else _qr.parse(raw)
+        if result is None:
+            return jsonify({'success': False, 'error': advisory or (
+                'تعذرت قراءة نتيجة المراجعة، ولم يُحفظ حكم على الوثيقة. أعد المحاولة.'
+                if lang == 'ar' else
+                'The review could not be read and no verdict was saved. '
+                'Please try again.')}), 502
 
         score  = result.get('overall_score', 60)
         passed = 1 if score >= 70 else 0
@@ -96838,8 +96796,8 @@ def _build_audit_prompt(data, user_id):
     lang      = data.get('language', 'en')
     domain    = data.get('domain', 'Cyber Security')
     framework = data.get('framework', 'NCA ECC')
-    # A document the user uploaded is what they want audited; the policy still
-    # open on the page is used only when nothing was uploaded.
+    # A document the user uploaded is what they want audited; the policy open
+    # on the page is sent only when the user ticked it, and nothing is uploaded.
     document  = (str(data.get('_file_text') or '').strip()
                  or str(data.get('policy_content') or '').strip())
     prompt = _dp.audit_prompt(
@@ -97124,7 +97082,7 @@ def _run_risk_generation_task(task_id, user_id, data):
         asset      = data.get('asset', '')
         threat     = data.get('threat', '')
         category   = data.get('category', 'Operational')
-        risk_level = data.get('_risk_level', 'HIGH')
+        risk_level = data.get('_risk_level') or ''
         prompt     = data.get('_prompt', '')
 
         if not prompt:
@@ -97352,6 +97310,10 @@ def _run_risk_generation_task(task_id, user_id, data):
             print(f'[RISK-ASYNC] risk domain isolation (non-fatal): '
                   f'{_risk_iso_e}', flush=True)
 
+        # what the analysis found, not what was assumed before it
+        from release_engine_v3.risk_level import concluded
+        risk_level = concluded(content) or risk_level or 'MEDIUM'
+
         risk_id = None
         try:
             conn = get_db_direct()
@@ -97389,24 +97351,28 @@ def _run_risk_generation_task(task_id, user_id, data):
         except Exception as dbe:
             print(f'[RISK-ASYNC] DB save error: {dbe}', flush=True)
 
-        # Auto-create mitigation task for high-severity risks
-        if risk_id and risk_level in ('CRITICAL', 'HIGH'):
-            try:
-                _score = 25 if risk_level == 'CRITICAL' else 16
-                auto_create_mitigation_task(user_id, risk_id,
-                                            f'{threat} → {asset}', _score, domain)
-            except Exception:
-                pass
-
-        log_action(user_id, 'analyze_risk',
-                   {'domain': domain, 'asset': asset, 'threat': threat,
-                    'risk_level': risk_level, 'async': True})
+        # The task and the register entry. Both use the request's connection,
+        # which a thread has not: without a context of its own neither was made.
+        pipe_register_id = None
+        with app.app_context():
+            if risk_id and risk_level in ('CRITICAL', 'HIGH'):
+                auto_create_mitigation_task(
+                    user_id, risk_id, f'{threat} → {asset}',
+                    25 if risk_level == 'CRITICAL' else 16, domain)
+            if risk_id:
+                pipe_register_id = pipe_risk_assessment_to_register(
+                    content, user_id, domain, asset=asset, threat=threat,
+                    category=category)
+            log_action(user_id, 'analyze_risk',
+                       {'domain': domain, 'asset': asset, 'threat': threat,
+                        'risk_level': risk_level, 'async': True})
 
         _risk_result_payload = {
             'success': True,
             'risk_id': risk_id,
             'analysis': content,
             'risk_level': risk_level,
+            'pipe_register_id': pipe_register_id,
             'language': lang,
             'artifact_status': 'reviewed' if val['valid'] else 'draft',
             'publishability_score': val['score'],
@@ -97431,20 +97397,9 @@ def _run_risk_generation_task(task_id, user_id, data):
 
 
 def _classify_risk_level(data):
-    """Derive risk level from likelihood/impact or explicit field."""
-    explicit = (data.get('risk_level') or '').upper()
-    if explicit in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW'):
-        return explicit
-    try:
-        likelihood = float(data.get('likelihood', 3))
-        impact     = float(data.get('impact', 3))
-        score      = likelihood * impact
-        if score >= 20:  return 'CRITICAL'
-        if score >= 12:  return 'HIGH'
-        if score >= 6:   return 'MEDIUM'
-        return 'LOW'
-    except Exception:
-        return 'HIGH'
+    """The level the user gave, or '' when the form gave none."""
+    from release_engine_v3.risk_level import stated
+    return stated(data)
 
 
 def _build_risk_prompt(data):
@@ -97462,7 +97417,7 @@ def _build_risk_prompt(data):
     category = data.get('category', 'Operational')
     context  = data.get('context', '')
     controls = data.get('existing_controls', '')
-    risk_lvl = data.get('_risk_level', 'HIGH')
+    risk_lvl = str(data.get('_risk_level') or '')
     _fws = data.get('selected_frameworks') or data.get('frameworks') or []
     _fw_txt = ', '.join(str(f) for f in _fws if str(f).strip())
     # The model otherwise invents an assessment date from its training data
@@ -97534,7 +97489,7 @@ def _build_risk_prompt(data):
             f'أنت محلل مخاطر GRC متخصص. أجرِ تحليل مخاطر شاملاً.\n\n'
             f'{_domain_clause}'
             f'الأصل: {asset}\nالتهديد: {threat}\nالفئة: {category}\n'
-            f'مستوى الخطر الأولي: {risk_lvl}\n'
+            + (f'مستوى الخطر الأولي: {risk_lvl}\n' if risk_lvl else '') +
             f'{_date_rule_ar}'
             f'{_scope_rule}'
             f'{_risk_structure_rule_ar}\n'
@@ -97569,7 +97524,8 @@ def _build_risk_prompt(data):
         prompt = (
             f'You are a Big4-grade GRC risk analyst. Conduct a comprehensive risk analysis.\n\n'
             f'Asset: {asset}\nThreat: {threat}\nCategory: {category}\n'
-            f'Domain: {domain}\n{fw_clause}Initial Risk Level: {risk_lvl}\n'
+            f'Domain: {domain}\n{fw_clause}'
+            + (f'Initial Risk Level: {risk_lvl}\n' if risk_lvl else '') +
             f'{_date_rule_en}'
             f'{scope_rule}'
             f'{_risk_structure_rule_en}'
@@ -97616,7 +97572,9 @@ def api_generate_risk_async():
     risk_level = _classify_risk_level(data)
     job_data = dict(data)
     job_data['_risk_level'] = risk_level
-    job_data['_prompt']     = _build_risk_prompt(job_data)
+    job_data['_prompt'] = _with_org_context(
+        _build_risk_prompt(job_data), session['user_id'], domain,
+        data.get('language', 'en'))
 
     task_id = str(_uuid_ra.uuid4())
     create_background_task(task_id, session['user_id'], domain)
@@ -98187,7 +98145,8 @@ def _build_training_prompt(data):
     """Build training deck or tabletop exercise prompt."""
     lang            = data.get('language', 'en')
     material_type   = data.get('material_type', 'training_deck')
-    domain          = data.get('domain', 'Cyber Security')
+    domain          = domain_label(
+        data.get('domain', 'Cyber Security'), 'ar' if lang == 'ar' else 'en')
     audience        = data.get('audience', 'staff')
     source_content  = data.get('source_content', '')
     topic           = data.get('topic', domain)
@@ -98341,7 +98300,9 @@ def api_generate_training():
                         'retry_after': _rl_retry}), 429
 
     job_data = dict(data)
-    job_data['_prompt'] = _build_training_prompt(job_data)
+    job_data['_prompt'] = _with_org_context(
+        _build_training_prompt(job_data), session['user_id'], domain,
+        data.get('language', 'en'))
 
     task_id = str(_uuid_grc.uuid4())
     create_background_task(task_id, session['user_id'], domain)

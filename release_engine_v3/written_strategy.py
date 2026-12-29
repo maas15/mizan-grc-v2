@@ -1,11 +1,10 @@
-"""A strategy kept as it was written (English).
+"""A strategy kept as it was written.
 
-The Arabic strategies are compiled from the organisation's gaps and a reviewed
-catalogue. The English ones went through repair passes written for one domain:
-they replaced the vision and the objectives by fixed text, named a framework
-the user had not selected, and the exported file was refused or empty. When
-the model's answer is complete it is now the document. This module says
-whether it is, and tidies it.
+The strategies went through repair passes and a catalogue written per domain:
+they replaced the vision, objectives and initiatives by fixed text that names
+things the organisation never mentioned. When the model's answer is complete
+it is the document. This module says whether it is, and tidies it. An answer
+that stays incomplete goes to the older path.
 """
 from __future__ import annotations
 
@@ -17,6 +16,8 @@ from release_engine_v3.plain_document import (
 
 ORDER = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis',
          'confidence')
+# written after the seven sections, from their own names
+TRACE = 'traceability'
 _BANNER = re.compile(r'(?m)^>[^\n]*(?:\n>[^\n]*)*\n*')
 # (words of the header row, least number of rows)
 _TABLES: Dict[str, Tuple[Tuple[str, int], ...]] = {
@@ -26,6 +27,23 @@ _TABLES: Dict[str, Tuple[Tuple[str, int], ...]] = {
     'roadmap': (('activity|initiative', 6),),
     'kpis': (('kpi|metric|indicator', 4),),
     'confidence': (('risk', 4), ('factor', 3)),
+}
+
+_TABLES_AR: Dict[str, Tuple[Tuple[str, int], ...]] = {
+    'vision': (('الهدف', 4),),
+    'pillars': (('المبادرة', 6),),
+    'gaps': (('الفجوة', 3), ('المسؤول|الإجراء', 3)),
+    'roadmap': (('النشاط|المبادرة', 6),),
+    'kpis': (('المؤشر|مؤشر', 4),),
+    'confidence': (('المخاطر|الخطر|المخاطرة', 4), ('العامل', 3)),
+}
+_TEMPLATE = {
+    'en': r'\[(?:Write|X|Insert|First|Specific|Exact|Role)\b[^\]]*\]',
+    'ar': r'\[(?:اكتب|X|أدخل|حدّد|حدد|اسم|فقرة|\d+-\d+ جمل)[^\]]*\]',
+}
+_VISION = {
+    'en': r'(?i)\*\*\s*vision[^*\n]*\*\*|vision\s*:|###\s*vision',
+    'ar': r'\*\*\s*(?:ال)?رؤية[^*\n]*\*\*|(?:ال)?رؤية[^\n|]{0,40}:|###\s*(?:ال)?رؤية',
 }
 
 
@@ -47,6 +65,8 @@ def split(text: str, section_of: Callable[[str], Any]) -> Dict[str, str]:
         # a drafting notice is about the generator, not the organisation
         body = _BANNER.sub(lambda m: '' if 'DRAFT DOCUMENT' in m.group(0)
                            else m.group(0), body)
+        # the document has one title, above the sections
+        body = re.sub(r'(?m)^#[ \t][^\n]*\n*', '', body)
         body = re.sub(r'(?m)^-{3,}[ \t]*$\n?', '', body)
         body = re.sub(r'\n\s*\(STOP after[^\n]*\)', '', body)
         body = re.sub(r'^##\s*(?:\d+\s*[.)]\s*)?', f'## {n}. ', body, count=1)
@@ -75,8 +95,18 @@ def _rows(body: str, words: str) -> int:
     return count
 
 
-def problems(sections: Dict[str, str]) -> Dict[str, str]:
+def _wrong_language(body: str, lang: str) -> bool:
+    if lang != 'ar':
+        return bool(re.search(r'[\u0600-\u06FF]{3,}', body))
+    arabic = len(re.findall(r'[\u0621-\u064A]', body))
+    latin = len(re.findall(r'[A-Za-z]', body))
+    return arabic < 1.5 * latin
+
+
+def problems(sections: Dict[str, str], lang: str = 'en') -> Dict[str, str]:
     """Section -> why it cannot be used as written."""
+    lang = 'ar' if lang == 'ar' else 'en'
+    tables = _TABLES_AR if lang == 'ar' else _TABLES
     out = {}
     for k in ORDER:
         body = str(sections.get(k) or '')
@@ -84,27 +114,153 @@ def problems(sections: Dict[str, str]) -> Dict[str, str]:
             out[k] = 'missing'
         elif looks_cut_off(body):
             out[k] = 'cut off'
-        elif re.search(r'\[(?:Write|X|Insert|First|Specific|Exact|Role)\b[^\]]*\]',
-                       body):
+        elif re.search(_TEMPLATE[lang], body):
             out[k] = 'unfilled template'
-        elif re.search(r'[\u0600-\u06FF]{3,}', body):
-            out[k] = 'Arabic text'
+        elif _wrong_language(body, lang):
+            out[k] = 'English text' if lang == 'ar' else 'Arabic text'
         else:
-            for words, least in _TABLES.get(k, ()):
+            for words, least in tables.get(k, ()):
                 n = _rows(body, words)
                 if n < least:
                     out[k] = f'table "{words}" has {n} of {least} rows'
                     break
     if 'vision' not in out and not re.search(
-            r'(?i)\*\*\s*vision[^*\n]*\*\*|vision\s*:|###\s*vision',
-            sections['vision'].split('\n', 1)[-1]):
+            _VISION[lang], sections['vision'].split('\n', 1)[-1]):
         out['vision'] = 'no vision statement'
     return out
 
 
+_STANDARD = re.compile(
+    r'(?<![A-Za-z])(ISO(?:/IEC)?[ \-]?\d{4,5}|NIST|PCI|COBIT|COSO|ITIL|TOGAF|'
+    r'PDPL|GDPR|SAMA|ECC|DCC|CSCC|OTCC|TCC|CCC|OSMACC|NDMO|SDAIA|DGA|NCA|CST|'
+    r'CITC|NESA|DORA|NIS2|SOC[ ]?2|CMMC|HIPAA)(?![A-Za-z])', re.I)
+
+
+def not_selected(text: str, allowed: str) -> List[str]:
+    """Standards ``text`` names that the user neither selected nor mentioned."""
+    def plain(v: str) -> str:
+        return re.sub(r'ISO(?:/IEC)?|[\s\-]', '', v.upper())
+    have = plain(allowed)
+    out: List[str] = []
+    for m in _STANDARD.finditer(str(text or '')):
+        name = m.group(1)
+        if plain(name) not in have and name not in out:
+            out.append(name)
+    return out
+
+
+# --- traceability: gap -> requirement, initiative, indicator, risk ---------
+
+_TRACE_COLUMNS = (
+    ('gaps', r'^(?:الفجوة|Gap)$'),
+    ('pillars', r'^(?:المبادرة|Initiative)'),
+    ('kpis', r'المؤشر|KPI|Indicator'),
+    ('confidence', r'^(?:المخاطر|الخطر|المخاطرة|Risk)'),
+)
+
+
+def _names(body: str, column: str) -> List[str]:
+    """Cells of the first column named ``column`` in every table with one."""
+    out: List[str] = []
+    at = None
+    fresh = True
+    for line in str(body or '').split('\n'):
+        s = line.strip()
+        if not s.startswith('|'):
+            fresh, at = True, None
+            continue
+        if is_separator(s):
+            continue
+        cells = [c.strip(' *') for c in split_row(s)]
+        if fresh:
+            at = next((i for i, c in enumerate(cells) if re.search(column, c)),
+                      None)
+            fresh = False
+        elif at is not None and at < len(cells) and cells[at] and \
+                cells[at] not in out:
+            out.append(cells[at])
+    return out
+
+
+def trace_lists(sections: Dict[str, str]) -> Dict[str, List[str]]:
+    lists = {k: _names(sections.get(k) or '', col) for k, col in _TRACE_COLUMNS}
+    # the indicator table only: its assessment guides follow it
+    first = re.split(r'(?m)^#{3,4}[^\n]*(?:دليل|أدلة|Guide)',
+                     sections.get('kpis') or '')[0]
+    lists['kpis'] = _names(first, _TRACE_COLUMNS[2][1])
+    return lists
+
+
+def trace_prompt(sections: Dict[str, str], frameworks: Sequence[str],
+                 lang: str) -> str:
+    """Ask which requirement, initiative, indicator and risk belong to each
+    gap. The answer is numbers, so it cannot name what is not there."""
+    lists = trace_lists(sections)
+    ar = lang == 'ar'
+    heads = (('الفجوات', 'المبادرات', 'المؤشرات', 'المخاطر', 'الأطر المختارة')
+             if ar else ('GAPS', 'INITIATIVES', 'INDICATORS', 'RISKS',
+                         'SELECTED FRAMEWORKS'))
+    parts = [
+        'اربط كل فجوة بما يعالجها في هذه الاستراتيجية، بحسب المعنى.' if ar else
+        'Link each gap to what deals with it in this strategy, by meaning.']
+    for head, items in zip(heads, [*(lists[k] for k, _c in _TRACE_COLUMNS),
+                                   list(frameworks)]):
+        parts.append(head + ':\n' + '\n'.join(
+            f'{i}. {x}' for i, x in enumerate(items, 1)))
+    parts.append(
+        'اكتب سطراً واحداً لكل فجوة بهذه الصيغة، دون أي نص آخر:\n'
+        'رقم الفجوة | رقم المبادرة | رقم المؤشر | رقم الخطر | رقم الإطار | '
+        'موضوع المتطلب في ذلك الإطار\n'
+        'الموضوع من كلمتين إلى سبع كلمات بالعربية، دون رقم بند أو ضابط. إن لم '
+        'يوجد عنصر يخص الفجوة فاكتب 0 مكان رقمه.' if ar else
+        'Write one line per gap in this form and nothing else:\n'
+        'gap no. | initiative no. | indicator no. | risk no. | framework no. | '
+        'subject of the requirement in that framework\n'
+        'The subject has two to seven words and no clause or control number. '
+        'When nothing in a list belongs to the gap write 0.')
+    return '\n\n'.join(parts)
+
+
+def trace_section(answer: str, sections: Dict[str, str],
+                  frameworks: Sequence[str], lang: str) -> str:
+    """The traceability section from the numbers, or '' when a gap is left
+    out of the answer."""
+    lists = trace_lists(sections)
+    ar = lang == 'ar'
+
+    def pick(items: Sequence[str], number: str) -> str:
+        n = int(number)
+        return items[n - 1] if 0 < n <= len(items) else '—'
+
+    rows: Dict[int, List[str]] = {}
+    for m in re.finditer(
+            r'(?m)^[ \t|]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|'
+            r'[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|[ \t]*([^|\n]{3,90})',
+            str(answer or '').translate(
+                str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))):
+        gap, init, kpi, risk, fw, subject = m.groups()
+        if not 0 < int(gap) <= len(lists['gaps']) or int(gap) in rows:
+            continue
+        rows[int(gap)] = [
+            pick(list(frameworks), fw) if frameworks else '—', subject.strip(),
+            pick(lists['gaps'], gap), pick(lists['pillars'], init),
+            pick(lists['kpis'], kpi), pick(lists['confidence'], risk)]
+    if not lists['gaps'] or len(rows) < len(lists['gaps']) or any(
+            r[0] == '—' for r in rows.values()):
+        return ''
+    head = ('| الإطار المرجعي | موضوع المتطلب | الفجوة المرتبطة | '
+            'المبادرة | المؤشر | الخطر المرتبط |' if ar else
+            '| Framework | Requirement subject | Gap | Initiative | Indicator '
+            '| Risk |')
+    title = ('مصفوفة تتبع الأطر المرجعية' if ar else
+             'Framework Traceability Matrix')
+    return '\n'.join([f'## {len(ORDER) + 1}. {title}', '', head, '|---' * 6 + '|']
+                     + ['| ' + ' | '.join(rows[n]) + ' |' for n in sorted(rows)])
+
+
 def document(sections: Dict[str, str], title: str = '') -> str:
     """The sections as one Markdown document."""
-    body = '\n\n'.join(str(sections[k]).strip() for k in ORDER
+    body = '\n\n'.join(str(sections[k]).strip() for k in (*ORDER, TRACE)
                        if str(sections.get(k) or '').strip())
     return (f'# {title}\n\n' if title else '') + body + '\n'
 
@@ -117,7 +273,7 @@ def is_as_written(sections: Any) -> bool:
 def cleaned(sections: Dict[str, Any]) -> Dict[str, str]:
     """Saved sections ready for a file."""
     out = {}
-    for k in ORDER:
+    for k in (*ORDER, TRACE):
         body = tidy(str(sections.get(k) or '')).strip()
         body = _BANNER.sub(lambda m: '' if 'DRAFT DOCUMENT' in m.group(0)
                            else m.group(0), body)

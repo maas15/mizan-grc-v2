@@ -377,7 +377,8 @@
     var dir=isRtl?' dir="rtl"':'';
     var schema=tableSchemaName(headers);
     var narrowClass=shouldNarrowFirstCol(headers,rows)?'narrow-first-col':
-      (/^(step|الخطوة)$/i.test((headers[0]||'').trim())?'step-first-col':'');
+      (/^(step|الخطوة)$/i.test((headers[0]||'').trim())?'step-first-col':
+       /^(framework|الإطار المرجعي)$/i.test((headers[0]||'').trim())&&headers.length===6?'trace-cols':'');
     var cls=[narrowClass,'schema-'+schema].filter(Boolean).join(' ');    var tableClass=cls?' class="'+cls+'"':'';
     var priorityCols=[];
     headers.forEach(function(h,i){
