@@ -1,0 +1,118 @@
+# -*- coding: utf-8 -*-
+"""The board summary is written in the page's language, checked and saved."""
+import json
+import os
+import re
+
+import pytest
+
+from release_engine_v3 import board_summary as bs
+
+
+def _table(header, rows):
+    cells = [c.strip() for c in header.strip('|').split('|')]
+    out = [header, '|' + '---|' * len(cells)]
+    for n in range(1, rows + 1):
+        out.append('| ' + ' | '.join(
+            str(n) if c == '#' else f'{c} {n}' for c in cells) + ' |')
+    return '\n'.join(out)
+
+
+def paper(lang):
+    """An answer that follows the prompt: its own headings and tables."""
+    text = bs.prompt(lang, domain='X', profile='', gaps='', frameworks=['PDPL'])
+    text = text[text.index('## 1. '):]
+    fill = ('فقرة عن المنظمة وقرارها القادم. ' if lang == 'ar'
+            else 'A paragraph on the organisation and its next decision. ') * 5
+    out = []
+    for line in text.split('\n'):
+        if re.fullmatch(r'\|[-|]+\|', line):
+            continue
+        if line.startswith('| '):
+            block = _table(line, 6)
+            out += [block] * (3 if '## 2. ' in '\n'.join(out)
+                              and '## 3. ' not in '\n'.join(out) else 1)
+        elif line.startswith('('):
+            out.append(fill)
+        else:
+            out.append(re.sub(r'\(.*\)$', fill, line) if '**' in line else line)
+    return '\n\n'.join(out)
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_prompt_names_only_the_selected_frameworks(lang):
+    text = bs.prompt(lang, domain='X', profile='P', gaps='G', frameworks=['PDPL'])
+    assert 'PDPL' in text
+    assert not re.search(r'NCA|SAMA|SDAIA|NDMO|DGA|ISO|COSO|CISO|2030', text)
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_a_complete_paper_is_usable(lang):
+    sections = bs.split(paper(lang))
+    assert tuple(sections) == bs.KEYS
+    assert bs.problems(sections, lang) == {}
+
+
+def test_a_thin_or_foreign_section_is_named():
+    sections = bs.split(paper('ar'))
+    sections['kpis'] = bs.split(paper('en'))['kpis']
+    del sections['roadmap']
+    bad = bs.problems(sections, 'ar')
+    assert set(bad) == {'kpis', 'roadmap'}
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    os.environ.setdefault('SECRET_KEY', 'test-secret')
+    import app as module
+    monkeypatch.setattr(module, 'check_generation_rate_limit',
+                        lambda *a, **k: (True, 0))
+    monkeypatch.setattr(module, 'check_usage_limit',
+                        lambda *a, **k: (True, 0, 10))
+    with module.app.app_context():
+        conn = module.get_db()
+        conn.execute("INSERT OR IGNORE INTO users(username,email,password_hash)"
+                     " VALUES('board','board@x','x')")
+        conn.commit()
+        uid = conn.execute(
+            "SELECT id FROM users WHERE username='board'").fetchone()[0]
+    c = module.app.test_client()
+    with c.session_transaction() as s:
+        s.update(user_id=uid, username='board', role='user', csrf_token='T')
+    return module, c
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_it_is_saved_in_the_language_of_the_page(client, monkeypatch, lang):
+    module, c = client
+    asked = []
+
+    def answer(prompt, language='en', **_k):
+        module._AI_ANSWER.cut = False
+        if bs.HEADINGS[lang][0] not in prompt:
+            return '{}'
+        asked.append(prompt)
+        text = paper(lang)
+        # the first answer lacks its last section; it is asked for again
+        return text.split('## 6. ')[0] if len(asked) == 1 else text
+
+    monkeypatch.setattr(module, 'generate_ai_content', answer)
+    reply = c.post('/api/generate-strategy', headers={'X-CSRFToken': 'T'}, json={
+        'domain': 'Data Management', 'language': lang, 'doc_subtype': 'board',
+        'org_name': 'Oasis', 'sector': 'Government', 'maturity_level': 'initial',
+        'frameworks': ['PDPL (Personal Data Protection Law)'],
+        'generation_mode': 'drafting', 'challenges': 'c'}).get_json()
+    assert reply['success'], reply
+    assert len(asked) == 2
+    assert reply['strategy_id']
+    titles = [s['title'] for s in reply['content_json']['sections']]
+    assert titles == [f'{n}. {h}' for n, h in enumerate(bs.HEADINGS[lang], 1)]
+    with module.app.app_context():
+        row = module.get_db().execute(
+            'SELECT * FROM strategies WHERE id=?',
+            (reply['strategy_id'],)).fetchone()
+        assert row['language'] == lang
+        assert row['document_title'].startswith(
+            'ملخص مجلس الإدارة' if lang == 'ar' else 'Board Executive Summary')
+        assert json.loads(row['sections_json'])['_contract_meta']['board']
+        assert module._written_strategy_sections(row)

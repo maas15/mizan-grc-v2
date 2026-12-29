@@ -199,7 +199,7 @@
             <tbody>
             {% for domain, st in domain_stats.items() %}
             <tr>
-                <td style="font-weight:600">{{ domain }}</td>
+                <td style="font-weight:600">{{ domain_label(domain, lang) }}</td>
                 <td>{{ st.strategies }}/{{ st.strategy_limit }}</td>
                 <td>{{ st.policies }}/{{ st.policy_limit }}</td>
                 <td>{{ st.procedures }}/{{ st.procedure_limit }}</td>
@@ -230,7 +230,7 @@
                 <div class="task-body">
                     <div class="title">{{ task.title }}</div>
                     <div class="meta">
-                        <span><i class="fas fa-layer-group"></i> {{ task.domain }}</span>
+                        <span><i class="fas fa-layer-group"></i> {{ domain_label(task.domain, lang) }}</span>
                         <span><i class="fas fa-tag"></i> {{ task.category }}</span>
                         {% if task.priority %}<span><i class="fas fa-flag"></i> {{ task.priority }}</span>{% endif %}
                     </div>
@@ -265,7 +265,7 @@
                 <div class="risk-body">
                     <div class="title">{{ risk.risk_name }}</div>
                     <div class="meta">
-                        <span><i class="fas fa-layer-group"></i> {{ risk.domain }}</span> ·
+                        <span><i class="fas fa-layer-group"></i> {{ domain_label(risk.domain, lang) }}</span> ·
                         <span>{{ risk.likelihood or '—' }} / {{ risk.impact or '—' }}</span> ·
                         <span class="risk-status-label">{{ risk.status or 'open' }}</span>
                     </div>
@@ -300,7 +300,7 @@
                     <div style="flex:1;min-width:0">
                         <div style="font-size:0.85rem;font-weight:600;color:var(--text-primary,#e2e8f0)">{{ kpi.name }}</div>
                         <div style="font-size:0.75rem;color:var(--text-secondary,#94a3b8);margin-top:0.2rem">
-                            <span><i class="fas fa-layer-group"></i> {{ kpi.domain }}</span> ·
+                            <span><i class="fas fa-layer-group"></i> {{ domain_label(kpi.domain, lang) }}</span> ·
                             <span><i class="fas fa-bullseye"></i> {{ kpi.target_value or 'TBD' }}</span> ·
                             <span><i class="fas fa-clock"></i> {{ kpi.timeframe or 'TBD' }}</span>
                         </div>
@@ -383,7 +383,7 @@
                     <div style="flex:1;min-width:0">
                         <div style="font-size:.85rem;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ d.title }}</div>
                         <div style="font-size:.72rem;color:var(--text-secondary);margin-top:.1rem">
-                            <span>{{ d.domain }}</span> · <span>{{ d.lang|upper }}</span> · <span>{{ d.date[:16] if d.date else '—' }}</span>
+                            <span>{{ domain_label(d.domain, lang) }}</span> · <span>{{ d.lang|upper }}</span> · <span>{{ d.date[:16] if d.date else '—' }}</span>
                         </div>
                     </div>
                     <div style="display:flex;gap:.3rem;flex-shrink:0">

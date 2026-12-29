@@ -5,6 +5,8 @@ Created by: Eng. Mohammad Abbas Alsaadon
 """
 
 import os
+import contextvars
+import functools
 import json
 import sqlite3
 import hashlib
@@ -2505,6 +2507,31 @@ def get_strategy_context(user_id, domain):
 
 TOKEN_LIMIT_DEFAULT = 500000
 
+# True while a document whose generation began within the quota is written.
+_WITHIN_QUOTA = contextvars.ContextVar('within_quota', default=False)
+
+
+def _finish_what_was_started(task):
+    """The quota is checked before a background generation begins, not between
+    its requests: one that ran out half way gave a document with ready-made
+    parts, or an error after minutes of work."""
+    @functools.wraps(task)
+    def run(task_id, user_id, *args, **kwargs):
+        with app.app_context():
+            token = _WITHIN_QUOTA.set(bool(check_token_quota(user_id)[0]))
+        try:
+            return task(task_id, user_id, *args, **kwargs)
+        finally:
+            _WITHIN_QUOTA.reset(token)
+    return run
+
+
+def _in_this_context(call):
+    """``call`` for a pool's worker thread, with the caller's context."""
+    context = contextvars.copy_context()
+    return lambda *args: context.copy().run(call, *args)
+
+
 def check_token_quota(user_id):
     """Return (allowed, used, limit). Blocks generation if over limit."""
     try:
@@ -4152,6 +4179,20 @@ def domain_display_name(raw: str, lang: str = "en") -> str:
     if lang == "ar":
         return _DOMAIN_DISPLAY_AR.get(code, raw)
     return _DOMAIN_DISPLAY_EN.get(code, raw)
+
+
+def domain_label(raw, lang='en'):
+    """Name of a domain as shown on a page, in the language of the page."""
+    if not raw:
+        return ''
+    try:
+        code = normalize_domain_strict(raw)
+    except DomainResolutionError:
+        return raw   # e.g. an integrated plan over several domains
+    return domain_display_name(code, lang)
+
+
+app.jinja_env.globals['domain_label'] = domain_label
 
 
 def domain_slug(raw: str) -> str:
@@ -16103,7 +16144,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     except RuntimeError:
         pass  # Outside request context (background thread)
     
-    if user_id:
+    if user_id and not _WITHIN_QUOTA.get():
         allowed, used, limit = check_token_quota(user_id)
         if not allowed:
             print(f"TOKEN LIMIT: user {user_id} at {used}/{limit}", flush=True)
@@ -19153,6 +19194,7 @@ def diagnose_org_gaps(org_profile, domain, frameworks, lang='en', topics=()):
 # background_tasks table via create_background_task / complete_background_task /
 # fail_background_task so a Render worker restart does not lose task state.
 
+@_finish_what_was_started
 def _run_strategy_generation_task(task_id, user_id, data):
     """Background thread: run api_generate_strategy and persist result to DB.
 
@@ -20735,297 +20777,6 @@ def api_generate_master_strategy():
     })
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# BOARD EXECUTIVE SUMMARY PROMPT BUILDER
-# Called by api_generate_strategy when doc_subtype == 'board'.
-# Produces a 6-section document (matching section_order) that skips per-gap
-# implementation guides and per-KPI assessment tables — those are injected only
-# for the technical strategy path. The Performance Cockpit goes in the 'kpis'
-# slot and the RACI goes in the 'roadmap' slot so the parser doesn't need a
-# separate section_order for board mode.
-# ─────────────────────────────────────────────────────────────────────────────
-def _build_board_summary_prompt(domain, domain_desc, org_context_block,
-                                 gaps_table, fw_short, data, maturity,
-                                 generation_mode='drafting'):
-    """
-    Build the Executive Board Summary prompt.
-    Returns a single prompt string that produces exactly 6 [SECTION]-delimited
-    blocks matching section_order = ['vision','pillars','gaps','roadmap','kpis','confidence'].
-    """
-    from datetime import datetime as _dt
-
-    org_name    = data.get('org_name', 'The Organization').strip() or 'The Organization'
-    sector      = data.get('sector', 'Government')
-    size        = data.get('size', 'Medium')
-    budget      = data.get('budget', 'Not specified')
-    today_str   = _dt.now().strftime('%d %B %Y')
-
-    return f"""You are a Senior Strategy Partner at a Big-4 consulting firm (Deloitte / PwC level) presenting to the Board of Directors of {org_name}.
-
-Your task is to write a concise, board-ready "Executive Summary Strategy" — not a technical implementation guide. Every section must speak to business outcomes, national obligations, and investment logic. Avoid technical how-to steps.
-
-{org_context_block}
-
-DIAGNOSTIC GAPS (synthesize these into strategic themes — do not list them one by one):
-
-| # | Gap | Description | Priority | Status |
-|---|-----|-------------|----------|--------|
-{gaps_table}
-
-REGULATORY NORTH STAR: {fw_short}
-
-GENERATION MODE: {generation_mode.upper()}
-{(
-'''DRAFTING MODE — BOARD PAPER RULES:
-Produce a clean, well-structured board paper. Every mandatory section must be present and well-formed.
-Tables must be complete with no empty cells. Narrative paragraphs can be 2-3 sentences per section.
-Mark the document header Status as "Draft — Pending Board Review".
-Strategic options table and performance cockpit are still required — populate with reasonable estimates.
-Confidence score must still be a specific number, not a placeholder.'''
-) if generation_mode == 'drafting' else (
-'''CONSULTING MODE — BOARD PAPER RULES:
-This is a full consulting-grade board advisory paper. Apply:
-1. STRATEGIC SYNTHESIS: Do not list gaps — synthesize them into 2-3 board-level strategic themes with names.
-   E.g. "Governance Deficit → Institutional Risk" not "Gap #1: No CISO".
-2. BOARD LANGUAGE: Every paragraph must answer the question a board member would ask: "So what? What do we decide?"
-   Frame every section as a decision, not a status report.
-3. STRATEGIC OPTIONS: The options table must show genuine trade-offs. Each option should name a specific consequence
-   of choosing it — not just "Medium risk" but "18 months of regulatory exposure during which an NCA inspection would find non-compliance."
-4. PERFORMANCE COCKPIT: Current state must be honest and diagnostic-specific — no generic "Baseline TBD".
-   Use the diagnostic gaps to write specific, credible current states.
-5. RACI SPECIFICITY: Adjust role names to match the org's actual structure. CEO/Board/Domain Head should reflect
-   the sector (e.g., "Director General" for government, "CISO" for cyber, "CDO" for data).
-6. CONFIDENCE JUSTIFICATION: Must be a full paragraph naming 2 confidence-raising factors and 2 execution risks specific to this org.'''
-) if generation_mode == 'consulting' else (
-'''ASSURANCE MODE — BOARD PAPER RULES:
-This board paper must be publishable, defensible, and hold up under external scrutiny. Apply:
-1. EXPLICIT ASSUMPTIONS: Every section must surface its key assumption.
-   Format: "This assessment assumes [X]. If [X] is not confirmed by management, [consequence for the board]."
-2. EVIDENCE POSTURE: Where the diagnostic evidence is limited, state it:
-   "Note: This section reflects professional judgment in the absence of complete evidence on [topic]."
-3. REGULATORY TRACEABILITY: Every strategic objective in the board paper must cite the specific {fw_short} obligation it satisfies.
-   Format: "[Objective] — satisfies {fw_short} [Domain/Control reference]"
-4. CONFIDENCE JUSTIFICATION: Most rigorous of all three modes. Name:
-   (a) 3 specific evidence items that support the confidence rating,
-   (b) 3 specific evidence gaps that reduce it,
-   (c) the single assumption the board must validate before Phase 1 funding.
-5. RISK FRAMING: Every board-level risk must include likelihood rationale — not just "High" but "High — because [specific org context]."
-6. STRATEGIC OPTIONS: Each option must state its regulatory risk explicitly:
-   "Choosing this option means [fw_short] compliance will not be achieved until [date], creating regulatory exposure during [period]."
-7. CAVEATS: Add one assurance caveat box in Section 3 (Gap Summary):
-   "> ⚠ Assurance Note: The gap assessment above is based on [evidence available]. Management should validate [specific items] before proceeding to Phase 1."'''
-)}
-
-TONE: Authoritative, concise, boardroom-ready. Use language like "Sovereign Resilience", "Institutionalized Governance", "Resilience-by-Design". Every paragraph must answer "So what does this mean for the Board?"
-
-ANTI-GENERIC ENFORCEMENT — MANDATORY:
-These phrases are BANNED: "Governance Framework", "Risk Assessment Programme", "Capability Building", "Policy Development", "Awareness Training", "Risk Register and Treatment Plans"
-Use names that reference: (a) specific {fw_short} domains, (b) specific diagnostic gaps by theme, (c) specific board-level outcomes.
-
-FORMATTING — ABSOLUTE RULES:
-- Use standard Markdown pipe tables with ONE separator row immediately after the header
-- Place TWO blank lines before every table, ONE blank line after it
-- Bold callout labels (**Strategic Mandate**, **Vision:**) must be on their own line with a blank line before AND after them
-- Write 6 sections separated by [SECTION] — use the bare marker exactly as shown, no suffix
-
----
-
-Write 6 sections separated by [SECTION].
-
-## 1. Executive Vision & Strategic Mandate
-
-# {domain} — Executive Board Summary
-
-| | |
-|---|---|
-| **Document Title** | {domain} Executive Board Summary |
-| **Organization** | {org_name} |
-| **Sector** | {sector} |
-| **Regulatory Framework** | {fw_short} |
-| **Classification** | Confidential |
-| **Version** | 1.0 |
-| **Date** | {today_str} |
-
-**Strategic Mandate**
-
-[2-3 sentences. This is {org_name}'s national-level imperative. Frame the current gap profile as an institutional risk to Saudi Vision 2030's digital sovereignty objectives — not just an IT deficiency. Name the specific consequence of inaction: regulatory penalty, service disruption, reputational damage.]
-
-**Compliance North Star**
-
-[2 sentences. Explain why {fw_short} compliance is non-negotiable for a {sector} organization of this size and maturity. Link to specific Vision 2030 digital government obligations. Be concrete — name what the framework mandates and what the penalty for non-compliance is.]
-
-**Investment Justification**
-
-[2 sentences. Frame the {budget} budget as foundational stability investment. Quantify the asymmetry: the cost of compliance is far lower than the cost of a regulatory breach, operational shutdown, or data incident at {org_name}'s scale.]
-
-**Vision:**
-
-[One paragraph. Where will {org_name} stand in 24 months if this strategy succeeds? Describe the institutional state — not a list of projects. Use the language of resilience, governance maturity, and national digital trust.]
-
-### Strategic Objectives:
-
-| # | Objective | Target Metric | Board Rationale | Timeframe |
-|---|-----------|---------------|-----------------|-----------|
-(Generate 5-7 objectives — ONE ROW PER OBJECTIVE. Each row MUST have EXACTLY 5 pipe-separated cells matching the 5 headers above.
-CRITICAL TABLE RULE: Do NOT merge multiple objectives into one row. Do NOT add extra columns beyond 5.
-Each Objective is a board-level outcome. Target Metric is measurable. Board Rationale explains WHY. Timeframe is ONE value like "Within 6 months".
-WRONG (merged objectives — NEVER do this):
-| 1 | Establish department | Approved structure | Within 6 months | Deploy ISMS | 12 months |
-CORRECT (one objective per row):
-| 1 | Establish department | Approved structure | Foundation for all controls | Within 6 months |
-| 2 | Deploy ISMS framework | 25+ approved policies | Required by NCA ECC Domain 2 | 12 months |
-NO empty cells.)
-
-[SECTION]
-
-## 2. The Three Pillars of Integrated Resilience
-
-(Synthesize ALL diagnostic gaps into exactly THREE strategic pillars. Each pillar is a named program of work that addresses a cluster of related gaps. This is NOT a gap-by-gap list — it is a strategic architecture.)
-
-### Pillar 1: Governance & Institutional Accountability
-
-[2-3 sentences. Explain the business outcome this pillar delivers. Name which diagnostic gaps it closes. Link to {fw_short} requirements. Use language like "Institutionalizing governance transforms {org_name} from an unmanaged risk into a compliant institution with executive accountability."]
-
-| # | Strategic Initiative | Gaps Addressed | Expected Board Outcome |
-|---|---------------------|----------------|------------------------|
-(3-4 rows. Initiatives are programs, not tasks. Each closes named gap(s). Board Outcome is what the Board will see — not what the team will do. NO empty cells.)
-
-### Pillar 2: Technology & Operational Resilience
-
-[2-3 sentences. Explain the business outcome. This pillar converts governance mandates into operational capability — monitoring, protection, data integrity. Link to specific {fw_short} controls.]
-
-| # | Strategic Initiative | Gaps Addressed | Expected Board Outcome |
-|---|---------------------|----------------|------------------------|
-(3-4 rows. NO empty cells.)
-
-### Pillar 3: People, Culture & Sustained Compliance
-
-[2-3 sentences. Explain the business outcome. This pillar embeds security culture and builds internal capability so the organization can sustain compliance independently. Link to {fw_short} requirements.]
-
-| # | Strategic Initiative | Gaps Addressed | Expected Board Outcome |
-|---|---------------------|----------------|------------------------|
-(3-4 rows. NO empty cells.)
-
-[SECTION]
-
-## 3. Current State Assessment
-
-### Board-Level Gap Summary:
-
-| # | Strategic Risk Area | Business Impact | Regulatory Exposure | Priority |
-|---|---------------------|-----------------|---------------------|----------|
-(Synthesize the diagnostic gaps into 5-6 strategic risk areas — group related gaps. Business Impact is what the Board loses if this stays unaddressed. Regulatory Exposure names the specific {fw_short} clause or requirement at risk. NO empty cells.)
-
-> **Board Insight:** The gaps above are not independent deficiencies — they form a systemic vulnerability chain. Closing foundational governance gaps (Priority: Critical) is the prerequisite for all subsequent investments to deliver value.
-
-### Strategic Options for the Board:
-
-⚠ MANDATORY: This options table MUST appear. Do NOT skip it. The Board needs this to make a funding decision.
-
-| Option | Approach | Timeline | Investment Level | Risk of Delay |
-|--------|----------|----------|------------------|---------------|
-| Accelerated | Parallel workstreams — governance, technology, and people simultaneously | 12 months | {budget} | Lowest — fastest compliance posture |
-| Phased | Sequential — governance first, then technology, then people | 18-24 months | {budget} | Medium — extended exposure window |
-| Minimal | Address only Critical gaps | 24+ months | Below {budget} | Highest — regulatory non-compliance risk |
-
-[SECTION]
-
-## 4. 24-Month Implementation Velocity
-
-**Phase 1: Foundation (Months 0-6)**
-
-Business Outcome if Successful: {org_name} achieves regulatory readiness with institutionalized governance, executive accountability structures, and the organizational capability to implement all subsequent controls.
-
-Risk if Delayed: Every subsequent investment is unsustainable without governance foundations — tools without owners, policies without enforcement, compliance without accountability.
-
-| # | Activity | Executive Owner | Deliverable | Success Metric |
-|---|----------|-----------------|-------------|----------------|
-(3-4 rows. Activities are governance establishment milestones. Executive Owner is a C-suite role. Success Metric is what the Board reviews at month 6. NO empty cells.)
-
-**Phase 2: Integration (Months 6-18)**
-
-Business Outcome if Successful: Operational resilience — continuous monitoring, data protection, and threat management are functioning across all {org_name} systems and personnel.
-
-Risk if Delayed: Extended exposure to undetected threats and regulatory non-compliance while governance structures exist but are unsupported by operational capability.
-
-| # | Activity | Executive Owner | Deliverable | Success Metric |
-|---|----------|-----------------|-------------|----------------|
-(3-4 rows. Activities are operational capability milestones. NO empty cells.)
-
-**Phase 3: Optimization (Months 18-24)**
-
-Business Outcome if Successful: Self-sustaining compliance posture — {org_name} can adapt to new threats and regulatory changes independently, with embedded security culture across all {size} personnel.
-
-Risk if Delayed: Failure to embed culture and continuous improvement means the organization regresses when project teams disengage.
-
-| # | Activity | Executive Owner | Deliverable | Success Metric |
-|---|----------|-----------------|-------------|----------------|
-(2-3 rows. Activities are optimization and maturity milestones. NO empty cells.)
-
-[SECTION]
-
-## 5. Integrated Performance Cockpit & Board RACI
-
-### Board Performance Dashboard:
-
-⚠ MANDATORY: This dashboard AND the Board RACI below MUST both be present.
-WRONG — omitting the dashboard or writing only prose.
-CORRECT — populate all 5 rows with honest current state and measurable targets.
-
-| Strategic Objective | Current State | 12-Month Target | 24-Month Target | Primary Blocker |
-|--------------------|---------------|-----------------|-----------------|-----------------|
-(5 rows — one per Strategic Objective from Section 1. Current State is honest about the gap. Targets are measurable. Primary Blocker = single biggest obstacle. NO empty cells. NO dashes or N/A.)
-
-### Board Accountability (RACI):
-
-| Strategic Workstream | Board / CEO | Domain Head | Finance | Legal / Compliance | HR |
-|---------------------|:-----------:|:-----------:|:-------:|:-----------------:|:--:|
-| Governance Establishment | A | R | C | C | I |
-| Technology Investment Approval | A | R | R | I | I |
-| Regulatory Compliance Oversight | I | R | I | A | I |
-| People & Culture Program | A | C | C | I | R |
-| Performance Reporting | I | R | I | C | I |
-
-(A = Accountable, R = Responsible, C = Consulted, I = Informed. Adjust roles to match {org_name}'s actual structure.)
-
-### Key Board-Level KPIs:
-
-| # | KPI | Current Baseline | 24-Month Target | Reporting Cadence |
-|---|-----|-----------------|-----------------|-------------------|
-(5 KPIs — each measures a board-visible outcome, not a technical metric. Baseline is honest. Target is stretch but credible. Reporting Cadence tells the Board how often they will see this. NO empty cells.)
-
-[SECTION]
-
-## 6. Confidence Assessment & Board Recommendation
-
-⚠ MANDATORY: The Confidence Score MUST be a specific number — NEVER write [X]% literally.
-
-WRONG: **Confidence Score:** [X]%
-CORRECT: **Confidence Score:** 71%
-
-**Confidence Score:** [Write a specific number here, e.g. 71%]
-
-**Score Justification:**
-
-[One paragraph specific to {org_name}. Name the 2 specific factors that increase the Board's confidence in this strategy succeeding — e.g., regulatory mandate creates executive commitment, budget is sufficient for foundational phases. Then name the 2 specific factors that create execution risk — e.g., {sector} talent shortage, simultaneous closure of {{}}-many foundational gaps. End with the single most important action the Board must take in the first 90 days to de-risk the program.]
-
-### Critical Success Factors:
-
-| # | Factor | Why It Matters to the Board | Owner |
-|---|--------|----------------------------|-------|
-(4 factors. These are the conditions the Board must ensure are in place. "Why It Matters to the Board" answers the governance question, not the technical one. NO empty cells.)
-
-### Key Risks to Board Mandate:
-
-| # | Risk | Board Impact | Likelihood | Mitigation |
-|---|------|-------------|------------|------------|
-(4 risks — each framed as a risk to the Board's mandate, not a technical incident. Board Impact is financial, regulatory, or reputational. Mitigation is a Board-level action, not a technical fix. NO empty cells.)
-
-> **Board Recommendation:** Approve Phase 1 funding and authorize the establishment of [{{}}-role] with executive mandate within 30 days. This single action unlocks the entire strategy — without it, no subsequent investment can deliver sustainable compliance or resilience for {org_name}.
-"""
-
-
-
 # ────────────────────────────────────────────────────────────────────────────
 # DOCUMENT-TYPE QUALITY AUDIT
 # Called after section assembly to verify that technical strategies have
@@ -21577,6 +21328,8 @@ def _audit_doc_quality(sections, doc_subtype, lang, generation_mode='drafting'):
         _aq.IGNORECASE
     )
 
+    from release_engine_v3.gap_fallbacks import only_a_time as _only_time
+
     def _row_cells(ln):
         """Return ('DATA', cells) for a data row, ('SEP', None) for a separator,
         or ('OUT', None) for anything that ends table scanning."""
@@ -21619,8 +21372,7 @@ def _audit_doc_quality(sections, doc_subtype, lang, generation_mode='drafting'):
             if (not _cells[0].replace('.', '').isdigit()
                     or not _cells[1] or _cells[1] == '—'
                     or (_cells[1] and _tf_re.match(_cells[1]))
-                    or (_cells[2] and _cells[2] != '—' and _tf_re.match(_cells[2]))
-                    or (_cells[3] and _cells[3] != '—' and _tf_re.match(_cells[3]))):
+                    or _only_time(_cells[2]) or _only_time(_cells[3])):
                 _so_violated = True
                 break
         _sg85['incomplete_rows_in_canonical_table'] = sum(
@@ -21663,10 +21415,8 @@ def _audit_doc_quality(sections, doc_subtype, lang, generation_mode='drafting'):
                 if (not _cells[0].replace('.', '').isdigit()
                         or not _cells[1] or _cells[1] == '—'
                         or (_cells[1] and _tf_re.match(_cells[1]))
-                        or (_cells[2] and _cells[2] != '—'
-                            and _tf_re.match(_cells[2]))
-                        or (_cells[3] and _cells[3] != '—'
-                            and _tf_re.match(_cells[3]))):
+                        or _only_time(_cells[2])
+                        or _only_time(_cells[3])):
                     _so_violated = True
                     break
                 _so_row_count += 1
@@ -62133,6 +61883,8 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
     generation_mode controls repair prompt depth: drafting / consulting / assurance.
     """
     import re as _tr
+    from release_engine_v3 import gap_fallbacks
+    domain = domain_label(domain, lang)
 
     calls_made = 0
     MAX_REPAIR_CALLS = 3
@@ -62227,7 +61979,13 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
             f"ابدأ الرد بعنوان `### الأهداف الاستراتيجية:` مباشرة، بدون مقدمة."
         )
         _so_prompt = _so_prompt_ar if lang == 'ar' else _so_prompt_en
-        _so_repair = _call_ai(_so_prompt)
+        # Rows that are complete stay; the model is asked only when too few
+        # are, and the document's own gaps fill in when it does not answer.
+        if len(gap_fallbacks.sound_objectives(_vision)) >= 4:
+            _so_repair = gap_fallbacks.objectives_table(_vision, '', lang)
+        else:
+            _so_repair = (_call_ai(_so_prompt) or gap_fallbacks.objectives_table(
+                _vision, sections.get('gaps') or '', lang))
         if _so_repair and ('|' in _so_repair):
             if not _vision.strip():
                 # Entirely-missing section: synthesize a minimal vision wrapper
@@ -62262,58 +62020,6 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
                     _new_vision = _vision.rstrip() + '\n\n' + _so_repair.strip() + '\n'
             sections['vision'] = _new_vision
             print(f"[REPAIR] regenerated Strategic Objectives table ({_sub_count} replaced)", flush=True)
-        else:
-            # AI call failed (budget exhausted, network error, or returned
-            # unusable content). Synthesize a deterministic 5-row SO table
-            # from known gap count so the audit stops flagging and the
-            # document has SOMETHING usable. Table is intentionally generic —
-            # the save-gate will downgrade status to draft and cap the score.
-            _h_en = "### Strategic Objectives:"
-            _h_ar = "### الأهداف الاستراتيجية:"
-            _hdr_en = ("| # | Objective | Target Metric | Justification | Timeframe |\n"
-                       "|---|-----------|---------------|----------------|-----------|")
-            _hdr_ar = ("| # | الهدف الاستراتيجي | المقياس المستهدف | المبرر | الإطار الزمني |\n"
-                       "|---|--------------------|-----------------|--------|----------------|")
-            _rows_en = [
-                f"| 1 | Establish {domain} governance committee | Governance charter approved and committee operational | Closes identified governance gap | Within 6 months |",
-                f"| 2 | Deploy core {fw_short}-aligned controls | 100% of in-scope controls implemented | Closes identified control gaps | Within 12 months |",
-                f"| 3 | Implement {domain} training programme | ≥ 90% workforce completion | Closes identified awareness gap | Within 9 months |",
-                f"| 4 | Operationalize {domain} incident response | Playbook approved and tabletop exercised | Closes identified response gap | Within 12 months |",
-                f"| 5 | Launch {domain} continuous compliance monitoring | Monthly posture dashboard live | Closes identified assurance gap | Within 18 months |",
-            ]
-            _rows_ar = [
-                f"| 1 | إنشاء لجنة حوكمة {domain} | اعتماد الميثاق وتشغيل اللجنة | يغلق فجوة الحوكمة | خلال 6 أشهر |",
-                f"| 2 | نشر الضوابط الأساسية المتوائمة مع {fw_short} | تنفيذ 100% من الضوابط | يغلق فجوات الضبط | خلال 12 شهراً |",
-                f"| 3 | تنفيذ برنامج توعية {domain} | إكمال ≥ 90% من الموظفين | يغلق فجوة الوعي | خلال 9 أشهر |",
-                f"| 4 | تشغيل الاستجابة لحوادث {domain} | اعتماد دليل الحوادث وتمرين طاولة | يغلق فجوة الاستجابة | خلال 12 شهراً |",
-                f"| 5 | إطلاق رصد الامتثال المستمر لـ {domain} | لوحة وضع شهرية مباشرة | يغلق فجوة الضمان | خلال 18 شهراً |",
-            ]
-            _h = _h_ar if lang == 'ar' else _h_en
-            _hdr = _hdr_ar if lang == 'ar' else _hdr_en
-            _rows = _rows_ar if lang == 'ar' else _rows_en
-            _synth_so = _h + '\n\n' + _hdr + '\n' + '\n'.join(_rows) + '\n'
-            if not _vision.strip():
-                _vision_heading = (
-                    "## 1. Vision & Objectives" if lang == 'en'
-                    else "## 1. الرؤية والأهداف"
-                )
-                _lede_en = (f"**Vision:** {org_name} aims to establish a robust "
-                            f"{domain} posture aligned with {fw_short}.\n\n")
-                _lede_ar = (f"**الرؤية:** تسعى {org_name} إلى بناء وضع {domain} "
-                            f"متوائم مع {fw_short}.\n\n")
-                sections['vision'] = (_vision_heading + '\n\n'
-                                       + (_lede_ar if lang == 'ar' else _lede_en)
-                                       + _synth_so)
-            else:
-                _new_vision, _sub_count = _so_block_re.subn(
-                    _synth_so + '\n\n', _vision, count=1
-                )
-                if _sub_count == 0:
-                    _new_vision = _vision.rstrip() + '\n\n' + _synth_so
-                sections['vision'] = _new_vision
-            print("[REPAIR] injected synthesized Strategic Objectives fallback "
-                  "(AI regeneration unavailable)", flush=True)
-
     # ── Repair: KPI Assessment Guides ────────────────────────────────────────
     # Guard intentionally DOES NOT require sections.get('kpis') — when the
     # AI omitted the KPI section entirely (common in drafting mode), we
@@ -62328,28 +62034,8 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
             _kpi_hdr_en = "## 6. Key Performance Indicators"
             _kpi_hdr_ar = "## 6. مؤشرات الأداء الرئيسية"
             _kpi_hdr = _kpi_hdr_ar if lang == 'ar' else _kpi_hdr_en
-            if lang == 'ar':
-                _synth_kpi = (
-                    f"{_kpi_hdr}\n\n"
-                    f"| # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |\n"
-                    f"|---|-------------|-----------------|----------------|--------|----------------|\n"
-                    f"| 1 | نسبة تطبيق ضوابط {fw_short} | ≥ 95% | (الضوابط المطبّقة ÷ إجمالي الضوابط) × 100 | قياس التزام {domain} | خلال 12 شهراً |\n"
-                    f"| 2 | نسبة إغلاق الفجوات الحرجة | 100% | (الفجوات المغلقة ÷ الفجوات الحرجة) × 100 | إثبات نضج {domain} | خلال 9 أشهر |\n"
-                    f"| 3 | معدل إكمال التوعية | ≥ 90% | (الموظفون المدرّبون ÷ إجمالي الموظفين) × 100 | يغلق فجوة الوعي | خلال 6 أشهر |\n"
-                    f"| 4 | متوسط زمن اكتشاف الحوادث | ≤ 24 ساعة | المتوسط الحسابي لأزمنة الاكتشاف | فعالية الرصد | شهرياً |\n"
-                    f"| 5 | تغطية المراجعة الداخلية | ≥ 4 مراجعات/سنة | عدد المراجعات المنجزة | إثبات الامتثال المستمر | ربع سنوي |\n"
-                )
-            else:
-                _synth_kpi = (
-                    f"{_kpi_hdr}\n\n"
-                    f"| # | KPI Description | Target Value | Calculation Formula | Justification | Timeframe |\n"
-                    f"|---|-----------------|--------------|---------------------|---------------|-----------|\n"
-                    f"| 1 | {fw_short} control implementation rate | ≥ 95% | (Implemented controls ÷ Total in-scope controls) × 100 | Measures {domain} compliance posture | Within 12 months |\n"
-                    f"| 2 | Critical gap closure rate | 100% | (Closed critical gaps ÷ Total critical gaps) × 100 | Evidences {domain} maturity progression | Within 9 months |\n"
-                    f"| 3 | Awareness training completion | ≥ 90% | (Trained workforce ÷ Total workforce) × 100 | Closes awareness gap | Within 6 months |\n"
-                    f"| 4 | Mean time to detect incidents | ≤ 24 hours | Arithmetic mean of detection times | Monitoring effectiveness | Monthly |\n"
-                    f"| 5 | Internal review coverage | ≥ 4 reviews/year | Count of completed reviews | Demonstrates continuous compliance | Quarterly |\n"
-                )
+            _synth_kpi = _kpi_hdr + '\n\n' + gap_fallbacks.kpi_table(
+                sections.get('gaps') or '', lang)
             sections['kpis'] = _synth_kpi
             print(f"[REPAIR] synthesized minimal KPI main table (was empty) — "
                   f"5 rows, domain={domain}, framework={fw_short}", flush=True)
@@ -62358,28 +62044,6 @@ def _targeted_section_repair(sections, issues, doc_subtype, lang,
         kpi_rows = _tr.findall(r'^\|\s*\d+\s*\|\s*([^|]+)\|', kpi_table_text, _tr.MULTILINE)
         kpi_names = [k.strip() for k in kpi_rows if k.strip() and k.strip().lower()
                      not in ('kpi description', 'وصف المؤشر', '#', 'kpi')][:5]
-        # Last-resort: if parsing still yields no names (unusual table shape),
-        # fall back to 5 domain-generic KPI labels so the guide block always
-        # gets written and the audit flag clears.
-        if not kpi_names:
-            if lang == 'ar':
-                kpi_names = [
-                    f"نسبة تطبيق ضوابط {fw_short}",
-                    f"نسبة إغلاق فجوات {domain}",
-                    f"معدل إكمال التوعية",
-                    f"متوسط زمن اكتشاف الحوادث",
-                    f"تغطية المراجعة الداخلية",
-                ]
-            else:
-                kpi_names = [
-                    f"{fw_short} control implementation rate",
-                    f"{domain} gap closure rate",
-                    "Awareness training completion",
-                    "Mean time to detect incidents",
-                    "Internal review coverage",
-                ]
-            print('[REPAIR] kpi_names empty — using 5 domain-generic labels for guide synthesis',
-                  flush=True)
         if kpi_names:
             guide_prompt = f"""You are a GRC implementation specialist. {_mode_repair_hint}
 The following KPIs have been defined for a {domain} strategy at {org_name} under {fw_short}:
@@ -63427,7 +63091,7 @@ def api_generate_strategy():
 (فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 3 سنوات؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
 
 ### الأهداف الاستراتيجية:
-| # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر (لماذا هذا الهدف ضروري لهذه المنظمة تحديداً + متطلب {frameworks_ar}) | الإطار الزمني |
+| # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر | الإطار الزمني |
 |---|-------------------|-----------------|-----------------------------------------------------------------------------|---------------|
 {"| 1 | إنشاء " + _org_struct_detail_ar.split('.')[0] + " | هيكل تنظيمي معتمد مع تعيين القيادات | بدون هذا الهيكل لا يمكن تطبيق أي ضابط من " + frameworks_ar + " بشكل مستدام في هذه المنظمة | خلال 6 أشهر |" if _has_no_org_ar else ""}
 (أنشئ 6-7 أهداف — صف واحد لكل هدف. كل صف يجب أن يحتوي على 5 خلايا بالضبط تطابق الأعمدة الخمسة أعلاه.
@@ -63450,7 +63114,7 @@ def api_generate_strategy():
 
 [اكتب 3-4 جمل من السرد الاستشاري قبل الجدول. اذكر أرقام الفجوات التي تعالجها هذه الركيزة. وضّح ما يصبح مستحيلاً بدون هذه الركيزة. اربط بضابط أو نطاق محدد من {frameworks_ar}. اجعل السرد خاصاً بالملف التشخيصي لـ{org_name} — ليس عاماً.]
 
-| # | المبادرة | الوصف (الفجوة التي تُغلقها + التقنية/الأداة المقترحة إن انطبق) | المخرج المتوقع |
+| # | المبادرة | الوصف | المخرج المتوقع |
 |---|---------|---------------------------------------------------------------|---------------|
 (3-4 صفوف. كل مبادرة تُغلق فجوة مسماة. المبادرات التقنية تذكر الأنظمة/الأدوات المقترحة. لا خلايا فارغة.)
 
@@ -63462,9 +63126,9 @@ def api_generate_strategy():
 
 [اكتب 3-4 جمل من السرد الاستشاري. اذكر الأنظمة المقترحة لفجوات هذه المنظمة في مجال {domain}، وابنِ على ما لديها. اشرح كيف تبني هذه الركيزة على مخرجات الركيزة الأولى. حدد الفجوات التقنية التي تُغلقها وما المخاطر التشغيلية التي تستمر حتى تُنجز هذه الركيزة. اذكر البنية التقنية المقترحة على المستوى العالي — هذا جزء من الوثيقة التي يراجعها مجلس الإدارة قبل إقرار الميزانية.]
 
-| # | المبادرة | الوصف (الفجوة التي تُغلقها + الأداة/النظام المقترح) | المخرج المتوقع |
+| # | المبادرة | الوصف | المخرج المتوقع |
 |---|---------|---------------------------------------------------|---------------|
-(3-4 صفوف. كل مبادرة تذكر الأداة أو النظام المقترح. لا خلايا فارغة.)
+(3-4 صفوف. عمود «الوصف» يسمّي الفجوة التي تُغلقها المبادرة والأداة أو النظام المقترح. لا خلايا فارغة.)
 
 *يُقاس التقدم في هذه الركيزة بمؤشر KPI رقم 2 — انظر القسم السادس.*
 
@@ -63474,9 +63138,9 @@ def api_generate_strategy():
 
 [اكتب 3-4 جمل من السرد الاستشاري. وضّح البُعد البشري — لماذا الضوابط التقنية وحدها غير كافية بدون المبادرات الثقافية في هذه الركيزة. اذكر الوحدات والأدوار التي يتغير عملها وما تحتاجه من تدريب ودعم.]
 
-| # | المبادرة | الوصف (الفجوة التي تُغلقها + البرنامج/الأداة المقترحة) | المخرج المتوقع |
+| # | المبادرة | الوصف | المخرج المتوقع |
 |---|---------|-------------------------------------------------------|---------------|
-(3-4 صفوف. لا خلايا فارغة.)
+(3-4 صفوف. عمود «الوصف» يسمّي الفجوة التي تُغلقها المبادرة والبرنامج أو الأداة المقترحة. لا خلايا فارغة.)
 
 *يُقاس التقدم في هذه الركيزة بمؤشر KPI رقم 3 — انظر القسم السادس.*
 
@@ -63486,9 +63150,9 @@ def api_generate_strategy():
 
 [اكتب 3-4 جمل من السرد الاستشاري. وضّح كيف تُحوّل هذه الركيزة استثمارات الركائز السابقة إلى أدلة امتثال قابلة للتحقق أمام الجهات التنظيمية ومجلس الإدارة. اذكر آلية تقييم {frameworks_ar} المحددة أو متطلب التقارير التنظيمية الذي تُنجزه هذه الركيزة.]
 
-| # | المبادرة | الوصف (الفجوة التي تُغلقها + الأداة/المنهجية المقترحة) | المخرج المتوقع |
+| # | المبادرة | الوصف | المخرج المتوقع |
 |---|---------|-------------------------------------------------------|---------------|
-(3-4 صفوف. لا خلايا فارغة.)
+(3-4 صفوف. عمود «الوصف» يسمّي الفجوة التي تُغلقها المبادرة والبرنامج أو الأداة المقترحة. لا خلايا فارغة.)
 
 *يُقاس التقدم في هذه الركيزة بمؤشر KPI رقم 4 — انظر القسم السادس.*
 
@@ -63758,19 +63422,7 @@ Every initiative name must be specific enough that a different document for a di
             }.get(domain, 'organizational structure requirements')
             
             # ── PROMPT SELECTION ────────────────────────────────────────────
-            if is_board_summary:
-                prompt = _build_board_summary_prompt(
-                    domain=domain,
-                    domain_desc=domain_desc,
-                    org_context_block=org_context_block,
-                    gaps_table=gaps_table_en,
-                    fw_short=fw_short,
-                    data=data,
-                    maturity=maturity,
-                    generation_mode=_generation_mode,
-                )
-            else:
-                prompt = f"""You are a senior GRC consultant at a Big-4 firm (Deloitte / PwC / EY / KPMG level) specializing in **{domain_desc}**.
+            prompt = f"""You are a senior GRC consultant at a Big-4 firm (Deloitte / PwC / EY / KPMG level) specializing in **{domain_desc}**.
 
 You have just completed an initial diagnostic of the client organization. Your findings are below. Your task is to write a complete, professional strategy document that addresses THIS organization's specific situation — not a generic template.
 
@@ -63797,8 +63449,7 @@ GENERATION MODE: {_generation_mode.upper()}
   Every section must be present and well-formed. Tables must be complete with no empty cells.
   Narrative paragraphs can be 2-3 sentences — lighter than Consulting mode but still substantive.
   Do NOT write placeholder text. Every recommendation must still name a gap it closes.
-  The document Status header should read "Draft — Pending Review".
-  Mark strategic objectives as provisional: add "(Draft)" after each timeframe.'''
+  The document Status header should read "Draft — Pending Review".'''
 ) if _is_drafting else (
 '''- CONSULTING MODE RULES — MANDATORY DEPTH REQUIREMENTS:
   AUDIENCE: Board of Directors and Senior Management — this document will be presented to strategic decision-makers, NOT the technical team.
@@ -63969,7 +63620,7 @@ Each pillar has its own narrative paragraph THEN its own table:
 
 [Write 3-4 sentences of KPMG narrative BEFORE the table. Name the specific gap numbers this pillar closes (e.g. Gap #1, Gap #2). Open with the governance/strategic decision this pillar requires from the board. Explain what becomes structurally impossible without this pillar. Link to a {fw_short} domain or control. Make it specific to {org_name}'s diagnostic profile — NOT generic.]
 
-| # | Initiative | Description (gap it closes + tool/system if technical) | Expected Deliverable |
+| # | Initiative | Description | Expected Deliverable |
 |---|-----------|--------------------------------------------------------|---------------------|
 (EXACTLY 3-4 rows. '#' = 1,2,3 only. Description must name the specific gap AND the specific tool/system/methodology for technical initiatives. NO empty cells.)
 
@@ -63981,7 +63632,7 @@ Each pillar has its own narrative paragraph THEN its own table:
 
 [Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar builds on Pillar 1's governance foundation. Name the systems recommended for this organization's {domain} gaps, build on what it already has, and explain how each closes its gap. State the operational risk that persists until this pillar is in place.]
 
-| # | Initiative | Description (gap it closes + specific tool/system recommended) | Expected Deliverable |
+| # | Initiative | Description | Expected Deliverable |
 |---|-----------|----------------------------------------------------------------|---------------------|
 (Write EXACTLY 3-4 rows as a markdown pipe table. Column '#': 1,2,3 only. Column 'Description': name which gap it closes AND the specific tool/system. NO empty cells.)
 
@@ -63993,7 +63644,7 @@ Each pillar has its own narrative paragraph THEN its own table:
 
 [Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain the human capital dimension — why technology controls alone are insufficient without the people and culture initiatives in this pillar. Name the units and roles whose way of working changes, and the training or support they need.]
 
-| # | Initiative | Description (gap it closes + program/platform recommended) | Expected Deliverable |
+| # | Initiative | Description | Expected Deliverable |
 |---|-----------|-----------------------------------------------------------|---------------------|
 (Write EXACTLY 3-4 rows as a markdown pipe table. Column '#': 1,2,3 only. Column 'Description': name which gap it closes AND the program/platform. NO empty cells.)
 
@@ -64005,7 +63656,7 @@ Each pillar has its own narrative paragraph THEN its own table:
 
 [Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar converts all previous pillar investments into verifiable, auditable compliance status demonstrable to the board and regulators. Identify the specific {fw_short} assessment mechanism or regulatory reporting requirement this pillar fulfils. Name who checks, what evidence is kept and who receives the report.]
 
-| # | Initiative | Description (gap it closes + tool/methodology recommended) | Expected Deliverable |
+| # | Initiative | Description | Expected Deliverable |
 |---|-----------|-----------------------------------------------------------|---------------------|
 (Write EXACTLY 3-4 rows as a markdown pipe table. Column '#': 1,2,3 only. Column 'Description': name which gap it closes AND the specific tool/methodology. NO empty cells.)
 
@@ -64209,6 +63860,11 @@ CORRECT: | 2 | Regulatory Interpretation Alignment | Consistent {fw_short} appli
 
         # ── Structured logging before main AI call ───────────────────────────
         import time as _time_mod
+        if is_board_summary and _document_type == 'strategy':
+            return _generate_board_summary(
+                data, domain, lang,
+                org_context_block_ar if lang == 'ar' else org_context_block,
+                gaps_table if lang == 'ar' else gaps_table_en)
         _provider_for_log = get_ai_provider('generate')
         _prompt_chars = len(prompt)
         # PR-5B.8B Section E: coarse stage beacon — prompt_build. Emitted
@@ -69552,16 +69208,11 @@ The confidence score is based on a comprehensive assessment of the organization'
                             if (not _converge['converged']
                                     and _converge['final_defects']):
                                 _final_blockers = _converge['final_defects']
-                                _blocker_summary_en = '; '.join(
-                                    f'{tag} ({sec}) {cnt}/{floor}'
-                                    for sec, tag, cnt, floor
-                                    in _final_blockers
-                                )
-                                _blocker_summary_ar = '؛ '.join(
-                                    f'{tag} ({sec}) {cnt}/{floor}'
-                                    for sec, tag, cnt, floor
-                                    in _final_blockers
-                                )
+                                _blocker_names = [
+                                    _STRATEGY_SECTION_NAMES.get(
+                                        sec, (sec, sec))[lang == 'ar']
+                                    for sec in dict.fromkeys(
+                                        d[0] for d in _final_blockers)]
                                 print(
                                     '[STRATEGY-GATE] save_decision=BLOCKED '
                                     'reason=convergence_failed '
@@ -69572,18 +69223,15 @@ The confidence score is based on a comprehensive assessment of the organization'
                                     'success': False,
                                     'strategy_id': None,
                                     'error': (
-                                        f'Strategy could not be converged '
-                                        f'after {_converge["iterations"]} '
-                                        f'repair cycle(s). Remaining defects: '
-                                        f'{_blocker_summary_en}. Please '
-                                        f'regenerate.'
+                                        'The strategy was not completed and '
+                                        'was not saved. Incomplete sections: '
+                                        + ', '.join(_blocker_names)
+                                        + '. Please generate it again.'
                                         if lang == 'en' else
-                                        f'تعذّر الوصول بالاستراتيجية إلى '
-                                        f'حالة قابلة للحفظ بعد '
-                                        f'{_converge["iterations"]} دورة '
-                                        f'إصلاح. العيوب المتبقية: '
-                                        f'{_blocker_summary_ar}. يُرجى '
-                                        f'إعادة التوليد.'
+                                        'لم تكتمل الاستراتيجية ولم تُحفظ. '
+                                        'الأقسام غير المكتملة: '
+                                        + '، '.join(_blocker_names)
+                                        + '. أعد التوليد.'
                                     ),
                                     'convergence_blockers': [
                                         list(d) for d in _final_blockers
@@ -78091,6 +77739,7 @@ def api_modify_policy():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@_finish_what_was_started
 def _run_policy_revision_task(task_id, user_id, prompt, lang, framework, policy_id):
     """Rewrite a policy after its review and save it on the same policy.
 
@@ -93100,7 +92749,7 @@ _DIAGNOSTIC_QUESTIONS = {
         "Does a dedicated cybersecurity function (CISO / department) exist?",
         "Are formal policies (Acceptable Use, ISMS, Incident Response) documented and approved?",
         "Has a risk assessment been conducted in the last 12 months?",
-        "Is NCA ECC / SAMA CSF compliance formally tracked?",
+        "Is compliance with the selected frameworks formally tracked?",
         "Are privileged access controls and MFA deployed across critical systems?",
         "Is there a Security Operations Centre (SOC) or 24/7 monitoring capability?",
         "Has a Business Continuity / DR test been performed in the last 12 months?",
@@ -93109,17 +92758,17 @@ _DIAGNOSTIC_QUESTIONS = {
     'Data Management': [
         "Is there a Chief Data Officer (CDO) or equivalent data governance role?",
         "Does a formal data classification scheme exist and is it enforced?",
-        "Is a Records of Processing Activities (RoPA) maintained per PDPL?",
+        "Is a record of personal data processing activities maintained?",
         "Are data quality standards defined and measured?",
         "Is a data catalog or enterprise data dictionary maintained?",
         "Have data retention and deletion schedules been established?",
-        "Are third-party data sharing agreements reviewed for PDPL compliance?",
+        "Are third-party data sharing agreements reviewed against the selected regulations?",
         "Is citizen rights request handling (access, correction, deletion) operational?",
     ],
     'Artificial Intelligence': [
         "Is there a formal AI governance framework or ethics policy?",
         "Are AI models documented (model cards, explainability statements)?",
-        "Is SDAIA AI Ethics Principles compliance formally assessed?",
+        "Is compliance with the selected AI frameworks formally assessed?",
         "Is there an AI risk register covering bias, drift, and adversarial risks?",
         "Are human-in-the-loop controls defined for high-risk AI decisions?",
         "Is AI training data reviewed for quality, bias, and consent?",
@@ -93140,7 +92789,7 @@ _DIAGNOSTIC_QUESTIONS = {
         "Is a formal risk appetite statement approved by the Board?",
         "Is an enterprise risk register maintained and regularly updated?",
         "Is a risk committee / governance structure formally established?",
-        "Are COSO ERM / ISO 31000 aligned methodologies adopted?",
+        "Is an approved risk management methodology applied across the organisation?",
         "Are key risks linked to strategic objectives?",
         "Is risk reporting provided to the Board on a quarterly basis?",
         "Are risk treatment plans tracked and evidenced?",
@@ -93163,7 +92812,7 @@ _DIAGNOSTIC_QUESTIONS_AR = {
         "هل يوجد وظيفة أمن سيبراني مخصصة (CISO / قسم)؟",
         "هل السياسات الرسمية (الاستخدام المقبول، ISMS، الاستجابة للحوادث) موثقة ومعتمدة؟",
         "هل أُجري تقييم للمخاطر خلال الـ 12 شهراً الماضية؟",
-        "هل يُتابع الامتثال لـ NCA ECC / SAMA CSF بشكل رسمي؟",
+        "هل يُتابع الامتثال للأطر المختارة بشكل رسمي؟",
         "هل ضوابط الوصول المتميز والمصادقة الثنائية مُطبَّقة عبر الأنظمة الحرجة؟",
         "هل يوجد مركز عمليات أمن (SOC) أو قدرة مراقبة على مدار الساعة؟",
         "هل أُجري اختبار استمرارية الأعمال / التعافي من الكوارث خلال الـ 12 شهراً الماضية؟",
@@ -93172,17 +92821,17 @@ _DIAGNOSTIC_QUESTIONS_AR = {
     'Data Management': [
         "هل يوجد مدير بيانات رئيسي (CDO) أو دور مكافئ لحوكمة البيانات؟",
         "هل يوجد مخطط تصنيف بيانات رسمي مطبَّق؟",
-        "هل يُحتفظ بسجل أنشطة المعالجة (RoPA) وفق نظام PDPL؟",
+        "هل يُحتفظ بسجل لأنشطة معالجة البيانات الشخصية؟",
         "هل معايير جودة البيانات محددة وتُقاس؟",
         "هل يُوجد كتالوج بيانات أو قاموس بيانات مؤسسي؟",
         "هل جداول الاحتفاظ بالبيانات وحذفها محددة؟",
-        "هل اتفاقيات مشاركة البيانات مع أطراف ثالثة مراجعة لامتثال PDPL؟",
+        "هل تُراجع اتفاقيات مشاركة البيانات مع الأطراف الثالثة وفق الأنظمة المختارة؟",
         "هل معالجة طلبات حقوق الأفراد (الوصول، التصحيح، الحذف) تعمل فعلياً؟",
     ],
     'Artificial Intelligence': [
         "هل يوجد إطار رسمي لحوكمة الذكاء الاصطناعي أو سياسة لأخلاقياته؟",
         "هل نماذج الذكاء الاصطناعي موثقة (بطاقات النماذج، بيانات قابلية التفسير)؟",
-        "هل يُقيَّم الالتزام بمبادئ أخلاقيات الذكاء الاصطناعي الصادرة عن سدايا رسمياً؟",
+        "هل يُقيَّم الالتزام بأطر الذكاء الاصطناعي المختارة رسمياً؟",
         "هل يوجد سجل لمخاطر الذكاء الاصطناعي يشمل التحيز والانحراف والهجمات العدائية؟",
         "هل ضوابط التدخل البشري محددة للقرارات عالية المخاطر؟",
         "هل تُراجع بيانات التدريب من حيث الجودة والتحيز والموافقة؟",
@@ -93203,7 +92852,7 @@ _DIAGNOSTIC_QUESTIONS_AR = {
         "هل يوجد بيان رسمي لشهية المخاطر معتمد من مجلس الإدارة؟",
         "هل يوجد سجل مخاطر مؤسسي يُحدَّث بانتظام؟",
         "هل توجد لجنة للمخاطر أو هيكل حوكمة رسمي لها؟",
-        "هل المنهجية المطبقة متوافقة مع COSO ERM أو ISO 31000؟",
+        "هل تُطبَّق منهجية معتمدة لإدارة المخاطر في كل المنظمة؟",
         "هل المخاطر الرئيسية مرتبطة بالأهداف الاستراتيجية؟",
         "هل تُرفع تقارير المخاطر إلى مجلس الإدارة كل ربع سنة؟",
         "هل تُتابع خطط معالجة المخاطر وتُوثق أدلتها؟",
@@ -93797,6 +93446,17 @@ STRATEGY_SECTION_ORDER = (
 )
 
 
+_STRATEGY_SECTION_NAMES = {
+    'vision': ('Vision and objectives', 'الرؤية والأهداف'),
+    'pillars': ('Strategic pillars', 'الركائز الاستراتيجية'),
+    'environment': ('Regulatory environment', 'البيئة التنظيمية'),
+    'gaps': ('Gap analysis', 'تحليل الفجوات'),
+    'roadmap': ('Roadmap', 'خارطة الطريق'),
+    'kpis': ('Performance indicators', 'مؤشرات الأداء'),
+    'confidence': ('Confidence and risks', 'الثقة والمخاطر'),
+}
+
+
 _SECTION_HEADING_WORDS = (
     ('confidence', ('تقييم الثقة', 'درجة الثقة', 'تقييم الجاهزية', 'confidence')),
     ('kpis', ('مؤشرات الأداء', 'key performance', 'kpi', 'integrated performance')),
@@ -93869,7 +93529,7 @@ def _generate_strategy_text(prompt, lang, in_parts=True):
     task_id = _strategy_heartbeat_begin_ai_call(section='strategy')
     try:
         with ThreadPoolExecutor(max_workers=len(PARTS)) as pool:
-            jobs = [(keys, pool.submit(_ask, keys)) for keys in PARTS]
+            jobs = [(keys, pool.submit(_in_this_context(_ask), keys)) for keys in PARTS]
             for keys, job in jobs:
                 try:
                     text = job.result()
@@ -93919,7 +93579,7 @@ def _save_written_strategy(content, prompt, data, domain):
         _strategy_heartbeat_begin_ai_call(section='strategy')
         try:
             with ThreadPoolExecutor(max_workers=4) as pool:
-                for key, text in pool.map(_again, bad.items()):
+                for key, text in pool.map(_in_this_context(_again), bad.items()):
                     got = _ws.split(text, _section_of_heading).get(key)
                     if got and (key not in sections or key not in
                                 _ws.problems(dict(sections, **{key: got}))):
@@ -93937,19 +93597,32 @@ def _save_written_strategy(content, prompt, data, domain):
             sections, org_facts.current() or {}, 'en')
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-EN] confidence not graded: {exc}', flush=True)
+    title = strategy_document_title(domain, 'en')
+    return _store_written_strategy(
+        {k: sections[k] for k in _ws.ORDER}, data, domain, 'en', title)
+
+
+def _store_written_strategy(sections, data, domain, lang, title, board=False):
+    """Save the sections as they are and answer the page."""
+    from release_engine_v3 import written_strategy as _ws
+    user_id = session['user_id']
     _bump_stage('save_gate')
     frameworks = [str(f) for f in (
         data.get('frameworks') or data.get('selected_frameworks') or [])]
-    title = strategy_document_title(domain, 'en')
-    sections = {k: sections[k] for k in _ws.ORDER}
     text = _ws.document(sections)
     content_json = _sections_to_json(
-        sections, domain=domain, lang='en', title=title)
+        sections, domain=domain, lang=lang, title=title)
     if isinstance(content_json, dict):
         content_json['selected_frameworks'] = frameworks
         content_json['frameworks'] = frameworks
     saved = dict(sections)
-    saved['_contract_meta'] = {'domain': domain, 'as_written': True}
+    saved['_contract_meta'] = {
+        'domain': domain, 'as_written': True, 'board': board}
+    if board and isinstance(content_json, dict):
+        # its own headings, numbered one to six
+        for section in content_json.get('sections') or []:
+            head = re.match(r'##\s*([^\n]+)', sections[section['key']])
+            section.update(number='', title=head.group(1).strip() if head else '')
     mode = data.get('generation_mode', 'drafting')
     conn = get_db()
     cur = conn.execute(
@@ -93958,16 +93631,16 @@ def _save_written_strategy(content, prompt, data, domain):
             document_title, sections_json, content_json, generation_mode,
             diagnostic_id, artifact_status, publishability_score,
             selected_frameworks)
-           VALUES (?, ?, ?, ?, ?, 'en', ?, ?, ?, ?, ?, ?, ?, ?)''',
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
         (user_id, data.get('domain'), data.get('org_name'),
-         data.get('sector'), text, title,
+         data.get('sector'), text, lang, title,
          json.dumps(saved, ensure_ascii=False),
          json.dumps(content_json, ensure_ascii=False), mode,
          data.get('diagnostic_id'), 'reviewed', 80,
          json.dumps(frameworks, ensure_ascii=False)))
     strategy_id = cur.lastrowid
     conn.commit()
-    print(f'[STRATEGY-EN] saved as written id={strategy_id} '
+    print(f'[STRATEGY] saved as written id={strategy_id} '
           f'chars={len(text)}', flush=True)
     try:
         _auto_capture_traceability(user_id, strategy_id, data, sections,
@@ -93976,9 +93649,10 @@ def _save_written_strategy(content, prompt, data, domain):
         print(f'[STRATEGY-EN] traceability skipped: {exc}', flush=True)
     log_action(user_id, 'generate_strategy', {
         'domain': data.get('domain'), 'org_name': data.get('org_name'),
-        'sector': data.get('sector'), 'language': 'en'})
+        'sector': data.get('sector'), 'language': lang})
     pipe, where = {}, data.get('domain', 'General')
-    for name, key, extract in (
+    # a board paper decides; the work items come from the detailed strategy
+    for name, key, extract in () if board else (
             ('initiatives', 'pillars', pipe_initiatives_to_tasks),
             ('gaps', 'gaps', pipe_gaps_to_tasks),
             ('roadmap', 'roadmap', pipe_roadmap_to_tasks),
@@ -93992,6 +93666,50 @@ def _save_written_strategy(content, prompt, data, domain):
         'success': True, 'sections': sections, 'content_json': content_json,
         'strategy_id': strategy_id, 'pipe': pipe,
         'partial_sections': None, 'missing_sections': None})
+
+
+def _generate_board_summary(data, domain, lang, profile, gaps):
+    """Write the board summary in one answer and save it as written. A section
+    that is missing, cut off or thin is asked for once more on its own."""
+    from release_engine_v3 import board_summary as _bs
+    label = domain_display_name(domain, lang)
+    prompt = _bs.prompt(
+        lang, domain=label, profile=profile, gaps=gaps,
+        frameworks=[str(f) for f in data.get('frameworks') or []],
+        mode=data.get('generation_mode') or 'drafting')
+    _bump_stage('ai_generation_started')
+    _strategy_heartbeat_begin_ai_call(section='strategy')
+    try:
+        text, _done = _generate_document(prompt, lang, 'strategy')
+        advisory = _ai_fallback_advisory_error(text, lang)
+        if advisory:
+            return jsonify({'success': False, 'error': advisory,
+                            'limit_reached': True}), 503
+        sections = _bs.split(text)
+        for key, why in _bs.problems(sections, lang).items():
+            print(f'[BOARD] asking again for {key}: {why}', flush=True)
+            again, _done = _generate_document(
+                _bs.section_prompt(prompt, _bs.KEYS.index(key) + 1, why, lang),
+                lang, 'strategy')
+            got = _bs.split(again).get(key)
+            if got and key not in _bs.problems(dict(sections, **{key: got}), lang):
+                sections[key] = got
+    except (ProviderTimeoutError, RuntimeError) as exc:
+        print(f'[BOARD] generation failed: {exc}', flush=True)
+        return jsonify({'success': False, 'error': str(exc)}), 503
+    finally:
+        _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+    bad = _bs.problems(sections, lang)
+    if bad:
+        print(f'[BOARD] not complete: {bad}', flush=True)
+        names = [_bs.HEADINGS[_bs.lang_of(lang)][_bs.KEYS.index(k)] for k in bad]
+        return jsonify({'success': False, 'error': (
+            'لم يكتمل ملخص مجلس الإدارة، ولم يُحفظ. الأقسام الناقصة: '
+            + '، '.join(names) + '. أعد التوليد.' if lang == 'ar' else
+            'The board summary was not completed and was not saved. Missing: '
+            + ', '.join(names) + '. Please generate it again.')}), 422
+    return _store_written_strategy(
+        sections, data, domain, lang, _bs.title(label, lang), board=True)
 
 
 def _written_strategy_sections(row):
@@ -94027,14 +93745,21 @@ def _written_strategy_export(data, row):
     if not sections:
         return data
     mode = row['generation_mode'] or 'drafting'
-    title = strategy_document_title(row['domain'] or '', 'en')
+    lang = row['language'] or 'en'
+    board = bool((json.loads(row['sections_json']).get('_contract_meta')
+                  or {}).get('board'))
+    title = (row['document_title']
+             or strategy_document_title(row['domain'] or '', lang))
     text = _ws.document(sections, title)
     if not _enforce_export_gate('strategy', row['id'], text, mode,
                                 row['user_id']).get('allowed'):
         return data
     out = dict(data)
-    out.update(content=text, language='en', artifact_type='derived_report',
-               document_type='derived_report', doc_type='Strategic Plan',
+    out.update(content=text, language=lang, artifact_type='derived_report',
+               document_type='derived_report', doc_type=(
+                   'Strategic Plan' if not board else
+                   'ملخص مجلس الإدارة' if lang == 'ar' else
+                   'Board Executive Summary'),
                artifact_id=None, strategy_id=None, generation_mode='drafting',
                org_name=out.get('org_name') or row['org_name'] or '',
                sector=out.get('sector') or row['sector'] or '',
@@ -94054,7 +93779,7 @@ def _generate_in_parts(prompt, lang, user_id, kind, parts, joiner):
             user_id=user_id, rounds=2)
     total = sum(len(p) for p in parts)
     with ThreadPoolExecutor(max_workers=len(parts)) as pool:
-        answers = list(pool.map(_ask, parts))
+        answers = list(pool.map(_in_this_context(_ask), parts))
     for text, _done in answers:
         if _ai_fallback_advisory_error(text, lang):
             return text, False
@@ -96773,6 +96498,7 @@ def _incomplete_note(val, lang):
     return val
 
 
+@_finish_what_was_started
 def _run_policy_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save policy, store artifact_id in task result."""
     try:
@@ -97017,6 +96743,7 @@ def api_policy_latest():
 # AUDIT — async worker + endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
+@_finish_what_was_started
 def _run_audit_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save audit, store artifact_id in task result."""
     try:
@@ -97388,6 +97115,7 @@ def _risk_analysis_has_risk_native_content(content):
     return False
 
 
+@_finish_what_was_started
 def _run_risk_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save risk analysis."""
     try:
@@ -98541,6 +98269,7 @@ def _build_training_prompt(data):
     return prompt
 
 
+@_finish_what_was_started
 def _run_training_generation_task(task_id, user_id, data):
     """Background worker: generate training material and save to DB."""
     import json as _j

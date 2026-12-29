@@ -159,7 +159,7 @@
                     {%- endif %}
                 </div>
                 <div class="meta">
-                    <span><i class="fas fa-layer-group"></i> {{ doc.domain }}</span>
+                    <span><i class="fas fa-layer-group"></i> {{ domain_label(doc.domain, lang) }}</span>
                     {% if doc.subtitle %}<span><i class="fas fa-tag"></i> {{ doc.subtitle }}</span>{% endif %}
                     <span><i class="fas fa-calendar"></i> {{ doc.created_at[:16] if doc.created_at else '—' }}</span>
                     <span><i class="fas fa-globe"></i> {{ doc.language|upper }}</span>

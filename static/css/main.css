@@ -3735,15 +3735,17 @@ select option,
     width: 110px !important; white-space: nowrap !important;
 }
 
-/* KPI Summary: narrow # and fixed Timeframe (col 6) */
+/* Implementation and assessment guides: the step number needs little room */
+.document-page table.step-first-col th:first-child,
+.document-page table.step-first-col td:first-child {
+    width: 76px !important; text-align: center !important; white-space: nowrap !important;
+}
+
+/* KPI Summary: narrow #; the sixth column is the source, which must wrap */
 .document-page table.schema-kpi-summary th:nth-child(1),
 .document-page table.schema-kpi-summary td:nth-child(1) {
     width: 44px !important; min-width: 40px !important; max-width: 48px !important;
     text-align: center !important; white-space: nowrap !important;
-}
-.document-page table.schema-kpi-summary th:nth-child(6),
-.document-page table.schema-kpi-summary td:nth-child(6) {
-    width: 110px !important; white-space: nowrap !important;
 }
 
 /* Gap Analysis: narrow # col, fixed Priority (col 4) and Status (col 5) */
@@ -4374,6 +4376,7 @@ select option,
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content { background: #fff; color: #334155; }
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content :is(p, li, blockquote) { color: #334155 !important; }
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content strong { color: #1f2a44 !important; }
+#strategy-content .document-page :is(p, li) strong { color: #1f2a44 !important; }
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content h1 { color: #fff !important; }
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content h2 { color: #fff !important; background: #1f2f57 !important; }
 :is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content :is(h1, h2) strong { color: inherit !important; }
