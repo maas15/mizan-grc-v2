@@ -18572,19 +18572,21 @@ def api_get_document(doc_type, doc_id):
     elif doc_type == 'policy':
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['content']) if doc['content'] else doc['content']
+            content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'],
                             'language': doc['language'], **_status_fields(doc)})
     elif doc_type == 'audit':
         doc = conn.execute('SELECT * FROM audits WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['content']) if doc['content'] else doc['content']
+            content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'],
                             'language': doc['language'], **_status_fields(doc)})
     elif doc_type == 'risk':
         doc = conn.execute('SELECT * FROM risks WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['analysis']) if doc['analysis'] else doc['analysis']
+            content = _tidy_plain_document(
+                doc['analysis'], 'risk', doc['domain'],
+                doc['language'] if 'language' in doc.keys() else 'en') if doc['analysis'] else doc['analysis']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en'})
     
     return jsonify({'success': False, 'error': 'Document not found'}), 404
@@ -52769,6 +52771,49 @@ def _is_generic_export_document_type(document_type):
             in _GENERIC_EXPORT_DOCUMENT_TYPES)
 
 
+def _tidy_plain_document(text, document_type='policy', domain='', lang=''):
+    """Clean generated text by document type (see ``plain_document``)."""
+    if _is_plain_document_export(domain, lang, document_type):
+        from release_engine_v3.plain_document import tidy
+        return tidy(text)
+    return ensure_markdown_formatting(text)
+
+
+def _is_plain_document_export(domain, lang, document_type):
+    """True for documents that are not strategies: their text is the document.
+
+    Policies, procedures, audits and derived reports always; a risk analysis
+    unless it was compiled to the fixed Arabic ERM register model. The
+    strategy path rebuilt the others from keyword-grouped sections, which
+    moved "8. Risk summary" to the top and shifted table cells.
+    """
+    if _is_generic_export_document_type(document_type):
+        return True
+    if str(document_type or '').strip().lower() in ('risk', 'risk_assessment'):
+        return not _rel33_risk_native_compiler_applies(domain, lang)
+    return False
+
+
+def _plain_cover_org(org_name, domain, lang):
+    """Organisation shown on a plain document's cover."""
+    name = str(org_name or '').strip()
+    if name and name != 'The Organization':
+        return name
+    try:
+        _uid = session.get('user_id')
+        if _uid:
+            row = get_db().execute(
+                "SELECT org_name FROM org_memory WHERE user_id = ? "
+                "AND COALESCE(org_name, '') <> '' "
+                'ORDER BY (domain = ?) DESC LIMIT 1',
+                (_uid, domain or '')).fetchone()
+            if row and str(row['org_name'] or '').strip():
+                return str(row['org_name']).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return 'المنظمة' if str(lang or '').startswith('ar') else 'The Organization'
+
+
 def _leading_title_is_redundant(markdown_text, doc_type):
     """True when the document's leading H1 only repeats the cover label.
 
@@ -52813,7 +52858,7 @@ def _generic_toc_entries(markdown_text):
 
 def _rel36_export_authoritative(domain, lang, document_type='strategy'):
     """REL36 — bilingual strategy export uses the same REL3 path as Arabic."""
-    if _is_generic_export_document_type(document_type):
+    if _is_plain_document_export(domain, lang, document_type):
         return False
     if _rel31_is_authoritative(domain, lang):
         return True
@@ -78859,7 +78904,7 @@ Write a professional risk appetite statement aligned with COSO ERM and ISO 31000
         
         # Ensure consistent table formatting
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'derived_report')
         except Exception:
             pass
         
@@ -79684,7 +79729,7 @@ Additional Instructions:
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'policy')
         except Exception:
             pass
 
@@ -80189,7 +80234,8 @@ Description of threat and potential sources
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, 'risk', data.get('domain'), lang)
         except Exception:
             pass
         
@@ -80763,7 +80809,7 @@ You MUST provide SEPARATE implementation guides for EVERY finding — high, medi
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'audit')
         except Exception:
             pass
 
@@ -81030,7 +81076,8 @@ def api_generate_pdf_async():
         content = _db_canonical
     elif _art_id_a:
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, _art_type_a, domain, lang)
         except Exception as _nf_e:
             print(f'[ASYNC-NORM] PDF client-content normalize failed: {_nf_e}', flush=True)
 
@@ -82052,7 +82099,8 @@ def api_generate_docx_async():
             content = _db_canonical
         elif _art_id_a:
             try:
-                content = ensure_markdown_formatting(content)
+                content = _tidy_plain_document(
+                    content, _art_type_a, domain, lang)
             except Exception as _nf_e:
                 print(f'[ASYNC-NORM] DOCX client-content normalize failed: {_nf_e}', flush=True)
 
@@ -83187,6 +83235,16 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     if governance_headings is not None:
         _docx_is_strategy_early = False
 
+    _docx_plain = (
+        governance_headings is None and not _docx_is_strategy_early
+        and export_document_type is not None
+        and _is_plain_document_export(domain, lang, export_document_type))
+    _docx_plain_title = ''
+    if _docx_plain:
+        from release_engine_v3 import plain_document as _plain
+        content = _plain.tidy(content)
+        _docx_plain_title = _plain.document_title(content)
+
     def _docx_render_toc_page(doc_model=None):
         """PR-CY55 — TOC page; uses full model entries when available."""
         if _saved_cover_active:
@@ -84000,6 +84058,9 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             _today_docx = _dt_docx.date.today().strftime('%d %B %Y')
             _org_display = org_name.strip() if org_name and org_name.strip() else 'The Organization'
             _sector_display = sector.strip() if sector and sector.strip() else '—'
+            if _docx_plain:
+                _today_docx = _plain.cover_date(_dt_docx.date.today(), lang)
+                _org_display = _plain_cover_org(org_name, domain, lang)
             _doc_type_display = doc_type if doc_type else ('وثيقة استراتيجية' if is_arabic else 'Strategy Document')
             if is_arabic:
                 # same wording as the PDF cover and the control card
@@ -84058,7 +84119,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             # ── Document type (large title) ───────────────────────────────────
             title_p = doc.add_paragraph()
             title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT if not is_arabic else WD_ALIGN_PARAGRAPH.RIGHT
-            title_run = title_p.add_run(_doc_type_display)
+            title_run = title_p.add_run(_docx_plain_title or _doc_type_display)
             title_run.bold = True
             title_run.font.name = 'Arial'
             title_run.font.size = Pt(22)
@@ -84109,6 +84170,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     ['Prepared',       _today_docx],
                     ['Prepared by',    'Mizan GRC Platform'],
                 ]
+            if _docx_plain:
+                _meta_rows.insert(1, [
+                    'المجال' if is_arabic else 'Domain', _domain_display])
+                if _sector_display == '—':
+                    _meta_rows = [
+                        _m for _m in _meta_rows
+                        if _m[0] not in ('القطاع', 'Sector')]
 
             meta_tbl = doc.add_table(rows=len(_meta_rows), cols=2)
             meta_tbl.style = 'Table Grid'
@@ -85803,7 +85871,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     # ---- Process content line by line ----
     try:
-        content = ensure_markdown_formatting(content)
+        if not _docx_plain:
+            content = ensure_markdown_formatting(content)
     except Exception as fmt_err:
         print(f"DOCX WARNING: ensure_markdown_formatting failed: {fmt_err}", flush=True)
     # PR-5B.8R — apply Arabic heading punctuation normalization to DOCX
@@ -85814,6 +85883,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     except Exception:
         pass
     
+    _docx_tidied = content
     # Strip AI-generated metadata table (download function adds proper header)
     import re as re_docx
     content = re_docx.sub(r'^\s*\|\s*\|\s*\|\s*\n\|---\|---\|\s*\n(?:\|[^\n]*\|\s*\n)*', '', content, flags=re.MULTILINE)
@@ -85875,6 +85945,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         _docx_rep.append(_dl2)
     content = '\n'.join(_docx_rep)
     
+    if _docx_plain:
+        # The passes above rewrite strategy tables; a plain document was
+        # already tidied and keeps its own tables and labels.
+        content = _docx_tidied
+        if _leading_title_is_redundant(content, doc_type):
+            content = re_docx.sub(
+                r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
     last_table_spacer = None
     lines = [] if (_docx_is_strategy or _docx_professional) else content.split('\n')
     i = 0
@@ -85894,8 +85971,16 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             
             # Table
             if line.startswith('|') and '|' in line[1:]:
-                table_data, new_idx = parse_markdown_table(lines, i)
-                table_data = _normalize_export_table_rows(table_data)
+                if _docx_plain:
+                    table_data, new_idx = [], i
+                    while (new_idx < len(lines)
+                           and lines[new_idx].strip().startswith('|')):
+                        if not _plain.is_separator(lines[new_idx]):
+                            table_data.append(_plain.split_row(lines[new_idx]))
+                        new_idx += 1
+                else:
+                    table_data, new_idx = parse_markdown_table(lines, i)
+                    table_data = _normalize_export_table_rows(table_data)
                 if table_data and len(table_data) >= 2:  # Need header + at least 1 data row
                     last_table_spacer = add_table_to_doc(doc, table_data, lang)
                 elif table_data and len(table_data) == 1:
@@ -86004,7 +86089,11 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 m = re.match(r'^(\d+)\.\s+(.+)', line)
                 num = m.group(1)
                 raw_text = m.group(2)
-                if is_arabic:
+                if _docx_plain:
+                    # Keep the document's own number and its bold words.
+                    p = add_formatted_paragraph(f'{num}. {raw_text}')
+                    p.paragraph_format.left_indent = Cm(1)
+                elif is_arabic:
                     p = doc.add_paragraph()
                     # Keep natural order - RTL will handle display
                     run = p.add_run(num + '. ' + raw_text)
@@ -86137,7 +86226,12 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             
             # Normal text
             else:
-                add_rtl_paragraph(line)
+                if _docx_plain and re.fullmatch(r'\*[^*].*[^*]\*', line):
+                    p = add_rtl_paragraph(line[1:-1])
+                    for run in p.runs:
+                        run.italic = True
+                else:
+                    add_rtl_paragraph(line)
             
             i += 1
         
@@ -86781,7 +86875,8 @@ def api_generate_docx():
                     # The REL2.6 byte-evidence gate checks strategy
                     # structure (roadmap rows, pillars). A policy or audit
                     # has none, so it blocked every Arabic cyber one.
-                    and not _is_generic_export_document_type(_docx_select_type)
+                    and not _is_plain_document_export(
+                        domain, lang, _docx_select_type)
                     and not (data.get('_rel26_internal')
                              or data.get('skip_rel26_gate'))
                 ):
@@ -87948,6 +88043,86 @@ def api_generate_pdf():
             except Exception:
                 return s
 
+        def _plain_pdf_markup(text, prefix, style, room=None):
+            """Paragraph markup for one line of a plain document.
+
+            Bold words keep their place in the sentence. Shaping each bold
+            part on its own and joining the parts left to right put the first
+            words of an Arabic line at its left end.
+            """
+            import re as _re_pp
+            text = _prepare_final_render_text(
+                str(text), 'ar' if is_arabic else 'en')
+            text = _re_pp.sub(
+                r'(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])', r'\1', text)
+            text = text.replace('`', '')
+            parts = _re_pp.split(r'\*\*(.+?)\*\*', text)
+            esc = lambda t: (t.replace('&', '&amp;').replace('<', '&lt;')
+                             .replace('>', '&gt;'))
+            if not is_arabic:
+                out = ''.join(
+                    f'<b>{esc(t)}</b>' if k % 2 else esc(t)
+                    for k, t in enumerate(parts))
+                return (prefix + ' ' + out) if prefix else out
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _sw_pp
+            words = [(prefix, False)] if prefix else []
+            for k, t in enumerate(parts):
+                glue = (k and t[:1].strip() and parts[k - 1][-1:].strip()
+                        and words)
+                for w in t.split():
+                    if glue:
+                        words.append((None, False))  # no space before the next
+                        glue = False
+                    words.append((w, bool(k % 2)))
+            size = style.fontSize
+            if room is None:
+                room = (arabic_wrap_width - getattr(style, 'leftIndent', 0)
+                        - getattr(style, 'rightIndent', 0))
+            lines_pp, cur, width, join = [], [], 0.0, False
+            for w, bold in words:
+                if w is None:
+                    join = True
+                    continue
+                shaped = arabic_reshaper.reshape(w)
+                fnt = arabic_font_bold if bold else arabic_font_name
+                ww = _sw_pp(shaped, fnt, size)
+                gap = 0 if (join or not cur) else _sw_pp(' ', fnt, size)
+                if cur and not join and width + gap + ww > room:
+                    lines_pp.append(cur)
+                    cur, width, gap = [], 0.0, 0
+                cur.append((shaped, bold, bool(gap)))
+                width += gap + ww
+                join = False
+            if cur:
+                lines_pp.append(cur)
+            rendered = []
+            for ln_pp in lines_pp:
+                full, flags = '', []
+                for shaped, bold, gap in ln_pp:
+                    if gap:
+                        full += ' '
+                        flags.append(bold and flags[-1])
+                    full += shaped
+                    flags += [bold] * len(shaped)
+                if not any(flags):
+                    rendered.append(esc(get_display(full, base_dir='R')))
+                    continue
+                # Draw run by run, right to left.
+                runs, start = [], 0
+                for pos in range(1, len(full) + 1):
+                    if pos == len(full) or flags[pos] != flags[start]:
+                        runs.append((full[start:pos], flags[start]))
+                        start = pos
+                visual = ''
+                for t, bold in reversed(runs):
+                    core = esc(get_display(t.strip(), base_dir='R'))
+                    core = (f'<font name="{arabic_font_bold}">{core}</font>'
+                            if bold else core)
+                    visual += ((' ' if t[-1:].isspace() else '') + core
+                               + (' ' if t[:1].isspace() else ''))
+                rendered.append(visual)
+            return '<br/>'.join(rendered)
+
         def process_arabic_table(text, col_width, font_size=9,
                                  font_name=None):
             """Process Arabic text for table cells with specific column width.
@@ -87968,7 +88143,8 @@ def api_generate_pdf():
                         return text
                     # PR-5B.8O: substitute display-only Arabic for the common
                     # English role labels so they wrap as whole words.
-                    text = _maybe_arabic_role_label(text)
+                    if not _pdf_plain:
+                        text = _maybe_arabic_role_label(text)
 
                     from reportlab.pdfbase.pdfmetrics import stringWidth
                     reshaped = arabic_reshaper.reshape(text)
@@ -88539,6 +88715,15 @@ def api_generate_pdf():
         # ══════════════════════════════════════════════════════════════════
         import datetime
         _cover_today = datetime.date.today().strftime('%d %B %Y')
+        _pdf_plain = (
+            not _is_strategy_pdf_local
+            and _is_plain_document_export(domain_pdf, lang, _art_type_p))
+        _pdf_plain_title = ''
+        if _pdf_plain:
+            from release_engine_v3 import plain_document as _plain
+            content = _plain.tidy(content)
+            _pdf_plain_title = _plain.document_title(content)
+            _cover_today = _plain.cover_date(datetime.date.today(), lang)
 
         # Resolve org logo path once (used by cover canvas)
         _user_logo_path = None
@@ -88569,6 +88754,10 @@ def api_generate_pdf():
                 'The Organization', 'My Organization', 'Organization'):
             _cover_org = '—' if is_arabic else 'Organization'
         _cover_sector    = sector_pdf or '\u2014'
+        _cover_domain_label = _cover_domain
+        if _pdf_plain:
+            _cover_org = _plain_cover_org(org_name_pdf, domain_pdf, lang)
+            _cover_domain = _pdf_plain_title or _cover_domain
 
         def _draw_cover(canvas_obj, doc_obj):
             """Draw full-page Big4 cover on page 1 only."""
@@ -88720,6 +88909,9 @@ def api_generate_pdf():
                     ('Status',         'Draft'),
                     ('Prepared',       _cover_today),
                 ]
+            if _pdf_plain and _cover_sector == '\u2014':
+                _meta_pairs[1] = (
+                    'المجال' if is_arabic else 'Domain', _cover_domain_label)
 
             _col_w = (pw - 44) / 3
             for _mi, (_lbl, _val) in enumerate(_meta_pairs):
@@ -90702,11 +90894,13 @@ def api_generate_pdf():
                 else:
                     _sn_t, _st_t = _sn, _st
 
-                _toc_r = Table(
-                    [[Paragraph(f'<b>{_sn_t}</b>', _toc_num_sty),
-                      Paragraph(_st_t, _toc_entry_sty)]],
-                    colWidths=[_page_w * 0.08, _page_w * 0.92],
-                )
+                _toc_cells = [Paragraph(f'<b>{_sn_t}</b>', _toc_num_sty),
+                              Paragraph(_st_t, _toc_entry_sty)]
+                _toc_widths = [_page_w * 0.08, _page_w * 0.92]
+                if _pdf_plain and is_arabic:
+                    _toc_cells.reverse()
+                    _toc_widths.reverse()
+                _toc_r = Table([_toc_cells], colWidths=_toc_widths)
                 _toc_r.setStyle(TableStyle([
                     ('LINEBELOW',     (0, 0), (-1, -1), 0.4, _HC2('#D1D5DB')),
                     ('TOPPADDING',    (0, 0), (-1, -1), 7),
@@ -90729,6 +90923,8 @@ def api_generate_pdf():
                 'This document is confidential and prepared exclusively for internal use. '
                 'All recommendations are grounded in the diagnostic data provided.'
             ) if not is_arabic else process_arabic(
+                'هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي.',
+                arabic_font_name, 8) if _pdf_plain else process_arabic(
                 'هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي. '
                 'جميع التوصيات مبنية على بيانات التشخيص المقدمة.',
                 arabic_font_name, 8)
@@ -90809,6 +91005,7 @@ def api_generate_pdf():
                 )
                 _use_prcy41_body = False
 
+        _pdf_tidied = content
         # Parse markdown content (skipped when PR-CY41 body rendered).
         # CRITICAL: Run same cleanup as DOCX path
         import re as re_pdf
@@ -91188,6 +91385,14 @@ def api_generate_pdf():
             _repair_lines.append(_rl)
         content = '\n'.join(_repair_lines)
 
+        if _pdf_plain:
+            # The passes above rewrite strategy tables; a plain document was
+            # already tidied and keeps its own tables and labels.
+            content = _pdf_tidied
+            if _leading_title_is_redundant(content, doc_type_pdf):
+                content = re_pdf.sub(
+                    r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
+
         # ══════════════════════════════════════════════════════════════════════
         # SMART COLUMN WIDTH ENGINE
         # Replaces all fragile elif/magic-number branches with one function that:
@@ -91385,7 +91590,12 @@ def api_generate_pdf():
             if line.startswith('|') and '|' in line[1:]:
                 table_data = []
                 expected_cols = 0
-                while i < len(lines):
+                while (_pdf_plain and i < len(lines)
+                       and lines[i].strip().startswith('|')):
+                    if not _plain.is_separator(lines[i]):
+                        table_data.append(_plain.split_row(lines[i]))
+                    i += 1
+                while not _pdf_plain and i < len(lines):
                     row_line = lines[i].strip()
                     if row_line.startswith('|') and row_line.endswith('|'):
                         if '---' not in row_line:  # Skip separator
@@ -91418,7 +91628,8 @@ def api_generate_pdf():
                     else:
                         break
                 
-                table_data = _normalize_export_table_rows(table_data)
+                if not _pdf_plain:
+                    table_data = _normalize_export_table_rows(table_data)
                 if table_data and len(table_data) >= 2:  # Need header + at least 1 data row
                     # ── Detect and inject missing table header (PDF path) ─────────────
                     # Uses same content-vs-label logic as _normalize_section so any
@@ -91595,7 +91806,7 @@ def api_generate_pdf():
 
                     _fr = [re_pdf.sub(r'\*+','',str(c)).strip() for c in table_data[0]]
                     _non_empty = [c for c in _fr if c]
-                    if _non_empty:
+                    if _non_empty and not _pdf_plain:
                         _label_n = sum(1 for c in _non_empty if _pdf_is_col_label(c))
                         _content_n = sum(1 for c in _non_empty if not _pdf_is_col_label(c) and len(c) > 8)
                         # Guard: if first row is ALREADY a column-label header (majority are labels),
@@ -91794,6 +92005,16 @@ def api_generate_pdf():
                             # PR-5B.9M: insert ZWSP break-opportunities
                             # into long English tokens (Arabic content is
                             # preserved untouched by _pdf_safe_text).
+                            if _pdf_plain:
+                                _pl_cs = (header_cell_style if row_idx == 0
+                                          else cell_style)
+                                # 24pt side padding, 1pt safety.
+                                wrapped_row.append(Paragraph(
+                                    _plain_pdf_markup(
+                                        cell_text, '', _pl_cs,
+                                        room=col_widths[col_idx] - 25)
+                                    if cell_text else '', _pl_cs))
+                                continue
                             if cell_text:
                                 cell_text = _pdf_safe_text(cell_text)
                                 if not is_arabic:
@@ -91893,7 +92114,13 @@ def api_generate_pdf():
                         if _ri % 2 == 0:
                             _b4_cmds.append(
                                 ('BACKGROUND', (0, _ri), (-1, _ri), _B4_ALT))
-                    t = Table(wrapped_data, colWidths=col_widths, repeatRows=1)
+                    if _pdf_plain and is_arabic:
+                        # First column on the right, as on screen and in Word.
+                        t = _RTLTable([list(reversed(_wr)) for _wr in wrapped_data],
+                                      colWidths=list(reversed(col_widths)),
+                                      repeatRows=1)
+                    else:
+                        t = Table(wrapped_data, colWidths=col_widths, repeatRows=1)
                     t.setStyle(TableStyle(_b4_cmds))
                     story.append(t)
                     story.append(Spacer(1, 0.15*inch))
@@ -91918,6 +92145,23 @@ def api_generate_pdf():
             # normalise Arabic heading punctuation right before bidi shaping.
             def _norm_h(t):
                 return _arabic_pdf_heading_normalize(t) if is_arabic else t
+
+            if _pdf_plain and not line.startswith(('#', '> ', '```')):
+                _bm = re_pdf.match(r'^[-*•]\s+(.*)$', line)
+                _nm = re_pdf.match(r'^(\d+)[.)]\s+(.*)$', line)
+                if _bm:
+                    _pl_txt, _pl_pre, _pl_sty = _bm.group(1), '•', bullet_style
+                elif _nm:
+                    _pl_txt, _pl_pre, _pl_sty = (
+                        _nm.group(2), _nm.group(1) + '.', numbered_style)
+                else:
+                    _pl_txt, _pl_pre, _pl_sty = line, '', normal_style
+                    if re_pdf.fullmatch(r'\*\*[^*]+\*\*:?', line):
+                        _pl_sty = callout_style
+                story.append(Paragraph(
+                    _plain_pdf_markup(_pl_txt, _pl_pre, _pl_sty), _pl_sty))
+                i += 1
+                continue
 
             if line.startswith('#### '):
                 raw_text = line[5:]
@@ -92130,6 +92374,9 @@ def api_generate_pdf():
         _today_footer = _dt.date.today().strftime('%d %B %Y')
         _doc_title_footer = (domain_pdf or filename.replace('_', ' ').title())
         _org_footer       = org_name_pdf if org_name_pdf != 'The Organization' else 'Mizan GRC'
+        if _pdf_plain:
+            _doc_title_footer = _pdf_plain_title or _cover_domain_label
+            _today_footer = _plain.cover_date(_dt.date.today(), lang)
 
         def _on_page(canvas_obj, doc_obj):
             """Big4-style running header and footer on every page after cover."""
@@ -92192,6 +92439,18 @@ def api_generate_pdf():
             canvas_obj.rect(_lm, _footer_rule_y, _rm - _lm, 1, fill=1, stroke=0)
             canvas_obj.setFillColor(_GRAY_C)
             canvas_obj.setFont('Helvetica', 7)
+            if is_arabic and _pdf_plain:
+                canvas_obj.setFont(_hdr_regular, 7)
+                canvas_obj.drawRightString(
+                    _rm, _footer_rule_y - 10,
+                    _shape_if_ar('سري — أُعد بواسطة منصة ميزان'))
+                canvas_obj.drawCentredString(
+                    _pw / 2, _footer_rule_y - 10,
+                    _shape_if_ar(f'صفحة {doc_obj.page}'))
+                canvas_obj.drawString(_lm, _footer_rule_y - 10,
+                                      _shape_if_ar(_today_footer))
+                canvas_obj.restoreState()
+                return
             canvas_obj.drawString(_lm, _footer_rule_y - 10,
                                   'CONFIDENTIAL  |  Prepared by Mizan GRC Platform')
             canvas_obj.drawCentredString(_pw / 2, _footer_rule_y - 10,
@@ -96459,7 +96718,8 @@ def _canonical_content_from_db(artifact_type: str, artifact_id, user_id: int,
         except Exception:
             pass
         try:
-            _content_db_final = ensure_markdown_formatting(_content_db)
+            _content_db_final = _tidy_plain_document(
+                _content_db, artifact_type, _row_domain, _row_language)
         except Exception as _fmt_e:
             print(f'[CANON] ensure_markdown_formatting failed on content (non-fatal): {_fmt_e}', flush=True)
             _content_db_final = _content_db
@@ -97968,7 +98228,7 @@ def _run_policy_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'policy')
         except Exception:
             pass
         content, val = _repair_and_revalidate(content, 'policy', lang)
@@ -98264,7 +98524,7 @@ def _run_audit_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'audit')
         except Exception:
             pass
         content, val = _repair_and_revalidate(content, 'audit', lang)
@@ -98599,7 +98859,8 @@ def _run_risk_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, 'risk', domain, lang)
         except Exception:
             pass
         content, val = _repair_and_revalidate(content, 'risk', lang)
@@ -99721,7 +99982,7 @@ def _run_training_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'derived_report')
         except Exception:
             pass
 

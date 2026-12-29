@@ -2,6 +2,64 @@
    Extracted from domain.html to avoid duplication.
    Include this before any page that calls grcMarkdownToHTML().
 */
+/* Policies, procedures, audits, risk analyses and the documents derived from
+   them: their tables may have any shape and are drawn exactly as written. The
+   repairs in grcMarkdownToHTML below know only the strategy tables and shifted
+   or merged the others. */
+function grcPlainMarkdownToHTML(md){
+  if(!md)return '';
+  function esc(s){return(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  function inline(s){
+    return esc(s).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
+      .replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])/g,'$1<em>$2</em>')
+      .replace(/`([^`]+)`/g,'<code>$1</code>');
+  }
+  function cells(l){return l.trim().replace(/\\\|/g,'/').replace(/^\|/,'').replace(/\|$/,'').split('|').map(function(c){return c.trim();});}
+  function isSep(l){return /-/.test(l)&&/^\|?(\s*:?-+:?\s*\|)*\s*(:?-+:?)?\s*\|?$/.test((l||'').trim())&&/\|/.test(l);}
+  var lines=String(md).replace(/<!--[\s\S]*?-->/g,'').replace(/\r/g,'').split('\n');
+  var html='',i=0,list='';
+  var dir=(typeof isRtl!=='undefined'&&isRtl)?' dir="rtl"':'';
+  function closeList(){if(list){html+='</'+list+'>';list='';}}
+  while(i<lines.length){
+    var s=lines[i].trim();
+    if(!s){
+      // A blank line between two items does not end the list.
+      var n=i+1;while(n<lines.length&&!lines[n].trim())n++;
+      if(list&&!(n<lines.length&&(list==='ul'?/^[-*•]\s/:/^\d+[.)]\s/).test(lines[n].trim())))closeList();
+      i++;continue;
+    }
+    if(s.charAt(0)==='|'&&s.split('|').length>2){
+      closeList();
+      var rows=[];
+      while(i<lines.length&&lines[i].trim().charAt(0)==='|'){
+        if(rows.length>1&&!isSep(lines[i])&&isSep(lines[i+1]||''))break;
+        if(!isSep(lines[i]))rows.push(cells(lines[i]));
+        i++;
+      }
+      if(rows.length>1){
+        var w=rows[0].length;
+        html+='<div class="table-wrapper"'+dir+'><table><thead><tr>'+rows[0].map(function(c){return '<th>'+inline(c)+'</th>';}).join('')+'</tr></thead><tbody>';
+        rows.slice(1).forEach(function(r){
+          while(r.length<w)r.push('');
+          html+='<tr>'+r.slice(0,w).map(function(c){return '<td>'+inline(c)+'</td>';}).join('')+'</tr>';
+        });
+        html+='</tbody></table></div>';
+      }
+      continue;
+    }
+    var m;
+    if(/^-{3,}$/.test(s)){closeList();html+='<hr>';}
+    else if((m=s.match(/^(#{1,6})\s+(.+?)\s*#*$/))){closeList();var t='h'+Math.min(m[1].length+1,4);html+='<'+t+'>'+inline(m[2])+'</'+t+'>';}
+    else if((m=s.match(/^[-*•]\s+(.+)$/))){if(list!=='ul'){closeList();html+='<ul>';list='ul';}html+='<li>'+inline(m[1])+'</li>';}
+    else if((m=s.match(/^(\d+)[.)]\s+(.+)$/))){if(list!=='ol'){closeList();html+='<ol>';list='ol';}html+='<li value="'+m[1]+'">'+inline(m[2])+'</li>';}
+    else if((m=s.match(/^>\s?(.*)$/))){closeList();html+='<blockquote>'+inline(m[1])+'</blockquote>';}
+    else if(/^```/.test(s)){closeList();var code=[];i++;while(i<lines.length&&!/^```/.test(lines[i].trim())){code.push(lines[i]);i++;}html+='<pre>'+esc(code.join('\n'))+'</pre>';}
+    else{closeList();html+='<p>'+inline(s)+'</p>';}
+    i++;
+  }
+  closeList();
+  return html;
+}
 function grcMarkdownToHTML(md){
   if(!md)return '';
 

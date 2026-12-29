@@ -224,9 +224,9 @@
                 </div>
             </div>
             <div id="policy-output" class="output-container hidden">
-                <div class="output-content policy-content" id="policy-content"></div>
+                <div class="output-content grc-document-view policy-content" id="policy-content"></div>
                 <div class="download-buttons"><button class="btn btn-primary" onclick="downloadPolicy('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadPolicy('pdf')"><i class="fas fa-file-pdf"></i> PDF</button><button class="btn btn-info" onclick="printDocument('policy')"><i class="fas fa-print"></i> {% if is_rtl %}طباعة{% else %}Print{% endif %}</button><button class="btn btn-warning" onclick="openReviewModal()"><i class="fas fa-search"></i> {{ txt.review_policy }}</button>
-                    <button class="btn btn-outline" id="btn-review-policy" onclick="runDocReview('policy')" title="Quality Review"><i class="fas fa-star-half-alt"></i> Quality</button>
+                    <button class="btn btn-outline" id="btn-review-policy" onclick="runDocReview('policy')" title="{% if is_rtl %}مراجعة الجودة{% else %}Quality Review{% endif %}"><i class="fas fa-star-half-alt"></i> {% if is_rtl %}جودة{% else %}Quality{% endif %}</button>
                     <button class="btn btn-outline btn-xs" id="btn-tr-policy" onclick="showTraceabilityPanel('policy', window._lastPolicyId)" style="display:none;" title="Traceability"><i class="fas fa-project-diagram"></i></button>
                 </div>
                 <div id="policy-publishability-strip" class="publishability-strip" style="display:none;"></div>
@@ -286,7 +286,7 @@
             <div id="risk-output" class="output-container hidden">
                 <div class="output-content grc-document-view" id="risk-content"></div>
                 <div class="download-buttons"><button class="btn btn-primary" onclick="downloadRisk('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadRisk('pdf')"><i class="fas fa-file-pdf"></i> PDF</button><button class="btn btn-info" onclick="printDocument('risk')"><i class="fas fa-print"></i> {% if is_rtl %}طباعة{% else %}Print{% endif %}</button>
-                    <button class="btn btn-outline" id="btn-review-risk" onclick="runDocReview('risk')" title="Quality Review"><i class="fas fa-star-half-alt"></i> Quality</button>
+                    <button class="btn btn-outline" id="btn-review-risk" onclick="runDocReview('risk')" title="{% if is_rtl %}مراجعة الجودة{% else %}Quality Review{% endif %}"><i class="fas fa-star-half-alt"></i> {% if is_rtl %}جودة{% else %}Quality{% endif %}</button>
                     <button class="btn btn-outline btn-xs" id="btn-tr-risk" onclick="showTraceabilityPanel('risk', window._lastRiskId)" style="display:none;" title="Traceability"><i class="fas fa-project-diagram"></i></button>
                 </div>
                 <div id="risk-publishability-strip" class="publishability-strip" style="display:none;"></div>
@@ -536,89 +536,148 @@
             </div><!-- /panel-coaching -->
         </div>
 
-            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem;margin-bottom:1.5rem;" id="podcast-topics">
-                <div class="podcast-topic-card" data-topic="strategy" onclick="generatePodcast('strategy')" style="cursor:pointer;background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);transition:all .3s;">
-                    <div style="display:flex;align-items:center;gap:.8rem;margin-bottom:.6rem;">
-                        <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#4f46e5);display:flex;align-items:center;justify-content:center;"><i class="fas fa-chess" style="color:#fff;font-size:1.1rem;"></i></div>
-                        <h4 style="margin:0;font-size:1rem;">{{ 'التخطيط الاستراتيجي' if is_rtl else 'Strategy Planning' }}</h4>
-                    </div>
-                    <p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.5;">{{ 'رؤية وأهداف وركائز استراتيجية وخارطة طريق التنفيذ' if is_rtl else 'Vision, objectives, strategic pillars & implementation roadmap' }}</p>
-                </div>
-                <div class="podcast-topic-card" data-topic="policy" onclick="generatePodcast('policy')" style="cursor:pointer;background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);transition:all .3s;">
-                    <div style="display:flex;align-items:center;gap:.8rem;margin-bottom:.6rem;">
-                        <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,#10b981,#059669);display:flex;align-items:center;justify-content:center;"><i class="fas fa-file-alt" style="color:#fff;font-size:1.1rem;"></i></div>
-                        <h4 style="margin:0;font-size:1rem;">{{ 'تطوير السياسات' if is_rtl else 'Policy Development' }}</h4>
-                    </div>
-                    <p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.5;">{{ 'صياغة السياسات وإدارة الاستثناءات ودورة المراجعة' if is_rtl else 'Policy drafting, exception management & review lifecycle' }}</p>
-                </div>
-                <div class="podcast-topic-card" data-topic="audit" onclick="generatePodcast('audit')" style="cursor:pointer;background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);transition:all .3s;">
-                    <div style="display:flex;align-items:center;gap:.8rem;margin-bottom:.6rem;">
-                        <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,#f59e0b,#d97706);display:flex;align-items:center;justify-content:center;"><i class="fas fa-clipboard-check" style="color:#fff;font-size:1.1rem;"></i></div>
-                        <h4 style="margin:0;font-size:1rem;">{{ 'التدقيق والتقييم' if is_rtl else 'Auditing & Assessment' }}</h4>
-                    </div>
-                    <p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.5;">{{ 'التدقيق الداخلي وجمع الأدلة وتقييم الامتثال' if is_rtl else 'Internal audit, evidence gathering & compliance assessment' }}</p>
-                </div>
-                <div class="podcast-topic-card" data-topic="risk" onclick="generatePodcast('risk')" style="cursor:pointer;background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);transition:all .3s;">
-                    <div style="display:flex;align-items:center;gap:.8rem;margin-bottom:.6rem;">
-                        <div style="width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,#ef4444,#dc2626);display:flex;align-items:center;justify-content:center;"><i class="fas fa-exclamation-triangle" style="color:#fff;font-size:1.1rem;"></i></div>
-                        <h4 style="margin:0;font-size:1rem;">{{ 'تحليل المخاطر' if is_rtl else 'Risk Analysis' }}</h4>
-                    </div>
-                    <p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.5;">{{ 'تحديد المخاطر وتقييمها ومعالجتها وشهية المخاطر' if is_rtl else 'Risk identification, assessment, treatment & appetite' }}</p>
-                </div>
-            </div>
+<div class="tab-content hidden" id="assets-tab">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
+        <h2 class="section-title" style="margin:0;">
+            <i class="fas fa-server" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
+            {% if is_rtl %}جرد الأصول{% else %}Asset Inventory{% endif %}
+        </h2>
+        <button class="btn btn-primary" onclick="openAssetModal()" style="padding:8px 18px;">
+            <i class="fas fa-plus"></i> {% if is_rtl %}إضافة أصل{% else %}Add Asset{% endif %}
+        </button>
+    </div>
 
-            <!-- Video Discussion Player -->
-            <div id="podcast-player" class="hidden" style="border-radius:var(--radius-lg);overflow:hidden;border:1px solid var(--border-color);background:#000;">
-                <!-- Video Stage -->
-                <div id="video-stage" style="position:relative;background:linear-gradient(160deg,#0f0b2e,#1a1145,#0d1b3e);padding:2rem 1.5rem 1rem;min-height:320px;">
-                    <!-- Topic Banner -->
-                    <div style="text-align:center;margin-bottom:1rem;">
-                        <div style="display:inline-block;background:rgba(255,255,255,.08);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:.3rem 1rem;font-size:.75rem;color:rgba(255,255,255,.8);"><i class="fas fa-circle" style="color:#ef4444;font-size:.5rem;vertical-align:middle;margin-{{ 'left' if is_rtl else 'right' }}:.4rem;animation:blink 1.5s infinite;"></i> <span id="podcast-title">MIZAN GRC</span></div>
-                    </div>
-                    <!-- Avatars Row -->
-                    <div style="display:flex;justify-content:center;gap:3rem;align-items:flex-end;">
-                        <!-- Speaker A -->
-                        <div id="avatar-a-wrap" class="avatar-wrap">
-                            <div class="avatar-glow" id="glow-a"></div>
-                            <div class="avatar-circle avatar-a" id="avatar-a">
-                                <img src="{{ url_for('static', filename='avatars/' + ('noura.png.jpeg' if is_rtl else 'sarah.png.jpeg')) }}" alt="{{ 'م. نورة' if is_rtl else 'Dr. Sarah' }}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="if(!this.dataset.r){this.dataset.r='1';this.src='/static/avatars/{{ 'noura' if is_rtl else 'sarah' }}.jpeg';return}if(this.dataset.r==='1'){this.dataset.r='2';this.src='/static/avatars/{{ 'noura' if is_rtl else 'sarah' }}.png';return}this.style.display='none';this.nextElementSibling.style.display='flex'">
-                                <div style="display:none;width:100%;height:100%;border-radius:50%;background:linear-gradient(135deg,#6366f1,#4f46e5);align-items:center;justify-content:center;font-size:2.2rem;font-weight:700;color:#fff;text-shadow:0 2px 4px rgba(0,0,0,.3)">{{ 'ن' if is_rtl else 'S' }}</div>
-                                <svg viewBox="0 0 140 140" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none">
-                                    <ellipse id="mouth-a" cx="70" cy="102" rx="8" ry="0" fill="rgba(0,0,0,.25)" class="mouth-overlay"/>
-                                </svg>
-                            </div>
-                            <div class="avatar-bars" id="bars-a"><span></span><span></span><span></span><span></span><span></span></div>
-                            <div class="avatar-name" style="color:#a5b4fc;" id="name-a"></div>
-                        </div>
-                        <!-- Speaker B -->
-                        <div id="avatar-b-wrap" class="avatar-wrap">
-                            <div class="avatar-glow" id="glow-b"></div>
-                            <div class="avatar-circle avatar-b" id="avatar-b">
-                                <img src="{{ url_for('static', filename='avatars/' + ('khalid.png.jpeg' if is_rtl else 'james.png.jpeg')) }}" alt="{{ 'د. خالد' if is_rtl else 'James' }}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="if(!this.dataset.r){this.dataset.r='1';this.src='/static/avatars/{{ 'khalid' if is_rtl else 'james' }}.jpeg';return}if(this.dataset.r==='1'){this.dataset.r='2';this.src='/static/avatars/{{ 'khalid' if is_rtl else 'james' }}.png';return}this.style.display='none';this.nextElementSibling.style.display='flex'">
-                                <div style="display:none;width:100%;height:100%;border-radius:50%;background:linear-gradient(135deg,#ec4899,#be185d);align-items:center;justify-content:center;font-size:2.2rem;font-weight:700;color:#fff;text-shadow:0 2px 4px rgba(0,0,0,.3)">{{ 'خ' if is_rtl else 'J' }}</div>
-                                <svg viewBox="0 0 140 140" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none">
-                                    <ellipse id="mouth-b" cx="70" cy="102" rx="8" ry="0" fill="rgba(0,0,0,.25)" class="mouth-overlay"/>
-                                </svg>
-                            </div>
-                            <div class="avatar-bars" id="bars-b"><span></span><span></span><span></span><span></span><span></span></div>
-                            <div class="avatar-name" style="color:#f9a8d4;" id="name-b"></div>
-                        </div>
-                    </div>
-                    <!-- Speech Bubble -->
-                    <div id="speech-bubble" style="margin:1.2rem auto 0;max-width:600px;min-height:60px;background:rgba(255,255,255,.07);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:1rem 1.2rem;text-align:center;color:#fff;font-size:.92rem;line-height:1.6;transition:all .3s;">
-                        <span style="color:rgba(255,255,255,.4);font-size:.85rem;">{{ 'اختر موضوعاً لبدء النقاش' if is_rtl else 'Select a topic to start the discussion' }}</span>
-                    </div>
-                </div>
-                <!-- Controls Bar -->
-                <div style="padding:.8rem 1.5rem;display:flex;align-items:center;gap:1rem;background:rgba(15,11,46,.95);border-top:1px solid rgba(255,255,255,.08);">
-                    <button id="podcast-play-btn" onclick="togglePodcastPlayback()" style="width:44px;height:44px;border-radius:50%;border:none;background:linear-gradient(135deg,var(--primary),var(--secondary));color:#fff;font-size:1.1rem;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;"><i class="fas fa-play"></i></button>
-                    <button onclick="stopPodcast()" style="width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.15);background:transparent;color:rgba(255,255,255,.6);font-size:.85rem;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;"><i class="fas fa-stop"></i></button>
-                    <div style="flex:1;"><div style="height:4px;background:rgba(255,255,255,.1);border-radius:2px;overflow:hidden;"><div id="podcast-progress" style="height:100%;width:0%;background:linear-gradient(90deg,#6366f1,#ec4899);border-radius:2px;transition:width .3s;"></div></div></div>
-                    <span id="podcast-line-counter" style="font-size:.78rem;color:rgba(255,255,255,.5);white-space:nowrap;">0/0</span>
-                    <select id="podcast-speed" onchange="setPodcastSpeed(this.value)" style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.7);border-radius:4px;padding:2px 6px;font-size:.78rem;">
-                        <option value="0.8">0.8x</option><option value="1" selected>1x</option><option value="1.2">1.2x</option><option value="1.5">1.5x</option>
-                    </select>
-                </div>
+    <div style="margin-bottom:1rem;padding:0.75rem 1rem;background:var(--bg-sidebar);border-radius:10px;border:1px solid var(--border-color);font-size:0.85rem;color:var(--text-secondary);">
+        <i class="fas fa-info-circle" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.4rem;"></i>
+        {% if is_rtl %}سجّل أصول منظمتك هنا لتغذية نموذج تهديد حي وسجل مخاطر مرتبط بالأصول.{% else %}Register your organization's assets to feed a live threat model and asset-linked risk register.{% endif %}
+    </div>
+
+    <!-- Assets table -->
+    <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.86rem;" id="assets-table">
+            <thead>
+                <tr style="background:var(--bg-sidebar);color:var(--text-secondary);">
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}اسم الأصل{% else %}Asset Name{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}النوع{% else %}Type{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}الأهمية{% else %}Criticality{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}تصنيف البيانات{% else %}Data Class.{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المالك{% else %}Owner{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الإجراءات{% else %}Actions{% endif %}</th>
+                </tr>
+            </thead>
+            <tbody id="assets-tbody">
+                <tr><td colspan="6" style="text-align:center;padding:2.5rem;color:var(--text-secondary);">
+                    <i class="fas fa-server" style="font-size:2rem;margin-bottom:0.5rem;opacity:0.3;display:block;"></i>
+                    {% if is_rtl %}لا توجد أصول مسجلة. انقر "إضافة أصل" للبدء.{% else %}No assets registered. Click "Add Asset" to begin.{% endif %}
+                </td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="tab-content hidden" id="findings-tab">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
+        <h2 class="section-title" style="margin:0;">
+            <i class="fas fa-search-plus" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
+            {% if is_rtl %}نتائج التدقيق والمعالجة{% else %}Audit Findings & Remediation{% endif %}
+        </h2>
+        <button class="btn btn-primary" onclick="openFindingModal()" style="padding:8px 18px;">
+            <i class="fas fa-plus"></i> {% if is_rtl %}إضافة نتيجة{% else %}Add Finding{% endif %}
+        </button>
+    </div>
+
+    <!-- Summary stats row -->
+    <div id="findings-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.75rem;margin-bottom:1.25rem;">
+        <div style="background:var(--bg-sidebar);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid var(--border-color);">
+            <div style="font-size:1.5rem;font-weight:700;" id="fs-total">-</div>
+            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}الكل{% else %}Total{% endif %}</div>
+        </div>
+        <div style="background:rgba(239,68,68,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(239,68,68,0.2);">
+            <div style="font-size:1.5rem;font-weight:700;color:#ef4444;" id="fs-open">-</div>
+            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}مفتوحة{% else %}Open{% endif %}</div>
+        </div>
+        <div style="background:rgba(249,115,22,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(249,115,22,0.2);">
+            <div style="font-size:1.5rem;font-weight:700;color:#f97316;" id="fs-high">-</div>
+            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}عالي/حرج{% else %}High/Critical{% endif %}</div>
+        </div>
+        <div style="background:rgba(234,179,8,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(234,179,8,0.2);">
+            <div style="font-size:1.5rem;font-weight:700;color:#eab308;" id="fs-overdue">-</div>
+            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}متأخرة{% else %}Overdue{% endif %}</div>
+        </div>
+    </div>
+
+    <!-- Findings table -->
+    <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.85rem;" id="findings-table">
+            <thead>
+                <tr style="background:var(--bg-sidebar);color:var(--text-secondary);">
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المرجع{% else %}Ref{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}العنوان{% else %}Title{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الخطورة{% else %}Rating{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الحالة{% else %}Status{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المالك{% else %}Owner{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}الموعد{% else %}Target{% endif %}</th>
+                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);"></th>
+                </tr>
+            </thead>
+            <tbody id="findings-tbody">
+                <tr><td colspan="7" style="text-align:center;padding:2.5rem;color:var(--text-secondary);">
+                    <i class="fas fa-search-plus" style="font-size:2rem;margin-bottom:0.5rem;opacity:0.3;display:block;"></i>
+                    {% if is_rtl %}لا توجد نتائج. انقر "إضافة نتيجة" للبدء.{% else %}No findings yet. Click "Add Finding" to begin.{% endif %}
+                </td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="tab-content hidden" id="training-tab">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
+        <h2 class="section-title" style="margin:0;">
+            <i class="fas fa-chalkboard-teacher" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
+            {% if is_rtl %}محرك التدريب والتمارين{% else %}Training & Tabletop Engine{% endif %}
+        </h2>
+        <button class="btn btn-primary" onclick="openTrainingModal()" style="padding:8px 18px;">
+            <i class="fas fa-magic"></i> {% if is_rtl %}إنشاء مواد تدريبية{% else %}Generate Material{% endif %}
+        </button>
+    </div>
+
+    <!-- Type selector cards -->
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin-bottom:1.5rem;">
+        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','board')">
+            <div style="font-size:1.8rem;margin-bottom:0.5rem;">📊</div>
+            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}عرض مجلس الإدارة{% else %}Board Briefing Deck{% endif %}</div>
+            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}ملخص تنفيذي لمجلس الإدارة{% else %}Executive-level training slides{% endif %}</div>
+        </div>
+        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','staff')">
+            <div style="font-size:1.8rem;margin-bottom:0.5rem;">👥</div>
+            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}تدريب الموظفين{% else %}Staff Awareness Deck{% endif %}</div>
+            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}وعي GRC لجميع الموظفين{% else %}GRC awareness for all staff{% endif %}</div>
+        </div>
+        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','technical')">
+            <div style="font-size:1.8rem;margin-bottom:0.5rem;">🔧</div>
+            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}التدريب التقني{% else %}Technical Team Deep-dive{% endif %}</div>
+            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}تدريب متعمق للفريق التقني{% else %}In-depth training for IT/Security{% endif %}</div>
+        </div>
+        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('tabletop','staff')">
+            <div style="font-size:1.8rem;margin-bottom:0.5rem;">🎯</div>
+            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}تمرين الطاولة{% else %}Tabletop Exercise{% endif %}</div>
+            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}سيناريو تمرين كامل مع بطاقات الحقن{% else %}Full exercise scenario with inject cards{% endif %}</div>
+        </div>
+    </div>
+
+    <!-- Generated materials list -->
+    <h3 style="font-size:0.95rem;font-weight:600;color:var(--text-secondary);margin-bottom:0.75rem;">
+        <i class="fas fa-history" style="margin-{{ 'left' if is_rtl else 'right' }}:0.4rem;"></i>
+        {% if is_rtl %}المواد المُنشأة{% else %}Generated Materials{% endif %}
+    </h3>
+    <div id="training-list" style="display:grid;gap:0.5rem;">
+        <div style="text-align:center;padding:2rem;color:var(--text-secondary);font-size:0.85rem;" id="training-empty">
+            <i class="fas fa-chalkboard-teacher" style="font-size:2rem;opacity:0.3;margin-bottom:0.5rem;display:block;"></i>
+            {% if is_rtl %}لا توجد مواد. انقر على أحد النماذج أعلاه للبدء.{% else %}No materials yet. Click a template above to generate one.{% endif %}
+        </div>
+    </div>
+</div>
+
     </main>
 </div>
 
@@ -1011,8 +1070,7 @@ function showAuditLockInfo(){var f=document.getElementById('audit-framework-sele
 function cleanAuditOutput(){var el=document.getElementById('audit-content');if(!el)return;
 /* Remove empty tables (header row only, no data rows) */
 el.querySelectorAll('table').forEach(function(tbl){var rows=tbl.querySelectorAll('tbody tr');var hasData=false;rows.forEach(function(r){var cells=r.querySelectorAll('td');cells.forEach(function(c){if(c.textContent.trim())hasData=true})});if(!hasData){var prev=tbl.previousElementSibling;if(prev&&/^H[1-6]$/.test(prev.tagName))prev.remove();tbl.remove()}});
-/* Remove Compliance Assessment section */
-el.querySelectorAll('h1,h2,h3,h4').forEach(function(h){var t=h.textContent.toLowerCase();if(t.indexOf('compliance assessment')!==-1||t.indexOf('تقييم الامتثال')!==-1){var sib=h.nextElementSibling;var toRemove=[h];while(sib&&!/^H[1-4]$/.test(sib.tagName)){toRemove.push(sib);sib=sib.nextElementSibling}toRemove.forEach(function(n){n.remove()})}})}
+}
 
 function checkSession(res){if(res.status===401){Toast.error(isRtl?'انتهت الجلسة':'Session expired');setTimeout(function(){window.location.href='/login'},1500);return false}if(res.status===403){Toast.error(isRtl?'خطأ أمني - يرجى تحديث الصفحة':'Security error - please refresh the page');return false}return true}
 let currentTemplateType='';const currentDomain='{{ domain_name }}';
@@ -1079,7 +1137,8 @@ let currentStrategyJson=null;
 // 'markdown' → use grcMarkdownToHTML for every section tab
 // Mixing the two paths creates visually inconsistent themes across tabs.
 let _renderMode='markdown';
-function cleanAILeaks(t){if(!t)return t;[/^FINAL CRITICAL REMINDER[:\s].*/gim,/^IMPORTANT NOTE[:\s].*/gim,/^NOTE TO (SELF|AI|ASSISTANT)[:\s].*/gim,/^As an AI.*/gim,/^I have (ensured|provided|included|made sure|followed) (all|the|that|every).*/gim,/^This (completes|concludes|fulfills|satisfies) (the|your|all).*/gim,/^\[?(System|Internal|Meta|AI) (note|instruction|reminder)[:\]].*/gim,/^[⚠️]+\s*(CRITICAL|FRAMEWORK|IMPORTANT|تنبيه|مهم|تعليمات)[^.\n]*/gim,/^You MUST include SEPARATE[^\n]*/gim,/^Do NOT write .repeat.[^\n]*/gim,/^Without separate implementation[^\n]*/gim,/^CRITICAL INSTRUCTION - SELECTED FRAMEWORK[^\n]*/gim,/^FRAMEWORK RESTRICTION[^\n]*/gim,/^#{1,4}\s*Implementation Guidelines?\s*(for Each Gap|for each gap|التفصيلية)?:?\s*$/gim,/^#{1,4}\s*Detailed Implementation Guidelines?\s*:?\s*$/gim,/^#{1,4}\s*أدلة التنفيذ التفصيلية\s*:?\s*$/gim,/^\*{0,2}Implementation Guidelines?\s*(for Each Gap|for each gap|التفصيلية)?\s*:?\*{0,2}\s*:?\s*$/gim,/^\*{0,2}Detailed Implementation Guidelines?\s*:?\*{0,2}\s*:?\s*$/gim,/^\*{0,2}إرشادات التنفيذ\*{0,2}\s*(لكل فجوة|التفصيلية)?\s*:?\s*$/gim,/^\*{0,2}أدلة التنفيذ\*{0,2}\s*(لكل فجوة|التفصيلية)?\s*:?\s*$/gim,/^Provide a SEPARATE.*implementation guide[^\n]*/gim,/^قدّم دليل تنفيذ مستقل[^\n]*/gim,/^Each gap's implementation steps[^\n]*/gim,/^CRITICAL:? Every pillar MUST[^\n]*/gim,/^PILLAR ISOLATION[^\n]*/gim,/^CRITICAL KPI RULES[^\n]*/gim,/^Bad example \(generic\)[^\n]*/gim,/^Good example \(specific\)[^\n]*/gim].forEach(function(p){t=t.replace(p,'')});t=t.replace(/\*?\*?(?:Preparation Date|تاريخ الإعداد)\*?\*?:?\s*(?:To be determined|يُحدد لاحقاً)[^\n]*/gi,'');t=t.replace(/\{\{\s*(?:Date|التاريخ)\s*\}\}/g,new Date().toLocaleDateString());t=t.replace(/^---\|\s*\|/gm,'|');t=t.replace(/^\|\s*---\s*\|\s*$/gm,'');/* Strip AI metadata table at start of section — remove ONLY the empty header row and separator,
+/* plain=true: a policy, procedure, audit, risk analysis or derived document. Only leaked instructions are removed; the table repairs below are for strategies. */
+function cleanAILeaks(t,plain){if(!t)return t;[/^FINAL CRITICAL REMINDER[:\s].*/gim,/^IMPORTANT NOTE[:\s].*/gim,/^NOTE TO (SELF|AI|ASSISTANT)[:\s].*/gim,/^As an AI.*/gim,/^I have (ensured|provided|included|made sure|followed) (all|the|that|every).*/gim,/^This (completes|concludes|fulfills|satisfies) (the|your|all).*/gim,/^\[?(System|Internal|Meta|AI) (note|instruction|reminder)[:\]].*/gim,/^[⚠️]+\s*(CRITICAL|FRAMEWORK|IMPORTANT|تنبيه|مهم|تعليمات)[^.\n]*/gim,/^You MUST include SEPARATE[^\n]*/gim,/^Do NOT write .repeat.[^\n]*/gim,/^Without separate implementation[^\n]*/gim,/^CRITICAL INSTRUCTION - SELECTED FRAMEWORK[^\n]*/gim,/^FRAMEWORK RESTRICTION[^\n]*/gim,/^#{1,4}\s*Implementation Guidelines?\s*(for Each Gap|for each gap|التفصيلية)?:?\s*$/gim,/^#{1,4}\s*Detailed Implementation Guidelines?\s*:?\s*$/gim,/^#{1,4}\s*أدلة التنفيذ التفصيلية\s*:?\s*$/gim,/^\*{0,2}Implementation Guidelines?\s*(for Each Gap|for each gap|التفصيلية)?\s*:?\*{0,2}\s*:?\s*$/gim,/^\*{0,2}Detailed Implementation Guidelines?\s*:?\*{0,2}\s*:?\s*$/gim,/^\*{0,2}إرشادات التنفيذ\*{0,2}\s*(لكل فجوة|التفصيلية)?\s*:?\s*$/gim,/^\*{0,2}أدلة التنفيذ\*{0,2}\s*(لكل فجوة|التفصيلية)?\s*:?\s*$/gim,/^Provide a SEPARATE.*implementation guide[^\n]*/gim,/^قدّم دليل تنفيذ مستقل[^\n]*/gim,/^Each gap's implementation steps[^\n]*/gim,/^CRITICAL:? Every pillar MUST[^\n]*/gim,/^PILLAR ISOLATION[^\n]*/gim,/^CRITICAL KPI RULES[^\n]*/gim,/^Bad example \(generic\)[^\n]*/gim,/^Good example \(specific\)[^\n]*/gim].forEach(function(p){t=t.replace(p,'')});if(plain)return t;t=t.replace(/\*?\*?(?:Preparation Date|تاريخ الإعداد)\*?\*?:?\s*(?:To be determined|يُحدد لاحقاً)[^\n]*/gi,'');t=t.replace(/\{\{\s*(?:Date|التاريخ)\s*\}\}/g,new Date().toLocaleDateString());t=t.replace(/^---\|\s*\|/gm,'|');t=t.replace(/^\|\s*---\s*\|\s*$/gm,'');/* Strip AI metadata table at start of section — remove ONLY the empty header row and separator,
    NOT the data rows (| **Key** | Value |). Previously stripped all rows, losing all values. */t=t.replace(/^\s*\|\s*\|\s*\|\s*\n\|---\|---\|\s*\n/gm,'');t=t.replace(/^\s*\|\s*\*\*(?:Document Title|عنوان الوثيقة)\*\*\s*\|[^\n]*\n(?:\|[^\n]*\n)*/,'');/* Strip broken Arabic RTL metadata: individual lines */t=t.replace(/^\|[^|\n]+\|\s*\|---\s*$/gm,'');t=t.replace(/^[^|#\n*][^\n]*\|\s*\|---\|\s*$/gm,'');t=t.replace(/^(?:مسودة|Draft|سري|Confidential|1\.0)\s*\|\s*$/gm,'');/* Strip bold metadata lines */t=t.replace(/^\s*\*\*(?:نوع الوثيقة|المجال|السرية|الإصدار|الحالة|تاريخ الإعداد|عنوان الوثيقة|Document Type|Domain|Classification|Version|Status|Date|Preparation Date|Document Title)\*\*\s*[^\n]+\n/gm,'');t=t.replace(/^\|---\|\s*$/gm,'');t=t.replace(/^---\|\s*\|[^\n]*$/gm,'');/* Normalize excessive dashes */t=t.replace(/-{4,}/g,'---');/* Strip broken separator-row combos: ---|---|---|---| | 1 | */t=t.replace(/^-{2,}\|(?:\s*-{2,}\s*\|)*\s*(?:\|\s*[^|\n]*\s*\|)?\s*$/gm,'');t=t.replace(/^-{2,}\|(?:\s*-{2,}\s*\|)+\s*$/gm,'');t=t.replace(/^(?:---\|){1,8}\s*(?=\|\s*\d)/gm,'');t=t.replace(/^---[\s\-|:]+$/gm,'');/* Strip table placeholder rows where ALL cells are 2-3 dashes: | --- | --- | --- |
    Separator rows have cells with mixed dash lengths (e.g. |---|----------|) so they are NOT matched.
    These placeholder rows are generated by AI when it has no content for a row. */t=t.replace(/^\|\s*-{2}\s*(?:\|\s*-{2}\s*){2,}\|\s*$/gm,'');/* Strip placeholder rows with exactly 2 dashes per cell; real separators use 3+ dashes */t=t.replace(/(\w[\w\s]+:)\*\*\s+(\d+%)\s+\*\*(\w[\w\s]+:)\*\*/g,'**$1** $2\n\n**$3**');t=t.replace(/\*{3,}/g,' ');t=t.replace(/\*+(Confidence Score|درجة الثقة)\**/g,'$1');t=t.replace(/\*+(Score Justification|مبررات التقييم)\**/g,'$1');/* Fix misaligned bold: "word:** value" → "**word:** value" */t=t.replace(/^([A-Za-z\u0600-\u06FF][\w\s]+:)\*\*(\s+\d)/gm,'**$1**$2');/* Fix unclosed bold: "**word:" → "**word:**" */t=t.replace(/^\*\*([A-Za-z\u0600-\u06FF][\w\s]+):(?!\*)(?![^\n]*\*\*[ \t]*$)/gm,'**$1:**');t=t.replace(/(Confidence Score)\s*:?\s*(\d+%?)/g,'\n\n**$1:** $2');t=t.replace(/(درجة الثقة)\s*:?\s*(\d+)%?/g,'\n\n**$1:** $2%');t=t.replace(/%%/g,'%');t=t.replace(/^(Score Justification)\s*:/gm,'**$1:**');t=t.replace(/^(مبررات التقييم)\s*:/gm,'**$1:**');t=t.replace(/(#{2,4}[^*\n]+?)\s+(\*\*(?:Confidence|درجة)[^\n]*)/g,'$1\n\n$2');t=t.replace(/^(#{2,4}\s+.*?)\*{1,2}(.*?)$/gm,function(m,p1,p2){return(p1+p2).replace(/\*{1,2}/g,'')});
@@ -2122,10 +2181,10 @@ document.getElementById('policy-form').addEventListener('submit',async function(
   function _renderPolicy(content, policyId, lang){
     if(policyId){window._lastPolicyId=policyId;_policyId=policyId;}
     var _raw=content||'';
-    try{_raw=cleanAILeaks(_raw);}catch(_e){}
+    try{_raw=cleanAILeaks(_raw,true);}catch(_e){}
     policyData=_raw; currentPolicyContent=_raw;
     var _html='';
-    try{_html=grcMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
+    try{_html=grcPlainMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
     var _el=document.getElementById('policy-content');
     try{if(_el)_el.innerHTML=_html;}catch(_e){}
     try{if(_el)wrapOutputTables(_el);}catch(_e){}
@@ -2260,10 +2319,10 @@ document.getElementById('audit-form').addEventListener('submit',async function(e
   function _renderAudit(content, auditId, lang){
     if(auditId){window._lastAuditId=auditId;}
     var _raw=content||'';
-    try{_raw=cleanAILeaks(_raw);}catch(_e){}
+    try{_raw=cleanAILeaks(_raw,true);}catch(_e){}
     auditData=_raw; currentAuditContent=_raw;
     var _html='';
-    try{_html=grcMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
+    try{_html=grcPlainMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
     var _el=document.getElementById('audit-content');
     try{if(_el)_el.innerHTML=_html;}catch(_e){}
     try{if(_el)wrapOutputTables(_el);}catch(_e){}
@@ -2364,10 +2423,10 @@ document.getElementById('risk-form').addEventListener('submit',async function(e)
   function _renderRisk(analysis, riskId, riskLevel, lang, pipeRegisterId){
     if(riskId){window._lastRiskId=riskId;}
     var _raw=analysis||'';
-    try{_raw=cleanAILeaks(_raw);}catch(_e){}
+    try{_raw=cleanAILeaks(_raw,true);}catch(_e){}
     riskData2=_raw; currentRiskContent=_raw;
     var _html='';
-    try{_html=grcMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
+    try{_html=grcPlainMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
     var _el=document.getElementById('risk-content');
     try{if(_el)_el.innerHTML=_html;}catch(_e){}
     try{if(_el)wrapOutputTables(_el);}catch(_e){}
@@ -2649,10 +2708,10 @@ if(fmt==='pdf'){
 var endpoint='/api/generate-pdf';var ext='.pdf';
 fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang})}).then(function(res){if(res.status===401){window.location.href='/login';return null}if(res.status===403){Toast.error(isRtl?'انتهت الجلسة، يرجى تحديث الصفحة':'Session expired, please refresh the page');return null}if(!res.ok){return res.text().then(function(t){try{var d=JSON.parse(t);Toast.error(d.error||'Error: '+res.status)}catch(e){Toast.error((isRtl?'خطأ في الخادم: ':'Server error: ')+res.status)}return null})}return res.blob()}).then(function(b){removeBadge();if(!b)return;if(b.size<100){Toast.error(isRtl?'ملف فارغ':'Empty file');return}var url=URL.createObjectURL(b);var a=document.createElement('a');a.href=url;a.download=name+ext;document.body.appendChild(a);a.click();setTimeout(function(){document.body.removeChild(a);URL.revokeObjectURL(url)},100);Toast.success(isRtl?'تم التحميل':'Downloaded')}).catch(function(err){removeBadge();Toast.error(isRtl?'خطأ في التحميل: '+err.message:'Download error: '+err.message)})}
 
-function printDocument(type){var content='',title='';var domainAr2={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};var dn2=isRtl?(domainAr2[currentDomain]||currentDomain):currentDomain;if(type==='strategy'){var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence'];var parts=[];order.forEach(function(k){if(strategyData[k]&&strategyData[k].trim())parts.push(strategyData[k].trim())});content=parts.length?parts.join('\n\n'):currentStrategyContent;title=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+dn2:currentDomain+' Strategy'}else if(type==='policy'){content=currentPolicyContent;title=isRtl?'\u0633\u064a\u0627\u0633\u0629 - '+dn2:'Policy - '+currentDomain}else if(type==='audit'){content=currentAuditContent;title=isRtl?'\u062a\u0642\u0631\u064a\u0631 \u062a\u062f\u0642\u064a\u0642 - '+dn2:'Audit Report - '+currentDomain}else if(type==='risk'){content=currentRiskContent;title=isRtl?'\u062a\u062d\u0644\u064a\u0644 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 - '+dn2:'Risk Analysis - '+currentDomain}else if(type==='procedure'){content=currentProcedureContent;title=isRtl?'\u0625\u062c\u0631\u0627\u0621 - '+dn2:'Procedure - '+currentDomain}if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var w=window.open('','_blank');var html=grcMarkdownToHTML(content);if(type==='procedure')html=enhanceProcedureContent(html);var font=isRtl?"'Noto Sans Arabic','Arial'":"'Segoe UI',Arial";var align=isRtl?'right':'left';var dir=isRtl?'rtl':'ltr';var d=w.document;d.open();d.write('<!DOCTYPE html><html dir="ltr"><head><meta charset="UTF-8"><title>'+title+'</title><style>@page{size:A4;margin:2cm}body{font-family:'+font+',sans-serif;font-size:12pt;line-height:1.6;color:#333}.print-header{text-align:center;padding-bottom:20px;margin-bottom:30px;border-bottom:2px solid #1B2A4A}.print-logo{font-size:24pt;font-weight:bold;color:#1B2A4A}.print-content{direction:'+dir+';text-align:'+align+'}h1{font-size:18pt;color:#1B2A4A}h2{font-size:14pt;border-bottom:1px solid #ddd;padding-bottom:5px}table{width:100%;border-collapse:collapse;margin:15px 0;font-size:10pt}th,td{border:1px solid #ddd;padding:8px;text-align:'+align+'}th{background:#1B2A4A;color:white}tr:nth-child(even){background:#f9f9f9}.print-footer{margin-top:40px;padding-top:20px;border-top:1px solid #ddd;text-align:center;font-size:9pt;color:#666}</style></head><body><div class="print-header"><div class="print-logo">MIZAN</div><div style="font-size:10pt;color:#666">'+(isRtl?'الحوكمة • المخاطر • الامتثال':'Governance • Risk • Compliance')+'</div><div style="font-size:14pt;margin-top:10px">'+title+'</div></div><div class="print-content">'+html+'</div><div class="print-footer"><p>'+(isRtl?'منصة ميزان':'Mizan GRC')+' | '+new Date().toLocaleDateString()+'</p><p>Created by Eng. Mohammad Abbas Alsaadon</p></div></body></html>');d.close();w.onload=function(){w.print()}}
+function printDocument(type){var content='',title='';var domainAr2={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};var dn2=isRtl?(domainAr2[currentDomain]||currentDomain):currentDomain;if(type==='strategy'){var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence'];var parts=[];order.forEach(function(k){if(strategyData[k]&&strategyData[k].trim())parts.push(strategyData[k].trim())});content=parts.length?parts.join('\n\n'):currentStrategyContent;title=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+dn2:currentDomain+' Strategy'}else if(type==='policy'){content=currentPolicyContent;title=isRtl?'\u0633\u064a\u0627\u0633\u0629 - '+dn2:'Policy - '+currentDomain}else if(type==='audit'){content=currentAuditContent;title=isRtl?'\u062a\u0642\u0631\u064a\u0631 \u062a\u062f\u0642\u064a\u0642 - '+dn2:'Audit Report - '+currentDomain}else if(type==='risk'){content=currentRiskContent;title=isRtl?'\u062a\u062d\u0644\u064a\u0644 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 - '+dn2:'Risk Analysis - '+currentDomain}else if(type==='procedure'){content=currentProcedureContent;title=isRtl?'\u0625\u062c\u0631\u0627\u0621 - '+dn2:'Procedure - '+currentDomain}if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var w=window.open('','_blank');var html=(type==='strategy'?grcMarkdownToHTML:grcPlainMarkdownToHTML)(content);if(type==='procedure')html=enhanceProcedureContent(html);var font=isRtl?"'Noto Sans Arabic','Arial'":"'Segoe UI',Arial";var align=isRtl?'right':'left';var dir=isRtl?'rtl':'ltr';var d=w.document;d.open();d.write('<!DOCTYPE html><html dir="ltr"><head><meta charset="UTF-8"><title>'+title+'</title><style>@page{size:A4;margin:2cm}body{font-family:'+font+',sans-serif;font-size:12pt;line-height:1.6;color:#333}.print-header{text-align:center;padding-bottom:20px;margin-bottom:30px;border-bottom:2px solid #1B2A4A}.print-logo{font-size:24pt;font-weight:bold;color:#1B2A4A}.print-content{direction:'+dir+';text-align:'+align+'}h1{font-size:18pt;color:#1B2A4A}h2{font-size:14pt;border-bottom:1px solid #ddd;padding-bottom:5px}table{width:100%;border-collapse:collapse;margin:15px 0;font-size:10pt}th,td{border:1px solid #ddd;padding:8px;text-align:'+align+'}th{background:#1B2A4A;color:white}tr:nth-child(even){background:#f9f9f9}.print-footer{margin-top:40px;padding-top:20px;border-top:1px solid #ddd;text-align:center;font-size:9pt;color:#666}</style></head><body><div class="print-header"><div class="print-logo">MIZAN</div><div style="font-size:10pt;color:#666">'+(isRtl?'الحوكمة • المخاطر • الامتثال':'Governance • Risk • Compliance')+'</div><div style="font-size:14pt;margin-top:10px">'+title+'</div></div><div class="print-content">'+html+'</div><div class="print-footer"><p>'+(isRtl?'منصة ميزان':'Mizan GRC')+' | '+new Date().toLocaleDateString()+'</p><p>Created by Eng. Mohammad Abbas Alsaadon</p></div></body></html>');d.close();w.onload=function(){w.print()}}
 
 /* Chat */
-async function sendChat(docType){var input=document.getElementById(docType+'-chat-input');var msgs=document.getElementById(docType+'-chat-messages');var q=input.value.trim();if(!q)return;var content='';if(docType==='strategy')content=currentStrategyContent;else if(docType==='policy')content=currentPolicyContent;else if(docType==='audit')content=currentAuditContent;else if(docType==='risk')content=currentRiskContent;if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var um=document.createElement('div');um.className='chat-message user';um.textContent=q;msgs.appendChild(um);input.value='';input.disabled=true;try{var res=await fetch('/api/chat-document',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,question:q,language:lang})});var data=await res.json();var am=document.createElement('div');am.className='chat-message assistant';am.innerHTML=data.success?grcMarkdownToHTML(data.response):(isRtl?'خطأ':'Error');msgs.appendChild(am);msgs.scrollTop=msgs.scrollHeight}catch(e){}input.disabled=false;input.focus()}
+async function sendChat(docType){var input=document.getElementById(docType+'-chat-input');var msgs=document.getElementById(docType+'-chat-messages');var q=input.value.trim();if(!q)return;var content='';if(docType==='strategy')content=currentStrategyContent;else if(docType==='policy')content=currentPolicyContent;else if(docType==='audit')content=currentAuditContent;else if(docType==='risk')content=currentRiskContent;if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var um=document.createElement('div');um.className='chat-message user';um.textContent=q;msgs.appendChild(um);input.value='';input.disabled=true;try{var res=await fetch('/api/chat-document',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,question:q,language:lang})});var data=await res.json();var am=document.createElement('div');am.className='chat-message assistant';am.innerHTML=data.success?grcPlainMarkdownToHTML(data.response):(isRtl?'خطأ':'Error');msgs.appendChild(am);msgs.scrollTop=msgs.scrollHeight}catch(e){}input.disabled=false;input.focus()}
 
 /* Policy Review */
 function openReviewModal(){
@@ -2668,14 +2727,14 @@ function closeReviewModal(){
     if(m) m.classList.add('hidden');
   }catch(e){}
 }
-async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review);document.getElementById('policy-review-content').innerHTML=grcMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(isRtl?'فشل':'Failed')}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
+async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review,true);document.getElementById('policy-review-content').innerHTML=grcPlainMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(isRtl?'فشل':'Failed')}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
 let lastPolicyReview='';
 
-async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No policy');return}var rc=document.getElementById('policy-review-content').innerText||lastPolicyReview;if(!rc)return;showLoading();try{var res=await fetch('/api/modify-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_content:currentPolicyContent.substring(0,6000),review_content:rc.substring(0,3000),framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var sd=await res.json();if(!sd.success||!sd.task_id){Toast.error(sd.error||'Failed');hideLoading();return}var tid=sd.task_id,att=0;var poll=setInterval(async function(){att++;try{var pr=await fetch('/api/task-status/'+tid);var pd=await pr.json();if(pd.status==='done'){clearInterval(poll);policyData=pd.modified_policy;currentPolicyContent=pd.modified_policy;document.getElementById('policy-content').innerHTML=grcMarkdownToHTML(pd.modified_policy);document.getElementById('policy-review-output').classList.add('hidden');Toast.success(isRtl?'تم التعديل':'Modified');hideLoading()}else if(pd.status==='error'){clearInterval(poll);Toast.error(pd.error||'Failed');hideLoading()}else if(att>=60){clearInterval(poll);Toast.error('Timeout');hideLoading()}}catch(e){if(att>=60){clearInterval(poll);hideLoading()}}},3000)}catch(e){Toast.error('Error');hideLoading()}}
+async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No policy');return}var rc=document.getElementById('policy-review-content').innerText||lastPolicyReview;if(!rc)return;showLoading();try{var res=await fetch('/api/modify-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_content:currentPolicyContent.substring(0,6000),review_content:rc.substring(0,3000),framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var sd=await res.json();if(!sd.success||!sd.task_id){Toast.error(sd.error||'Failed');hideLoading();return}var tid=sd.task_id,att=0;var poll=setInterval(async function(){att++;try{var pr=await fetch('/api/task-status/'+tid);var pd=await pr.json();if(pd.status==='done'){clearInterval(poll);policyData=pd.modified_policy;currentPolicyContent=pd.modified_policy;document.getElementById('policy-content').innerHTML=grcPlainMarkdownToHTML(pd.modified_policy);document.getElementById('policy-review-output').classList.add('hidden');Toast.success(isRtl?'تم التعديل':'Modified');hideLoading()}else if(pd.status==='error'){clearInterval(poll);Toast.error(pd.error||'Failed');hideLoading()}else if(att>=60){clearInterval(poll);Toast.error('Timeout');hideLoading()}}catch(e){if(att>=60){clearInterval(poll);hideLoading()}}},3000)}catch(e){Toast.error('Error');hideLoading()}}
 
 function openRemediationModal(){document.getElementById('remediation-modal').classList.remove('hidden')}
 function closeRemediationModal(){document.getElementById('remediation-modal').classList.add('hidden')}
-async function generateRemediationPlan(){var g=document.getElementById('gaps-input').value.trim();if(!g)return;var gaps=g.split('\n').filter(function(x){return x.trim()});showLoading();try{var res=await fetch('/api/gap-remediation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gaps:gaps,domain:currentDomain,framework:'ISO 27001',language:lang})});var data=await res.json();if(data.success){document.getElementById('remediation-content').innerHTML=grcMarkdownToHTML(cleanAILeaks(data.remediation_plan));document.getElementById('remediation-output').classList.remove('hidden')}}catch(e){}hideLoading()}
+async function generateRemediationPlan(){var g=document.getElementById('gaps-input').value.trim();if(!g)return;var gaps=g.split('\n').filter(function(x){return x.trim()});showLoading();try{var res=await fetch('/api/gap-remediation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gaps:gaps,domain:currentDomain,framework:'ISO 27001',language:lang})});var data=await res.json();if(data.success){document.getElementById('remediation-content').innerHTML=grcPlainMarkdownToHTML(cleanAILeaks(data.remediation_plan,true));document.getElementById('remediation-output').classList.remove('hidden')}}catch(e){}hideLoading()}
 
 /* Risk Register (all domains) */
 let riskRegisterData=[];
@@ -2698,7 +2757,7 @@ function toggleHeatMap(){var el=document.getElementById('risk-heatmap');el.class
 
 function renderHeatMap(){var grid=document.getElementById('heatmap-grid');var labels=isRtl?['كارثي','كبير','متوسط','طفيف','ضئيل']:['Catastrophic','Major','Moderate','Minor','Insignificant'];while(grid.children.length>6)grid.removeChild(grid.lastChild);for(var impact=5;impact>=1;impact--){var lb=document.createElement('div');lb.style.cssText='padding:8px;font-weight:600;text-align:center;font-size:.75rem;display:flex;align-items:center;justify-content:center';lb.textContent=labels[5-impact];grid.appendChild(lb);for(var lk=1;lk<=5;lk++){var score=impact*lk;var rl=getRiskLevel(score);var cnt=riskRegisterData.filter(function(r){return r.likelihood==lk&&r.impact==impact}).length;var cell=document.createElement('div');cell.style.cssText='background:'+rl.color+'22;border:2px solid '+rl.color+'44;border-radius:6px;padding:8px 4px;text-align:center;min-height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center';cell.innerHTML='<span style="font-size:.7rem;color:#888">'+score+'</span>'+(cnt?'<span style="background:'+rl.color+';color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.75rem;margin-top:2px">'+cnt+'</span>':'');grid.appendChild(cell)}}}
 
-async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}}catch(e){}hideLoading()}
+async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcPlainMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}}catch(e){}hideLoading()}
 let riskAppetiteContent='';
 function downloadRiskAppetite(fmt){
   if(!riskAppetiteContent) return;
@@ -2772,11 +2831,11 @@ var res=await fetch('/api/generate-policy',{method:'POST',headers:{'Content-Type
 if(!checkSession(res)){hideLoading();return}
 var result=await res.json();
 if(result.success){
-procedureData=cleanAILeaks(result.content);
+procedureData=cleanAILeaks(result.content,true);
 currentProcedureContent=procedureData;
 if(result.policy_id)window._lastProcedureId=result.policy_id;
 document.getElementById('procedure-title').textContent=name;
-document.getElementById('procedure-content').innerHTML=enhanceProcedureContent(grcMarkdownToHTML(procedureData));wrapOutputTables(document.getElementById('procedure-content'));
+document.getElementById('procedure-content').innerHTML=enhanceProcedureContent(grcPlainMarkdownToHTML(procedureData));wrapOutputTables(document.getElementById('procedure-content'));
 document.getElementById('procedure-output').classList.remove('hidden');
 document.getElementById('procedure-output').scrollIntoView({behavior:'smooth',block:'start'});
 Toast.success(isRtl?'\u062a\u0645 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0625\u062c\u0631\u0627\u0621':'Procedure generated');refreshUsageCounts();
@@ -3819,44 +3878,6 @@ window.renderPublishabilityStrip = function(d){
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
 <!-- GAP 2 — ASSET INVENTORY TAB                                           -->
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
-<div class="tab-content" id="assets-tab">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
-        <h2 class="section-title" style="margin:0;">
-            <i class="fas fa-server" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
-            {% if is_rtl %}جرد الأصول{% else %}Asset Inventory{% endif %}
-        </h2>
-        <button class="btn btn-primary" onclick="openAssetModal()" style="padding:8px 18px;">
-            <i class="fas fa-plus"></i> {% if is_rtl %}إضافة أصل{% else %}Add Asset{% endif %}
-        </button>
-    </div>
-
-    <div style="margin-bottom:1rem;padding:0.75rem 1rem;background:var(--bg-sidebar);border-radius:10px;border:1px solid var(--border-color);font-size:0.85rem;color:var(--text-secondary);">
-        <i class="fas fa-info-circle" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.4rem;"></i>
-        {% if is_rtl %}سجّل أصول منظمتك هنا لتغذية نموذج تهديد حي وسجل مخاطر مرتبط بالأصول.{% else %}Register your organization's assets to feed a live threat model and asset-linked risk register.{% endif %}
-    </div>
-
-    <!-- Assets table -->
-    <div style="overflow-x:auto;">
-        <table style="width:100%;border-collapse:collapse;font-size:0.86rem;" id="assets-table">
-            <thead>
-                <tr style="background:var(--bg-sidebar);color:var(--text-secondary);">
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}اسم الأصل{% else %}Asset Name{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}النوع{% else %}Type{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}الأهمية{% else %}Criticality{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}تصنيف البيانات{% else %}Data Class.{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المالك{% else %}Owner{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الإجراءات{% else %}Actions{% endif %}</th>
-                </tr>
-            </thead>
-            <tbody id="assets-tbody">
-                <tr><td colspan="6" style="text-align:center;padding:2.5rem;color:var(--text-secondary);">
-                    <i class="fas fa-server" style="font-size:2rem;margin-bottom:0.5rem;opacity:0.3;display:block;"></i>
-                    {% if is_rtl %}لا توجد أصول مسجلة. انقر "إضافة أصل" للبدء.{% else %}No assets registered. Click "Add Asset" to begin.{% endif %}
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</div>
 
 <!-- Asset Modal -->
 <div id="asset-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;align-items:center;justify-content:center;">
@@ -3938,60 +3959,6 @@ window.renderPublishabilityStrip = function(d){
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
 <!-- GAP 3 — AUDIT FINDINGS & REMEDIATION TAB                              -->
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
-<div class="tab-content" id="findings-tab">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
-        <h2 class="section-title" style="margin:0;">
-            <i class="fas fa-search-plus" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
-            {% if is_rtl %}نتائج التدقيق والمعالجة{% else %}Audit Findings & Remediation{% endif %}
-        </h2>
-        <button class="btn btn-primary" onclick="openFindingModal()" style="padding:8px 18px;">
-            <i class="fas fa-plus"></i> {% if is_rtl %}إضافة نتيجة{% else %}Add Finding{% endif %}
-        </button>
-    </div>
-
-    <!-- Summary stats row -->
-    <div id="findings-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.75rem;margin-bottom:1.25rem;">
-        <div style="background:var(--bg-sidebar);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid var(--border-color);">
-            <div style="font-size:1.5rem;font-weight:700;" id="fs-total">-</div>
-            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}الكل{% else %}Total{% endif %}</div>
-        </div>
-        <div style="background:rgba(239,68,68,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(239,68,68,0.2);">
-            <div style="font-size:1.5rem;font-weight:700;color:#ef4444;" id="fs-open">-</div>
-            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}مفتوحة{% else %}Open{% endif %}</div>
-        </div>
-        <div style="background:rgba(249,115,22,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(249,115,22,0.2);">
-            <div style="font-size:1.5rem;font-weight:700;color:#f97316;" id="fs-high">-</div>
-            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}عالي/حرج{% else %}High/Critical{% endif %}</div>
-        </div>
-        <div style="background:rgba(234,179,8,0.1);border-radius:10px;padding:0.75rem;text-align:center;border:1px solid rgba(234,179,8,0.2);">
-            <div style="font-size:1.5rem;font-weight:700;color:#eab308;" id="fs-overdue">-</div>
-            <div style="font-size:0.75rem;color:var(--text-secondary);">{% if is_rtl %}متأخرة{% else %}Overdue{% endif %}</div>
-        </div>
-    </div>
-
-    <!-- Findings table -->
-    <div style="overflow-x:auto;">
-        <table style="width:100%;border-collapse:collapse;font-size:0.85rem;" id="findings-table">
-            <thead>
-                <tr style="background:var(--bg-sidebar);color:var(--text-secondary);">
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المرجع{% else %}Ref{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}العنوان{% else %}Title{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الخطورة{% else %}Rating{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);">{% if is_rtl %}الحالة{% else %}Status{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}المالك{% else %}Owner{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:{{ 'right' if is_rtl else 'left' }};border-bottom:1px solid var(--border-color);">{% if is_rtl %}الموعد{% else %}Target{% endif %}</th>
-                    <th style="padding:10px 12px;text-align:center;border-bottom:1px solid var(--border-color);"></th>
-                </tr>
-            </thead>
-            <tbody id="findings-tbody">
-                <tr><td colspan="7" style="text-align:center;padding:2.5rem;color:var(--text-secondary);">
-                    <i class="fas fa-search-plus" style="font-size:2rem;margin-bottom:0.5rem;opacity:0.3;display:block;"></i>
-                    {% if is_rtl %}لا توجد نتائج. انقر "إضافة نتيجة" للبدء.{% else %}No findings yet. Click "Add Finding" to begin.{% endif %}
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</div>
 
 <!-- Finding Modal -->
 <div id="finding-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;align-items:center;justify-content:center;">
@@ -4063,53 +4030,6 @@ window.renderPublishabilityStrip = function(d){
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
 <!-- GAP 4 — TRAINING ENGINE TAB                                            -->
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
-<div class="tab-content" id="training-tab">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem;">
-        <h2 class="section-title" style="margin:0;">
-            <i class="fas fa-chalkboard-teacher" style="color:var(--accent);margin-{{ 'left' if is_rtl else 'right' }}:0.5rem;"></i>
-            {% if is_rtl %}محرك التدريب والتمارين{% else %}Training & Tabletop Engine{% endif %}
-        </h2>
-        <button class="btn btn-primary" onclick="openTrainingModal()" style="padding:8px 18px;">
-            <i class="fas fa-magic"></i> {% if is_rtl %}إنشاء مواد تدريبية{% else %}Generate Material{% endif %}
-        </button>
-    </div>
-
-    <!-- Type selector cards -->
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin-bottom:1.5rem;">
-        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','board')">
-            <div style="font-size:1.8rem;margin-bottom:0.5rem;">📊</div>
-            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}عرض مجلس الإدارة{% else %}Board Briefing Deck{% endif %}</div>
-            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}ملخص تنفيذي لمجلس الإدارة{% else %}Executive-level training slides{% endif %}</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','staff')">
-            <div style="font-size:1.8rem;margin-bottom:0.5rem;">👥</div>
-            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}تدريب الموظفين{% else %}Staff Awareness Deck{% endif %}</div>
-            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}وعي GRC لجميع الموظفين{% else %}GRC awareness for all staff{% endif %}</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('training_deck','technical')">
-            <div style="font-size:1.8rem;margin-bottom:0.5rem;">🔧</div>
-            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}التدريب التقني{% else %}Technical Team Deep-dive{% endif %}</div>
-            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}تدريب متعمق للفريق التقني{% else %}In-depth training for IT/Security{% endif %}</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer;border:2px solid var(--border-color);" onclick="openTrainingModal('tabletop','staff')">
-            <div style="font-size:1.8rem;margin-bottom:0.5rem;">🎯</div>
-            <div style="font-weight:600;font-size:0.9rem;">{% if is_rtl %}تمرين الطاولة{% else %}Tabletop Exercise{% endif %}</div>
-            <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">{% if is_rtl %}سيناريو تمرين كامل مع بطاقات الحقن{% else %}Full exercise scenario with inject cards{% endif %}</div>
-        </div>
-    </div>
-
-    <!-- Generated materials list -->
-    <h3 style="font-size:0.95rem;font-weight:600;color:var(--text-secondary);margin-bottom:0.75rem;">
-        <i class="fas fa-history" style="margin-{{ 'left' if is_rtl else 'right' }}:0.4rem;"></i>
-        {% if is_rtl %}المواد المُنشأة{% else %}Generated Materials{% endif %}
-    </h3>
-    <div id="training-list" style="display:grid;gap:0.5rem;">
-        <div style="text-align:center;padding:2rem;color:var(--text-secondary);font-size:0.85rem;" id="training-empty">
-            <i class="fas fa-chalkboard-teacher" style="font-size:2rem;opacity:0.3;margin-bottom:0.5rem;display:block;"></i>
-            {% if is_rtl %}لا توجد مواد. انقر على أحد النماذج أعلاه للبدء.{% else %}No materials yet. Click a template above to generate one.{% endif %}
-        </div>
-    </div>
-</div>
 
 <!-- Training Generator Modal -->
 <div id="training-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;align-items:center;justify-content:center;">
