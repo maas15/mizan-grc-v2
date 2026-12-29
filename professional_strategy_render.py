@@ -7845,7 +7845,7 @@ def prcy47_docmodel_professional_checks(
         bool(re.match(r'^\d{1,3}%$', conf_score)) if conf_score else False)
     arabic_concat_remaining = sum(
         1 for bad, _ in PRCY41_AR_CONCAT_FIXES
-        if bad in str(blocks))
+        if _concat_present(str(blocks), bad))
     arabic_spacing_final_passed = arabic_concat_remaining == 0
     _gap_first = (
         'الخطوة' if str(lang or 'ar').lower().startswith('ar') else 'Step')
@@ -7897,7 +7897,7 @@ def prcy47_docmodel_professional_checks(
             for t in _gap_actions
             for r in (t.get('rows') or []) for c in r))
     final_table_cell_arabic_cleanup_passed = not any(
-        bad in str(blocks) for bad, _ in PRCY41_AR_CONCAT_FIXES)
+        _concat_present(str(blocks), bad) for bad, _ in PRCY41_AR_CONCAT_FIXES)
     _roadmap_violations = collect_roadmap_framework_violations(
         road_rows, lang, get_roadmap_row_meta(model),
         domain=str((model or {}).get('domain') or ''))
@@ -8078,7 +8078,7 @@ def run_pdf_quality_gate(
     tracker.raw_markdown_residue_count = len(
         RAW_PIPE_OUTSIDE_TABLE_RE.findall(text))
     for bad, _ in PRCY41_AR_CONCAT_FIXES:
-        if bad in text:
+        if _concat_present(text, bad):
             tracker.arabic_spacing_issues_count += 1
 
     if require_roadmap:
@@ -8208,7 +8208,7 @@ def run_pdf_quality_gate(
 def count_arabic_concat_issues(text: str) -> int:
     n = 0
     for bad, _ in PRCY41_AR_CONCAT_FIXES:
-        if bad in (text or ''):
+        if _concat_present(text or '', bad):
             n += 1
     return n
 

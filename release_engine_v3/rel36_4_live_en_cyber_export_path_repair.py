@@ -224,10 +224,10 @@ def _strip_visible_family(text: str) -> str:
 def _apply_concat_fixes(text: str) -> str:
     src = str(text or '')
     try:
-        from professional_strategy_render import PRCY41_AR_CONCAT_FIXES
+        from professional_strategy_render import (
+            PRCY41_AR_CONCAT_FIXES, _concat_fix)
         for bad, good in PRCY41_AR_CONCAT_FIXES:
-            if bad in src:
-                src = src.replace(bad, good)
+            src = _concat_fix(src, bad, good)
     except Exception:  # noqa: BLE001
         src = src.replace('المسؤولأمن', 'المسؤول أمن')
     return src
