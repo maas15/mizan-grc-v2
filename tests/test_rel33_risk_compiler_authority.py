@@ -165,7 +165,7 @@ class DocumentTypePreservedTests(unittest.TestCase):
 
 
 class RiskExportEndToEndTests(unittest.TestCase):
-    """#6/#7/#8 — DOCX/PDF export of risk uses risk-native sections."""
+    """Risk DOCX/PDF export is not taken over by the strategy exporter."""
 
     def _export(self, route):
         import app
@@ -188,21 +188,17 @@ class RiskExportEndToEndTests(unittest.TestCase):
         return app._rel31_authoritative_export_route(
             route, artifact_dict=art, domain='erm', lang='ar', backend=be)
 
-    def test_docx_risk_export_allowed(self):
-        res = self._export('docx')
-        self.assertIsNotNone(res)
-        _export, ev = res
-        self.assertTrue(
-            ev.export_return_allowed,
-            f'docx blockers={ev.blocking_errors}')
+    def _assert_not_rebuilt(self, route):
+        # The risk document is exported as it was written; the strategy
+        # exporter must not take it over. The files themselves are checked in
+        # tests/test_plain_documents.py.
+        self.assertIsNone(self._export(route))
 
-    def test_pdf_risk_export_allowed(self):
-        res = self._export('pdf')
-        self.assertIsNotNone(res)
-        _export, ev = res
-        self.assertTrue(
-            ev.export_return_allowed,
-            f'pdf blockers={ev.blocking_errors}')
+    def test_docx_export_is_left_to_the_plain_exporter(self):
+        self._assert_not_rebuilt('docx')
+
+    def test_pdf_export_is_left_to_the_plain_exporter(self):
+        self._assert_not_rebuilt('pdf')
 
 
 class GapAssessmentPreservedTests(unittest.TestCase):

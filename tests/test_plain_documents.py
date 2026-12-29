@@ -309,3 +309,68 @@ def test_page_panels_and_labels():
         assert html.count(f'id="{ident}"') <= 1
     assert "framework:'ISO 27001'" not in html
     assert 'تقييم الامتثال' not in html[html.index('function cleanAuditOutput'):][:900]
+
+
+def test_ecc_number_with_its_framework_name():
+    from release_engine_v3 import document_prompts as dp
+    out = dp.fix_control_numbers('وفق ECC-2-2-2 و ECC 3-3-5', 'NCA ECC')
+    assert '2-2-2' in out and '3-3-5' not in out
+
+
+ALL_DOMAINS = [
+    ('ar', d) for d in ('الأمن السيبراني', 'إدارة البيانات', 'الذكاء الاصطناعي',
+                        'التحول الرقمي', 'المعايير العالمية',
+                        'إدارة المخاطر المؤسسية')
+] + [
+    ('en', d) for d in ('Cyber Security', 'Data Management',
+                        'Artificial Intelligence', 'Digital Transformation',
+                        'Global Standards', 'Enterprise Risk Management')
+]
+
+
+@pytest.mark.parametrize('lang,domain', ALL_DOMAINS)
+@pytest.mark.parametrize('kind', ['policy', 'audit', 'risk', 'procedure'])
+def test_every_document_exports_in_every_domain(client, lang, domain, kind):
+    import pymupdf
+    from docx import Document
+    text = pd.tidy(DOC)
+    aid = None
+    with A.app.app_context():
+        db = A.get_db()
+        if kind == 'risk':
+            aid = db.execute(
+                'INSERT INTO risks(user_id, domain, asset_name, threat,'
+                ' risk_level, analysis, language) VALUES(?,?,?,?,?,?,?)',
+                (client.uid, domain, 'أصل', 'هجمات', 'HIGH', text,
+                 lang)).lastrowid
+        elif kind == 'policy':
+            aid = db.execute(
+                'INSERT INTO policies(user_id, domain, policy_name, framework,'
+                ' content, language) VALUES(?,?,?,?,?,?)',
+                (client.uid, domain, 'س', 'ISO 31000', text, lang)).lastrowid
+        elif kind == 'audit':
+            aid = db.execute(
+                'INSERT INTO audits(user_id, domain, framework, content,'
+                ' language) VALUES(?,?,?,?,?)',
+                (client.uid, domain, 'ISO 31000', text, lang)).lastrowid
+        db.commit()
+    body = {'content': text, 'filename': 'x', 'language': lang,
+            'doc_type': 'Document', 'domain': domain, 'artifact_id': aid,
+            'artifact_type': kind, 'generation_mode': 'drafting'}
+    files = {}
+    for fmt in ('docx', 'pdf'):
+        r = client.post(f'/api/generate-{fmt}', headers={'X-CSRFToken': 'T'},
+                        json=body)
+        assert r.status_code == 200, (fmt, r.data[:300])
+        files[fmt] = r.data
+    doc = Document(io.BytesIO(files['docx']))
+    clean = lambda t: re.sub(r'\s+', ' ', re.sub(
+        '[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)).strip()
+    got = [[[clean(c.text) for c in row.cells] for row in t.rows]
+           for t in doc.tables]
+    for want in _tables(DOC):
+        assert want in got
+    with pymupdf.open(stream=files['pdf'], filetype='pdf') as f:
+        # No strategy sections were added: cover, and the few written pages.
+        assert 2 <= len(f) <= 5
+        assert '**' not in ''.join(p.get_text() for p in f)

@@ -279,7 +279,14 @@ def resolve_rel33_risk_export_artifact(
     try:
         from release_engine_v3.rel33_risk_generation_contract import (
             evaluate_risk_export_prep_contract,
+            request_is_about_security,
         )
+        # What was asked for: the saved asset and threat, and the document's
+        # own title (the chosen category is not saved with the row).
+        _title = next((ln for ln in content.split('\n')
+                       if ln.startswith('# ')), '')
+        _asked_security = request_is_about_security(
+            row.get('asset_name'), row.get('threat'), _title)
         _dl = str(domain or '').lower()
         _prep = evaluate_risk_export_prep_contract(
             content,
@@ -287,7 +294,8 @@ def resolve_rel33_risk_export_artifact(
             route=route or 'export-prep',
             risk_id=str(row.get('id') or risk_id or artifact_id or ''),
             source_stage='resolve_rel33_risk_export_artifact',
-            allow_cyber_context=('cyber' in _dl or 'سيبران' in _dl),
+            allow_cyber_context=(
+                _asked_security or 'cyber' in _dl or 'سيبران' in _dl),
             emit=True,
         )
         # Expose the full export-prep diagnostic to callers (for the gated

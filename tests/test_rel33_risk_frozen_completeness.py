@@ -123,7 +123,7 @@ class RiskFailClosedTests(unittest.TestCase):
 
 
 class RiskExportEndToEndTests(unittest.TestCase):
-    """#6/#11/#12 — risk DOCX/PDF export allowed with non-empty bytes."""
+    """Risk DOCX/PDF export is not taken over by the strategy exporter."""
 
     def _export(self, route):
         be = app._rel31_backend_callables()
@@ -131,25 +131,17 @@ class RiskExportEndToEndTests(unittest.TestCase):
             route, artifact_dict=_risk_art(_RISK_SECTIONS),
             domain='erm', lang='ar', backend=be)
 
-    def test_pdf_export_allowed_non_empty(self):
-        res = self._export('pdf')
-        self.assertIsNotNone(res)
-        export, ev = res
-        self.assertTrue(ev.export_return_allowed, f'blk={ev.blocking_errors}')
-        pdf_bytes = (getattr(export, 'pdf_bytes', b'')
-                     or getattr(export, 'bytes_data', b'') or b'')
-        self.assertGreater(len(pdf_bytes), 100)
-        self.assertNotIn('rel32_incomplete_frozen_artifact',
-                         ev.blocking_errors or [])
+    def _assert_not_rebuilt(self, route):
+        # The risk document is exported as it was written; the strategy
+        # exporter must not take it over. The files themselves are checked in
+        # tests/test_plain_documents.py.
+        self.assertIsNone(self._export(route))
 
-    def test_docx_export_allowed_non_empty(self):
-        res = self._export('docx')
-        self.assertIsNotNone(res)
-        export, ev = res
-        self.assertTrue(ev.export_return_allowed, f'blk={ev.blocking_errors}')
-        docx_bytes = (getattr(export, 'docx_bytes', b'')
-                      or getattr(export, 'bytes_data', b'') or b'')
-        self.assertGreater(len(docx_bytes), 100)
+    def test_pdf_export_is_left_to_the_plain_exporter(self):
+        self._assert_not_rebuilt('pdf')
+
+    def test_docx_export_is_left_to_the_plain_exporter(self):
+        self._assert_not_rebuilt('docx')
 
 
 class StrategyBehaviorPreservedTests(unittest.TestCase):

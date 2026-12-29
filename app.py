@@ -52775,15 +52775,14 @@ def _tidy_plain_document(text, document_type='policy', domain='', lang=''):
 def _is_plain_document_export(domain, lang, document_type):
     """True for documents that are not strategies: their text is the document.
 
-    Policies, procedures, audits and derived reports always; a risk analysis
-    unless it was compiled to the fixed Arabic ERM register model. The
-    strategy path rebuilt the others from keyword-grouped sections, which
+    Policies, procedures, audits, risk analyses and derived reports. The
+    strategy path rebuilt risk analyses from keyword-grouped sections, which
     moved "8. Risk summary" to the top and shifted table cells.
     """
     if _is_generic_export_document_type(document_type):
         return True
     if str(document_type or '').strip().lower() in ('risk', 'risk_assessment'):
-        return not _rel33_risk_native_compiler_applies(domain, lang)
+        return True
     return False
 
 
@@ -86831,6 +86830,13 @@ def api_generate_pdf():
                 else:
                     _cy22_sections = (
                         _split_strategy_sections_by_h2(content) or {})
+            elif (str(data.get('artifact_type') or 'strategy') != 'strategy'
+                    and _is_plain_document_export(
+                        domain_pdf, lang, _art_type_p)):
+                # This contract completes strategy sections (vision, pillars,
+                # roadmap). On an enterprise risk analysis it found none and
+                # refused the PDF.
+                pass
             else:
                 if (_rel31_is_authoritative(domain_pdf, lang)
                         and not _rel2_evidence_collect
@@ -94584,6 +94590,8 @@ def _load_risk_export_row(risk_id, user_id):
         'sections': {},
         'domain': _row['domain'] if 'domain' in _keys else '',
         'language': _row['language'] if 'language' in _keys else 'ar',
+        'asset_name': _row['asset_name'] if 'asset_name' in _keys else '',
+        'threat': _row['threat'] if 'threat' in _keys else '',
     }
 
 
@@ -97162,6 +97170,67 @@ def _rel33_risk_native_compiler_applies(domain, lang):
     return dcode == 'erm' and str(lang or '').strip().lower().startswith('ar')
 
 
+def _risk_request_is_about_security(*chosen):
+    from release_engine_v3.rel33_risk_generation_contract import (
+        request_is_about_security,
+    )
+    return request_is_about_security(*chosen)
+
+
+def _risk_analysis_stray_terms(content, domain, security_requested=False):
+    """Security-programme terms the isolation gate would refuse, if any."""
+    if security_requested:
+        return []
+    try:
+        from release_engine_v3.rel33_risk_generation_contract import (
+            evaluate_risk_generation_contract,
+        )
+        check = evaluate_risk_generation_contract(
+            str(content or ''), domain=domain, route='generate-risk-async',
+            generation_stage='pre_retry', emit=False)
+        if check.get('contract_passed'):
+            return []
+        return list(check.get('cyber_primary_terms_detected') or [])
+    except Exception as _st_e:  # noqa: BLE001
+        print(f'[RISK-ASYNC] stray-term check failed: {_st_e}', flush=True)
+        return []
+
+
+def _risk_analysis_needs_compiler(content, domain, lang,
+                                  security_requested=False):
+    """True when an Arabic ERM analysis cannot be kept as it was written.
+
+    The compiler rebuilds the document from keyword matches: on a sound
+    analysis it listed "likelihood" and "impact" as risks, shifted the
+    treatment cells under other headings, dropped the owners and filled the
+    register with stock risks. It is now the fallback for text that is not a
+    usable risk analysis (strategy sections, cyber-primary substance, no
+    register or treatment table).
+    """
+    if not _rel33_risk_native_compiler_applies(domain, lang):
+        return False
+    try:
+        from release_engine_v3.rel33_risk_generation_contract import (
+            evaluate_risk_generation_contract,
+        )
+        text = str(content or '')
+        check = evaluate_risk_generation_contract(
+            text, domain=domain, route='generate-risk-async',
+            generation_stage='pre_compile',
+            allow_cyber_context=security_requested, emit=False)
+        rows = [ln for ln in text.split('\n') if ln.strip().startswith('|')]
+        return bool(
+            not check.get('contract_passed')
+            or check.get('forbidden_strategy_sections_detected')
+            or (check.get('cyber_primary_terms_detected')
+                and not security_requested)
+            or not _risk_analysis_has_risk_native_content(text)
+            or len(rows) < 6)
+    except Exception as _nc_e:  # noqa: BLE001
+        print(f'[RISK-ASYNC] pre-compile check failed: {_nc_e}', flush=True)
+        return True
+
+
 def _risk_analysis_has_risk_native_content(content):
     """True when the text has a risk register or a treatment section.
 
@@ -97205,6 +97274,27 @@ def _run_risk_generation_task(task_id, user_id, data):
                   'reason=ai_fallback_advisory', flush=True)
             fail_background_task(task_id, _adv_err)
             return
+
+        # An analysis that wandered into the security programme when the user
+        # chose something else is written again once, naming the terms to leave
+        # out, before the gates below refuse it.
+        _security_requested = _risk_request_is_about_security(
+            category, threat, asset)
+        _stray = _risk_analysis_stray_terms(
+            content, domain, _security_requested)
+        if _stray:
+            print(f'[RISK-ASYNC] rewriting without {_stray!r}', flush=True)
+            _note = (
+                'أعد كتابة التحليل ملتزماً بالخطر الذي اختاره المستخدم، دون ذكر: '
+                if str(lang or '').startswith('ar') else
+                'Write the analysis again, keeping to the risk the user chose, '
+                'without mentioning: ') + '، '.join(_stray)
+            _again, _again_ok = _generate_document(
+                prompt + '\n\n' + _note, lang, 'risk', user_id=user_id)
+            if (_again.strip()
+                    and not _ai_fallback_advisory_error(_again, lang)
+                    and not _risk_analysis_stray_terms(_again, domain)):
+                content, _complete = _again, _again_ok
         try:
             content = _tidy_plain_document(
                 content, 'risk', domain, lang)
@@ -97228,7 +97318,8 @@ def _run_risk_generation_task(task_id, user_id, data):
             from release_engine_v3.rel33_risk_native_compiler import (
                 compile_risk_native_artifact,
             )
-            if _rel33_risk_native_compiler_applies(domain, lang):
+            if _risk_analysis_needs_compiler(
+                    content, domain, lang, _security_requested):
                 _rc = compile_risk_native_artifact(
                     content,
                     domain=domain,
@@ -97244,11 +97335,12 @@ def _run_risk_generation_task(task_id, user_id, data):
                     emit=True,
                 )
             else:
-                # Outside Arabic ERM the compiler has no model: keep the
+                # Outside Arabic ERM the compiler has no model, and a sound
+                # ERM analysis is better than its template: keep the
                 # analysis. The generation contract and the domain isolation
                 # gate below still run on it and still fail closed.
                 print('[RISK-ASYNC] rel33_risk_native_compiler=SKIPPED '
-                      f'reason=outside_arabic_erm domain={domain!r} '
+                      f'reason=analysis_kept domain={domain!r} '
                       f'lang={lang!r}', flush=True)
                 _rc = {'compiler_passed': True, 'content': content}
             if data.get('rel33_debug_export_evidence'):
@@ -97294,7 +97386,8 @@ def _run_risk_generation_task(task_id, user_id, data):
                     data.get('selected_frameworks')
                     or data.get('frameworks') or []),
                 allow_cyber_context=(
-                    'cyber' in _dom_l_gc or 'سيبران' in _dom_l_gc),
+                    _security_requested
+                    or 'cyber' in _dom_l_gc or 'سيبران' in _dom_l_gc),
                 emit=True,
             )
             # Keep a gated, content-free copy of the generation contract diag so
@@ -97378,7 +97471,8 @@ def _run_risk_generation_task(task_id, user_id, data):
                 strategy_repairer_invoked=False,
                 emit=True,
             )
-            if _risk_dcode and not _risk_iso_g.get('contract_passed'):
+            if (_risk_dcode and not _security_requested
+                    and not _risk_iso_g.get('contract_passed')):
                 _risk_iso_blockers = list(
                     _risk_iso_g.get('blocking_errors') or [])
                 print('[RISK-ASYNC] save_decision=BLOCKED '
