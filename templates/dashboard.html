@@ -608,7 +608,7 @@ function downloadMasterPlan(fmt){
     if(!c.trim()){alert(isRtl?'لا يوجد محتوى':'No content');return;}
     var planTitle=masterPlanInfo.title||(isRtl?'الخطة المتكاملة للحوكمة والمرونة':'Integrated Governance and Resilience Plan');
     var content='# '+planTitle+'\n\n'+c;
-    var payload={content:content,filename:isRtl?'الخطة_المتكاملة':'Integrated_Plan',language:lang,doc_type:planTitle,
+    var payload={content:content,filename:isRtl?'الخطة_المتكاملة':'Integrated_Plan',language:lang,doc_type:isRtl?'خطة متكاملة':'Integrated Plan',
         artifact_type:'derived_report',org_name:masterPlanInfo.org_name||'',sector:masterPlanInfo.sector||'',generation_mode:'drafting'};
     var dlBadge=document.createElement('div');
     dlBadge.style.cssText='position:fixed;bottom:24px;right:24px;z-index:9998;background:var(--bg-card,#1e293b);border:1px solid var(--border-color);border-radius:10px;padding:.7rem 1.2rem;display:flex;align-items:center;gap:.6rem;font-size:.85rem;color:var(--text-primary);box-shadow:0 4px 20px rgba(0,0,0,.35);';

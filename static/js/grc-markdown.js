@@ -38,7 +38,7 @@ function grcPlainMarkdownToHTML(md){
       }
       if(rows.length>1){
         var w=rows[0].length;
-        html+='<div class="table-wrapper"'+dir+'><table><thead><tr>'+rows[0].map(function(c){return '<th>'+inline(c)+'</th>';}).join('')+'</tr></thead><tbody>';
+        html+='<div class="table-wrapper"'+dir+'><table><thead><tr>'+rows[0].map(function(c){return (/^(#|م|No\.?)$/.test(c.trim())?'<th class="num">':'<th>')+inline(c)+'</th>';}).join('')+'</tr></thead><tbody>';
         rows.slice(1).forEach(function(r){
           while(r.length<w)r.push('');
           html+='<tr>'+r.slice(0,w).map(function(c){return '<td>'+inline(c)+'</td>';}).join('')+'</tr>';
