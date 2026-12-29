@@ -158,8 +158,7 @@ def trace_tables(split_tables: Sequence[Dict[str, Any]],
         if init_tables and row:
             init_tables[0]['rows'].append([
                 framework, initiative, f'إنجاز: {row[4]}',
-                f'استمرار فجوة ذات أولوية {prio}' if prio
-                else 'استمرار الفجوة'])
+                f'استمرار فجوة «{name}»'])
     # and the own subject of each selected framework
     from release_engine_v3.framework_requirements import (
         is_requirement_initiative,

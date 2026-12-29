@@ -801,6 +801,47 @@ function preprocessGRCMarkdown(md) {
 // ============================================================================
 // EXPORTS
 // ============================================================================
+// Rows of the traceability window, in the language of the page.
+function traceabilityRows(r, ar) {
+    const list = (v, n) => (v || []).slice(0, n).map(x => String(x).trim()).join(ar ? '؛ ' : '; ') || '—';
+    const levels = {high: 'مرتفع', medium: 'متوسط', low: 'منخفض'};
+    const names = {
+        org_name: ['المنظمة', 'Organisation'], sector: ['القطاع', 'Sector'],
+        maturity: ['النضج', 'Maturity'], size: ['الحجم', 'Size'],
+        technologies: ['التقنيات', 'Technologies'], domain: ['المجال', 'Domain']
+    };
+    const maturity = {initial: 'ابتدائي', developing: 'تطويري', defined: 'محدد', managed: 'مُدار', optimized: 'محسّن'};
+    const domains = {
+        'cyber security': 'الأمن السيبراني', 'data management': 'إدارة البيانات',
+        'artificial intelligence': 'الذكاء الاصطناعي', 'digital transformation': 'التحول الرقمي',
+        'global standards': 'المعايير العالمية', 'enterprise risk management': 'إدارة المخاطر المؤسسية'
+    };
+    const given = r.user_inputs_used || {};
+    const order = [...new Set([...Object.keys(names), ...Object.keys(given)])];
+    const inputs = order.map(k => {
+        const v = given[k];
+        const value = Array.isArray(v) ? v.join(ar ? '، ' : ', ') : (v || '');
+        if (!value || typeof value === 'object') return '';
+        const known = {maturity: maturity, domain: domains}[k] || {};
+        const shown = (ar && known[String(value).toLowerCase()]) || value;
+        return (names[k] ? names[k][ar ? 0 : 1] : k) + ': ' + shown;
+    }).filter(Boolean);
+    const rows = [
+        [ar ? 'الأطر المختارة' : 'Source frameworks', list(r.source_frameworks, 20)],
+        [ar ? 'مستوى الأدلة' : 'Evidence level', (ar ? levels[r.evidence_sufficiency] : '') || r.evidence_sufficiency || '—'],
+        [ar ? 'الفجوات المرتبطة' : 'Linked gaps', list(r.linked_gaps, 5)],
+        [ar ? 'المؤشرات المرتبطة' : 'Linked KPIs', list(r.linked_kpis, 4)],
+        [ar ? 'المخاطر المرتبطة' : 'Linked risks', list(r.linked_risks, 4)],
+        [ar ? 'الافتراضات' : 'Assumptions', list(r.inferred_assumptions, 3)],
+        [ar ? 'نقاط غير محسومة' : 'Unresolved points', list(r.unresolved_ambiguities, 3)],
+        [ar ? 'مدخلات المستخدم' : 'User inputs', list(inputs, 10)]
+    ];
+    if (r.source_diagnostic_id) rows.splice(2, 0, [ar ? 'رقم التشخيص' : 'Diagnostic', String(r.source_diagnostic_id)]);
+    const safe = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return rows.map(row => row.map(safe));
+}
+window.traceabilityRows = traceabilityRows;
+
 window.Utils = Utils;
 window.API = API;
 window.Toast = Toast;

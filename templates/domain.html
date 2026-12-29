@@ -3797,15 +3797,7 @@ async function showTraceabilityPanel(artifactType, artifactId){
     var r = d.records[0];
     var overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9999;display:flex;align-items:center;justify-content:center;padding:2rem;';
-    var rows = [
-      ['Frameworks', (r.source_frameworks||[]).join(', ') || '—'],
-      ['Evidence Level', r.evidence_sufficiency || '—'],
-      ['Linked Gaps', (r.linked_gaps||[]).slice(0,4).join('; ') || '—'],
-      ['Linked KPIs', (r.linked_kpis||[]).slice(0,4).join('; ') || '—'],
-      ['Diagnostic ID', r.source_diagnostic_id || '—'],
-      ['Assumptions', (r.inferred_assumptions||[]).slice(0,3).join('; ') || '—'],
-      ['Ambiguities', (r.unresolved_ambiguities||[]).slice(0,3).join('; ') || '—'],
-    ];
+    var rows = traceabilityRows(r, isRtl);
     var tableHtml = rows.map(function(row){
       return '<tr><td style="padding:.4rem .6rem;font-weight:600;color:var(--text-secondary);font-size:.82rem;white-space:nowrap;">'+row[0]+'</td>'
            + '<td style="padding:.4rem .6rem;font-size:.82rem;">'+row[1]+'</td></tr>';

@@ -214,3 +214,22 @@ def initiative_tasks(text: str) -> List[Dict[str, str]]:
                      ('Deliverable', _get(r, _col(hdr, _OUTPUT)))),
                     'medium', _get(r, _col(hdr, _OWNER))))
     return _unique(out)
+
+
+_LINKED = {
+    'gap': _GAP, 'kpi': _KPI_NAME, 'activity': _ACTIVITY,
+    'risk': ('الخطر', 'المخاطر', 'المخاطر الرئيسية', 'risk', 'key risk'),
+}
+
+
+def linked_names(text: str, kind: str) -> List[str]:
+    """Names in the ``kind`` column of the tables of a section, each once.
+    The second cell of any numbered row used to be taken: the confidence
+    factors were listed as risks, and names over 60 letters were left out."""
+    out: List[str] = []
+    for _heading, header, rows in _tables(text):
+        at = _col(header, _LINKED[kind])
+        if at < 0:
+            continue
+        out.extend(n for n in (_get(r, at) for r in rows) if len(n) >= 5)
+    return list(dict.fromkeys(out))

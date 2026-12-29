@@ -10591,7 +10591,9 @@ def _sections_to_json(sections, domain='', lang='en', title=''):
                 blocks.append({'type': 'numbered_list', 'items': items})
                 continue
             if '■' in s or '☐' in s:
-                raw = re.sub(r'Evidence\s+Gate\s*:?|بوابة\s+الأدلة\s*:?', '', s, flags=re.IGNORECASE).strip()
+                # the label at the start only: an item may speak of a gate
+                raw = re.sub(r'^[\s*]*(?:Evidence\s+Gate|بوابة\s+الأدلة|الأدلة\s+المطلوبة)[\s:*]*',
+                             '', s, flags=re.IGNORECASE).strip()
                 items = [it.strip() for it in re.split(r'[■☐]', raw) if it.strip()]
                 if items:
                     blocks.append({'type': 'evidence',
@@ -96126,11 +96128,11 @@ def _auto_capture_traceability(user_id, strategy_id, data, sections, diagnostic_
         roadmap_section = sections.get('roadmap', '')
         risks_section   = sections.get('confidence', '')  # confidence has key risks table
 
-        import re as _re_tr
-        gap_names     = _re_tr.findall(r'\|\s*\d+\s*\|\s*([^|]{5,60})\s*\|', gaps_section)[:8]
-        kpi_names     = _re_tr.findall(r'\|\s*\d+\s*\|\s*([^|]{5,60})\s*\|', kpis_section)[:6]
-        roadmap_names = _re_tr.findall(r'\|\s*\d+\s*\|\s*([^|]{5,80})\s*\|', roadmap_section)[:8]
-        risk_names    = _re_tr.findall(r'\|\s*\d+\s*\|\s*([^|]{5,80})\s*\|', risks_section)[:6]
+        from release_engine_v3.strategy_task_rows import linked_names
+        gap_names     = linked_names(gaps_section, 'gap')[:8]
+        kpi_names     = linked_names(kpis_section, 'kpi')[:6]
+        roadmap_names = linked_names(roadmap_section, 'activity')[:8]
+        risk_names    = linked_names(risks_section, 'risk')[:6]
 
         evidence_level = (
             'high'   if generation_mode == 'assurance' else
@@ -96147,6 +96149,16 @@ def _auto_capture_traceability(user_id, strategy_id, data, sections, diagnostic_
             'Exact resource availability for roadmap execution unconfirmed',
             'Regulatory timelines subject to change',
         ]
+        if str(data.get('language') or '').lower().startswith('ar'):
+            assumptions = [
+                'قد لا يعكس التقييم الذاتي للنضج التطبيق الفعلي للضوابط',
+                'قد تتغير الميزانية المخصصة بعد اعتماد الاستراتيجية',
+                'يُفترض استقرار البيئة التقنية طوال مدة الاستراتيجية',
+            ]
+            ambiguities = [
+                'لم يُؤكد توفر الموارد اللازمة لتنفيذ خارطة الطريق',
+                'قد تتغير المواعيد التنظيمية',
+            ]
         # Enrich ambiguities from diagnostic if available
         if diagnostic_id:
             try:

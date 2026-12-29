@@ -121,7 +121,10 @@
 
   function bindSchemaTable(headers, rows, schema){
     var spec = REL32_SCHEMA_SPECS[schema];
-    if (!spec) return {headers: headers, rows: normalizeRows(headers, rows)};
+    // An English document keeps its own columns: the labels below are Arabic.
+    if (!spec || !/[\u0600-\u06FF]/.test((headers || []).join(''))) {
+      return {headers: headers, rows: normalizeRows(headers, rows)};
+    }
     var canonHdr = spec.map(function(s){ return s[0]; });
     var idxMap = spec.map(function(s){ return colIndexByKeywords(headers, s[1]); });
     var bound = (rows || []).map(function(r, ri){
