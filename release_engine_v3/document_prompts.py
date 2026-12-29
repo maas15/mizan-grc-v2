@@ -355,11 +355,11 @@ def audit_prompt(topic, scope, framework, framework_label, domain, document, lan
 # ملف تدقيق: {topic}
 ## 1. الملخص التنفيذي (ما الذي سيُدقَّق ولماذا، وسطر صريح بأن النتائج تُسجَّل بعد جمع الأدلة)
 ## 2. النطاق والمنهجية
-## 3. معايير التدقيق والاختبارات (جدول من 8 إلى 12 صفاً: # / مرجع الإطار / المتطلب / خطوة الاختبار / الدليل المطلوب / مؤشر عدم الاستيفاء)
-## 4. الفجوات المحتملة وأثرها (جدول: # / الفجوة المحتملة / الخطورة إن ثبتت / الأثر / التوصية)
+## 3. معايير التدقيق والاختبارات (جدول من 8 إلى 12 صفاً: # / مرجع الإطار / المتطلب / خطوة الاختبار / الدليل المطلوب / مؤشر عدم الاستيفاء). ما يُقاس كمياً فمؤشره عتبة رقمية مقترحة، مثل نسبة من العينة
+## 4. الفجوات المحتملة وأثرها (جدول: # / الفجوة المحتملة / رقم الاختبار في القسم 3 / الخطورة إن ثبتت / الأثر / التوصية)، والخطورة منسجمة مع الأثر المذكور
 ## 5. قائمة طلب الأدلة (جدول: الدليل / الجهة المالكة / الصيغة / المهلة)
 ## 6. خطة تنفيذ التدقيق (جدول: المرحلة / النشاط / المسؤول / المدة / المخرج)
-## 7. احتساب درجة الامتثال وصياغة الرأي (طريقة الحساب، وجدول: الدرجة / الوصف / الرأي)
+## 7. احتساب درجة الامتثال وصياغة الرأي (طريقة حساب واحدة: إما اختبارات متساوية الوزن وإما أوزان مكتوبة لكل اختبار مع معادلتها، وجدول: الدرجة / الوصف / الرأي)
 {_RULES_AR}'''
     head = (f'You are a certified internal auditor in governance, risk and compliance. Subject: {topic}. Domain: {domain}.\n'
             f'Requested scope: {scope_txt}.\n'
@@ -388,11 +388,11 @@ Sections:
 # Audit File: {topic}
 ## 1. Executive Summary (what will be audited and why, with one plain line saying findings are recorded once evidence is collected)
 ## 2. Scope and Methodology
-## 3. Audit Criteria and Tests (table of 8 to 12 rows: # / Framework reference / Requirement / Test step / Evidence needed / Sign of non-fulfilment)
-## 4. Potential Gaps and Impact (table: # / Potential gap / Severity if confirmed / Impact / Recommendation)
+## 3. Audit Criteria and Tests (table of 8 to 12 rows: # / Framework reference / Requirement / Test step / Evidence needed / Sign of non-fulfilment). Where it can be measured the sign is a proposed threshold in figures, such as a share of the sample
+## 4. Potential Gaps and Impact (table: # / Potential gap / Test number in section 3 / Severity if confirmed / Impact / Recommendation)
 ## 5. Evidence Request List (table: Evidence / Owner / Format / Deadline)
 ## 6. Audit Work Plan (table: Phase / Activity / Owner / Duration / Output)
-## 7. Scoring and Opinion (method, and table: Score / Description / Opinion)
+## 7. Scoring and Opinion (one method of calculation: either tests of equal weight or a stated weight for each test with its formula, and table: Score / Description / Opinion)
 {_RULES_EN}'''
 
 
