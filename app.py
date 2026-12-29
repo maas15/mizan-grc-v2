@@ -81613,6 +81613,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             _th = doc.add_heading(_toc_title, level=1)
             _th.alignment = (
                 WD_ALIGN_PARAGRAPH.RIGHT if is_arabic else WD_ALIGN_PARAGRAPH.LEFT)
+            if _docx_plain:
+                set_rtl_paragraph(_th)
             for _run in _th.runs:
                 _run.font.color.rgb = RGBColor(0x1D, 0x2B, 0x4F)
                 _run.font.name = 'Arial'
@@ -81637,7 +81639,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 _tr = _ep.add_run(_st)
                 _tr.font.name = 'Arial'
                 _tr.font.size = Pt(10)
-                if is_arabic and governance_headings is not None:
+                if is_arabic and (governance_headings is not None or _docx_plain):
                     set_rtl_paragraph(_ep)
                     _ep._p.get_or_add_pPr().get_or_add_jc().set(qn('w:val'), 'start')
                     _nr.font.cs_bold = True
@@ -81747,6 +81749,24 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         """Set full RTL properties on a paragraph."""
         if not is_arabic:
             return
+        if _docx_plain:
+            # In a right-to-left paragraph Word reads "right" as the far edge
+            # and drew the text on the left; "start" is the right-hand side.
+            pPr = paragraph._p.get_or_add_pPr()
+            for _old in pPr.findall(qn('w:bidi')):
+                pPr.remove(_old)
+            pPr.insert_element_before(
+                parse_xml(f'<w:bidi {nsdecls("w")} w:val="1"/>'),
+                'w:adjustRightInd', 'w:snapToGrid', 'w:spacing', 'w:ind',
+                'w:contextualSpacing', 'w:mirrorIndents',
+                'w:suppressOverlap', 'w:jc', 'w:textDirection',
+                'w:textAlignment', 'w:textboxTightWrap', 'w:outlineLvl',
+                'w:divId', 'w:cnfStyle', 'w:rPr', 'w:sectPr', 'w:pPrChange')
+            pPr.get_or_add_jc().set(qn('w:val'), 'start')
+            for run in paragraph.runs:
+                run.font.rtl = True
+                run.font.cs_bold = run.bold
+            return
         paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         # Set paragraph-level RTL
         pPr = paragraph._p.get_or_add_pPr()
@@ -81759,7 +81779,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             rPr.append(rtl_elem)
     
     def format_governance_front_matter(paragraph, run):
-        if governance_headings is None or not is_arabic:
+        if (governance_headings is None and not _docx_plain) or not is_arabic:
             return
         from unicodedata import bidirectional
 
@@ -81782,8 +81802,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     def set_rtl_run(run):
         """Set RTL on a single run."""
-        if not is_arabic:
-            return
+        if not is_arabic or _docx_plain:
+            return  # plain documents: set with the paragraph
         rPr = run._r.get_or_add_rPr()
         rtl_elem = parse_xml(f'<w:rtl {nsdecls("w")} w:val="1"/>')
         rPr.append(rtl_elem)
@@ -82049,6 +82069,15 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
             total_w = sum(weights) or 1
             col_twips = [int((w / total_w) * page_twips) for w in weights]
+            if _docx_plain:
+                # About 6.4pt a bold character at 10pt; 340 twips of side padding.
+                col_twips = [int(w) for w in _plain.column_widths(
+                    table_data, page_twips, lambda t: len(t) * 128, 380)]
+                for _row_i, _row_o in enumerate(table.rows):
+                    _trPr = _row_o._tr.get_or_add_trPr()
+                    _trPr.append(parse_xml(f'<w:cantSplit {nsdecls("w")}/>'))
+                    if _row_i == 0:
+                        _trPr.append(parse_xml(f'<w:tblHeader {nsdecls("w")}/>'))
             
             # Apply to each column via tblGrid
             tbl = table._tbl
@@ -82509,6 +82538,11 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     tPr.remove(_ex)
                 tPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:type="pct" w:w="5000"/>'))
                 tPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+                if _docx_plain and is_arabic:
+                    tPr.insert_element_before(
+                        parse_xml(f'<w:bidiVisual {nsdecls("w")}/>'),
+                        'w:tblStyleRowBandSize', 'w:tblStyleColBandSize',
+                        'w:tblW', 'w:jc', 'w:tblLayout', 'w:tblLook')
                 # Light borders
                 tPr.append(parse_xml(
                     f'<w:tblBorders {nsdecls("w")}>'
@@ -84412,7 +84446,12 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 raw_text = m.group(2)
                 if _docx_plain:
                     # Keep the document's own number and its bold words.
-                    p = add_formatted_paragraph(f'{num}. {raw_text}')
+                    p = doc.add_paragraph()
+                    for _nk, _nt in enumerate(
+                            re.split(r'\*\*(.+?)\*\*', f'{num}. {raw_text}')):
+                        if _nt:
+                            p.add_run(_nt).bold = bool(_nk % 2)
+                    set_rtl_paragraph(p)
                     p.paragraph_format.left_indent = Cm(1)
                 elif is_arabic:
                     p = doc.add_paragraph()
@@ -90194,6 +90233,15 @@ def api_generate_pdf():
                     # ── Column widths: use smart engine — no more magic-number branches ──
                     available_width = doc.width
                     col_widths = smart_col_widths(table_data, available_width)
+                    if _pdf_plain:
+                        from reportlab.pdfbase.pdfmetrics import (
+                            stringWidth as _sw_cells)
+                        _cell_f = arabic_font_bold if is_arabic else 'Helvetica-Bold'
+                        col_widths = _plain.column_widths(
+                            table_data, available_width,
+                            lambda _t: _sw_cells(
+                                arabic_reshaper.reshape(_t) if is_arabic else _t,
+                                _cell_f, 10), _CELL_PADDING + 3)
                     # If table is empty / degenerate, fall back to equal distribution
                     if not col_widths:
                         col_widths = [available_width / max(col_count, 1)] * col_count
@@ -90483,6 +90531,11 @@ def api_generate_pdf():
                     _plain_pdf_markup(_pl_txt, _pl_pre, _pl_sty), _pl_sty))
                 i += 1
                 continue
+
+            if _pdf_plain and line.startswith('#'):
+                # A heading needs room for something under it.
+                from reportlab.platypus import CondPageBreak as _CondBreak
+                story.append(_CondBreak(1.7 * inch))
 
             if line.startswith('#### '):
                 raw_text = line[5:]

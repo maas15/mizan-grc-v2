@@ -87,7 +87,7 @@ def control_rule(framework, framework_label, lang):
         'you are certain it is correct; when in doubt give the name alone.')
 
 
-_NUM = re.compile(r'(?<![\d.\-–])([1-9])-(\d{1,2})((?:-\d{1,2}){0,2})(?![\d\-–])')
+_NUM = re.compile(r'(?<![\d.])(?<!\d[\-–])([1-9])-(\d{1,2})((?:-\d{1,2}){0,2})(?![\d\-–])')
 
 
 def fix_control_numbers(markdown, framework):

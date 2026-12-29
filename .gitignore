@@ -37,3 +37,5 @@ Thumbs.db
 # Upload directories (user content — not source)
 static/avatars/
 static/logos/
+*.db-shm
+*.db-wal

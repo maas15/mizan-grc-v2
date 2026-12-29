@@ -195,3 +195,32 @@ def cover_date(day, lang):
     if str(lang or '').lower().startswith('ar'):
         return f'{day.day} {_AR_MONTHS[day.month - 1]} {day.year}'
     return day.strftime('%d %B %Y')
+
+
+def column_widths(rows, total, measure, padding):
+    """Widths that suit the cells' text; they add up to ``total``.
+
+    No column is narrower than its longest word, and the rest of the width
+    goes to the columns with more text. ``measure(text)`` returns a length in
+    the unit of ``total``.
+    """
+    n = len(rows[0]) if rows else 0
+    if not n:
+        return []
+    floors, wants = [], []
+    for i in range(n):
+        cells = [plain_text(r[i]) if i < len(r) else '' for r in rows]
+        words = [w for c in cells for w in c.split()] or ['']
+        floors.append(max(measure(w) for w in words) + padding)
+        longest = max(measure(c) for c in cells)
+        average = sum(measure(c) for c in cells) / len(cells)
+        wants.append(max(floors[-1], (longest + average) / 2 + padding))
+    if sum(floors) >= total:
+        return [f * total / sum(floors) for f in floors]
+    if sum(wants) <= total:
+        spare = total - sum(wants)
+        return [w + spare * w / sum(wants) for w in wants]
+    room = total - sum(floors)
+    extra = [(w - f) ** 0.75 for w, f in zip(wants, floors)]
+    scale = sum(extra) or 1
+    return [f + room * e / scale for f, e in zip(floors, extra)]
