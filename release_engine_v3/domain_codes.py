@@ -31,6 +31,14 @@ _DOMAIN_CODE_MAP = {
 }
 
 
+def min_objectives(domain: object) -> int:
+    """Strategic objectives a strategy must have. Cyber keeps one for each of
+    the eight families its checks look for; the other domains keep the
+    objectives written for the organisation, and the prompt asks for six."""
+    code = normalize_domain_code(str(domain or ''), default='cyber')
+    return 8 if code == 'cyber' else 6
+
+
 def normalize_domain_code(raw: str, *, default: str = '') -> str:
     """Map display/slug/Arabic domain labels to canonical REL3.3 codes."""
     if not raw or not str(raw).strip():

@@ -287,7 +287,7 @@ function viewDocument(type, id){
             w.document.write('var rawMd='+JSON.stringify(content)+';');
             w.document.write('var _docType="'+type+'";var _docId='+id+';var _docMode='+JSON.stringify(d.generation_mode||'drafting')+';');
             w.document.write('var _ar='+(isRtlDoc?'true':'false')+';');
-            w.document.write('function _why(m){if(!_ar)return m;if(/not been (saved and )?reviewed|"reviewed" state|artifact status/.test(m))return "الوثيقة لم تُعتمد للنشر بعد. أكمل مراجعة الجودة ثم اعتمدها.";if(/traceability/.test(m))return "لا توجد سجلات تتبّع لهذه الوثيقة.";return m;}');
+            w.document.write('function _why(m){if(!_ar)return m;if(/not been (saved and )?reviewed|"reviewed" state|artifact status/.test(m))return "الوثيقة لم تُعتمد للنشر بعد. أكمل مراجعة الجودة ثم اعتمدها.";if(/Saved PDF refused/.test(m))return "لم يطابق ملف PDF الوثيقة المحفوظة عند التحقق منه، فلم يُصدر. صدّرها بصيغة Word، أو أعد المحاولة.";if(/traceability/.test(m))return "لا توجد سجلات تتبّع لهذه الوثيقة.";return m;}');
             w.document.write('function downloadDoc(fmt){');
             w.document.write('  var csrfToken=window.historyExportCsrfToken||"";');
             w.document.write('  if(!csrfToken){alert(_ar?"أعد تحميل صفحة المستندات ثم حاول مرة أخرى.":"Export blocked: reload the history page and try again.");return;}');

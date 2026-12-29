@@ -489,10 +489,10 @@ def _dedupe_row_key(row: Dict[str, str]) -> str:
 def check_roadmap_coverage(blob: str, domain: str = 'cyber') -> Dict[str, Any]:
     """Count visible roadmap rows and required families from exported text."""
     from release_engine_v3.rel32_registries import (
-        resolve_roadmap_families,
+        required_roadmap_families,
         resolve_roadmap_family_tokens,
     )
-    required_families = resolve_roadmap_families(domain)
+    required_families = required_roadmap_families(domain)
     family_tokens = resolve_roadmap_family_tokens(domain)
     rows = _roadmap_rows_from_blob(blob or '')
     seen: Dict[str, int] = {}

@@ -668,9 +668,11 @@ def check_so_families_present(
     if dcode != 'cyber':
         registry = resolve_strategic_objective_registry(dcode)
         rows = _count_so_objective_rows(vision)
-        present = {fam: rows >= len(registry) for fam in registry}
+        from release_engine_v3.domain_codes import min_objectives
+        enough = rows >= min(min_objectives(dcode), len(registry))
+        present = {fam: enough for fam in registry}
         missing = (
-            [] if rows >= min(8, len(registry))
+            [] if enough
             else list(registry.keys())[:8])
         return missing, present
 

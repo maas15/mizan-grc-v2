@@ -1406,6 +1406,9 @@ function formatStrategyEta(seconds){
   if(typeof seconds !== 'number' || seconds < 0){
     return isRtl ? 'جارٍ التقدير…' : 'Estimating…';
   }
+  if(seconds === 0){
+    return isRtl ? 'يستغرق وقتاً أطول من المعتاد' : 'Taking longer than usual';
+  }
   if(seconds < 60){
     return isRtl ? ('~'+seconds+' ثانية متبقية') : ('~'+seconds+'s remaining');
   }
@@ -1425,14 +1428,22 @@ function updateStrategyProgressFromPoll(s){
     pct = Math.max(pct, window._strategyShownPct || 0);
     window._strategyShownPct = pct;
     _strategyProgressBackendDriven = true;
+    if(typeof Progress !== 'undefined'){Progress.stopSimulation();}
     if(_strategyProgressTimer){
       clearTimeout(_strategyProgressTimer);
       _strategyProgressTimer = null;
     }
     var fill = document.getElementById('progress-bar-fill');
     var pctEl = document.getElementById('progress-percent');
-    if(fill){fill.style.width = pct + '%';}
+    // the bar's own animation would override the width
+    if(fill){fill.style.animation = 'none'; fill.style.width = pct + '%';}
     if(pctEl){pctEl.textContent = pct + '%';}
+    var dots = document.querySelectorAll('#progress-stages li');
+    var at = pct >= 82 ? 3 : pct >= 55 ? 2 : pct >= 20 ? 1 : 0;
+    dots.forEach(function(d, i){
+      d.classList.toggle('done', i < at);
+      d.classList.toggle('active', i === at);
+    });
   }
   if(label){
     var sub = document.getElementById('progress-subtitle');
@@ -3545,6 +3556,7 @@ function gateReasonAr(r) {
   if(/structural issues/.test(r)) return 'في الوثيقة مشاكل في البنية. شغّل مراجعة الجودة لمعرفتها وإصلاحها.';
   if(/artifact not found/.test(r)) return 'لم يُعثر على الوثيقة المحفوظة.';
   if(/no traceability/.test(r)) return 'لا توجد سجلات تتبّع لهذه الوثيقة. أعد توليدها في الوضع الاستشاري أو وضع ضمان الجودة.';
+  if(/Saved PDF refused/.test(r)) return 'لم يطابق ملف PDF الوثيقة المحفوظة عند التحقق منه، فلم يُصدر. صدّرها بصيغة Word، أو أعد المحاولة.';
   if(/artifact status/.test(r)) return 'حالة الوثيقة لا تسمح بالتصدير. عالج الملاحظات المفتوحة ثم اعتمدها للنشر.';
   return r;
 }

@@ -170,9 +170,9 @@ if STRATEGY_TASK_MAX_SECONDS < IDLE_THRESHOLD_SECONDS:
 elif STRATEGY_TASK_MAX_SECONDS > 7200:
     STRATEGY_TASK_MAX_SECONDS = 7200
 
-# Typical wall time for Arabic cyber technical strategy generation
-# (observed staging runs ~600–900s with multiple AI repair passes).
-_STRATEGY_TYPICAL_TOTAL_SECONDS = 720
+# Typical wall time of a strategy (its parts are asked for side by side:
+# observed staging runs take about five to six minutes).
+_STRATEGY_TYPICAL_TOTAL_SECONDS = 360
 
 # Ordered pipeline stages for progress/ETA estimation.
 # (stage_key, base_progress_pct, segment_typical_seconds, label_en, label_ar)
@@ -265,10 +265,9 @@ def compute_strategy_task_progress(
 
     eta = None
     if elapsed_s is not None and elapsed_s >= 0:
-        if progress >= 8:
-            eta = max(0, int(elapsed_s * (100 - progress) / progress))
-        else:
-            eta = max(0, _STRATEGY_TYPICAL_TOTAL_SECONDS - elapsed_s)
+        # Not from the percentage: that starts over with each call to the
+        # model, and the time left jumped between two and fourteen minutes.
+        eta = max(0, int(_STRATEGY_TYPICAL_TOTAL_SECONDS - elapsed_s))
         eta = min(eta, max(0, STRATEGY_TASK_MAX_SECONDS - elapsed_s))
 
     return {
@@ -2366,8 +2365,8 @@ def generate_raci_for_domain(domain):
             'sponsor': 'Executive Management', 'accountable': 'CISO',
             'activities': [
                 ('Cybersecurity Governance Framework',       'CISO',            'Executive Management', 'Legal, IT Director',     'Board Audit Committee'),
-                ('NCA ECC/DCC/TCC Compliance Program',       'Compliance Team', 'CISO',                 'External Auditor',       'Executive Management'),
-                ('Incident Response & NCA OSMACC Reporting', 'CSIRT Manager',   'CISO',                 'IT Operations, Legal',   'Executive Management, NCA'),
+                ('Compliance with the Selected Frameworks',  'Compliance Team', 'CISO',                 'External Auditor',       'Executive Management'),
+                ('Incident Response & Reporting',            'CSIRT Manager',   'CISO',                 'IT Operations, Legal',   'Executive Management, Regulator'),
                 ('Cybersecurity Budget & Resource Planning',  'CISO',            'Executive Management', 'CFO, IT Director',       'Board'),
                 ('Third-Party & Supply Chain Risk',           'Risk Manager',    'CISO',                 'Procurement, Legal',     'Executive Management'),
             ]
@@ -2375,8 +2374,8 @@ def generate_raci_for_domain(domain):
         'Data Management': {
             'sponsor': 'Executive Management', 'accountable': 'Chief Data Officer (CDO)',
             'activities': [
-                ('Data Classification & NDMO Compliance',    'Data Stewards',   'CDO',   'Legal/DPO, CISO',     'IT, Business Units'),
-                ('PDPL Personal Data Protection',            'DPO',             'CDO',   'Legal, HR',           'Executive Management'),
+                ('Data Classification & Compliance',         'Data Stewards',   'CDO',   'Legal/DPO, CISO',     'IT, Business Units'),
+                ('Personal Data Protection',                 'DPO',             'CDO',   'Legal, HR',           'Executive Management'),
                 ('Data Quality & Governance Framework',      'Data Quality Tm', 'CDO',   'Business Analysts',   'IT, Business Units'),
                 ('Data Architecture & Sovereignty Controls', 'IT Architect',    'CDO',   'CISO, Ext Auditor',   'Executive Management'),
                 ('Vendor Data Processing Agreements',        'Legal',           'CDO',   'Procurement, DPO',    'Executive Management'),
@@ -2385,7 +2384,7 @@ def generate_raci_for_domain(domain):
         'Artificial Intelligence': {
             'sponsor': 'Executive Management', 'accountable': 'CAIO / AI Governance Lead',
             'activities': [
-                ('AI Ethics Framework & SDAIA Compliance',   'AI Ethics Team',  'CAIO',  'Legal, CDO',          'Exec Management, SDAIA'),
+                ('AI Ethics Framework & Compliance',         'AI Ethics Team',  'CAIO',  'Legal, CDO',          'Exec Management, Regulator'),
                 ('AI Model Risk Assessment & Bias Audit',    'Model Risk Team', 'CAIO',  'Data Scientists',     'Business Units'),
                 ('AI Incident Response & Explainability',    'AI Ops Team',     'CAIO',  'CISO, Legal',         'Executive Management'),
                 ('AI Procurement & Third-Party Models',      'Procurement',     'CAIO',  'Legal, CDO, CISO',    'Executive Management'),
@@ -2395,10 +2394,10 @@ def generate_raci_for_domain(domain):
         'Digital Transformation': {
             'sponsor': 'Executive Management', 'accountable': 'Chief Digital Officer (CDO) / CTO',
             'activities': [
-                ('Digital Strategy & DGA Alignment',         'Strategy Team',   'CDO/CTO','CISO, CFO',          'Board, All Departments'),
+                ('Digital Strategy & Alignment',             'Strategy Team',   'CDO/CTO','CISO, CFO',          'Board, All Departments'),
                 ('Digital Service Architecture & Cloud',     'IT Architect',    'CDO/CTO','CISO, Legal',        'Business Units'),
                 ('Change Management & Digital Skills',       'HR Director',     'CDO/CTO','Training Manager',   'All Employees'),
-                ('DGA Compliance & Qiyas Measurement',       'Compliance Team', 'CDO/CTO','Strategy Team',      'Exec Management, DGA'),
+                ('Compliance & Maturity Measurement',        'Compliance Team', 'CDO/CTO','Strategy Team',      'Exec Management, Regulator'),
                 ('Innovation Governance & Emerging Tech',    'Innovation Team', 'CDO/CTO','CISO, Legal, CFO',   'Executive Management'),
             ]
         },
@@ -2417,7 +2416,7 @@ def generate_raci_for_domain(domain):
             'activities': [
                 ('Standards Gap Analysis & Assessment',      'Standards Team',  'CCO',   'Legal, CISO, CRO',   'Executive Management'),
                 ('Certification Roadmap & Audit Prep',       'Audit Coordinator','CCO',  'External Auditor',   'Board'),
-                ('Policy Harmonization (ISO/NIST/COBIT)',    'Policy Team',     'CCO',   'CISO, Business Units','Executive Management'),
+                ('Policy Harmonization',                     'Policy Team',     'CCO',   'CISO, Business Units','Executive Management'),
                 ('Compliance Monitoring & Improvement',      'Compliance Team', 'CCO',   'Internal Audit',     'Executive Management'),
                 ('Regulatory Intelligence & Updates',        'Compliance Team', 'CCO',   'Legal, Standards Org','Executive Management'),
             ]
@@ -2538,8 +2537,17 @@ def auto_create_mitigation_task(user_id, risk_id, risk_name, risk_score, domain=
     if risk_score < 12:
         return None
     priority = 'critical' if risk_score >= 20 else 'high'
-    title = f"Mitigate Risk: {risk_name[:80]}"
-    desc = f"Auto-generated mitigation task for risk (score {risk_score}). Review and assign an action plan."
+    name = str(risk_name or '').strip()
+    if len(name) > 80:
+        name = name[:80].rsplit(' ', 1)[0] + '…'
+    # in the language of the risk itself
+    if re.search('[\u0600-\u06ff]', name):
+        title = f"معالجة الخطر: {name}"
+        desc = (f"مهمة أنشأها النظام لخطر درجته {risk_score}. "
+                "راجعه وأسند خطة معالجته إلى مسؤول.")
+    else:
+        title = f"Mitigate Risk: {name}"
+        desc = f"Auto-generated mitigation task for risk (score {risk_score}). Review and assign an action plan."
     try:
         conn = get_db()
         conn.execute(
@@ -16123,8 +16131,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             ),
             'Data Management': (
                 "You are a Data Privacy Officer and Data Governance Expert. Focus STRICTLY on data governance, "
-                "data quality, data lifecycle management, NDMO compliance, data stewardship, CDO structures, "
-                "and data protection (PDPL). "
+                "data quality, data lifecycle management, data stewardship, CDO structures, "
+                "and personal data protection. "
                 "SYSTEM RULE — FORBIDDEN TERMS: Do NOT mention 'CISO', 'Cybersecurity Department', 'SOC', "
                 "'CSIRT', or 'Security Operations Center' anywhere in the output. These are cybersecurity-specific "
                 "roles that do not belong in a Data Management strategy. "
@@ -16135,7 +16143,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             ),
             'Artificial Intelligence': (
                 "You are an AI Governance and Ethics Expert. Focus STRICTLY on AI ethics, model transparency, "
-                "bias assessment, SDAIA regulations, responsible AI practices, and AI risk management. "
+                "bias assessment, responsible AI practices, and AI risk management. "
                 "SYSTEM RULE — FORBIDDEN TERMS: Do NOT mention 'CISO', 'Cybersecurity Department', 'SOC', "
                 "'CSIRT', or 'Security Operations Center' anywhere in the output. These are cybersecurity-specific "
                 "roles that do not belong in an AI Governance strategy. "
@@ -16152,7 +16160,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                 "and 'Innovation Team' for organizational structure recommendations."
             ),
             'Enterprise Risk Management': (
-                "You are an Enterprise Risk Management Expert specializing in COSO ERM and ISO 31000. "
+                "You are an Enterprise Risk Management Expert. "
                 "Focus STRICTLY on risk identification, assessment, treatment, monitoring, risk appetite, "
                 "and organizational resilience. "
                 "SYSTEM RULE — FORBIDDEN TERMS: Do NOT mention 'CISO', 'Cybersecurity Department', 'SOC', "
@@ -16162,7 +16170,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             ),
             'Global Standards': (
                 "You are a Global Standards and Compliance Expert. Focus STRICTLY on international standards "
-                "compliance (ISO, NIST, COBIT), certification processes, and standards harmonization. "
+                "compliance, certification processes, and standards harmonization. "
                 "SYSTEM RULE — FORBIDDEN TERMS: Do NOT mention 'CISO', 'Cybersecurity Department', or 'SOC' "
                 "unless the specific standard being discussed is a cybersecurity standard. "
                 "REQUIRED REPLACEMENTS: Use 'Chief Compliance Officer (CCO)', 'Standards Liaisons', "
@@ -16177,8 +16185,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             ),
             'Data Management': (
                 "أنت خبير في حوكمة البيانات وحماية الخصوصية. ركّز حصرياً على حوكمة البيانات، "
-                "وجودة البيانات، وإدارة دورة حياة البيانات، والامتثال لـ NDMO، وأمناء البيانات، "
-                "وحماية البيانات الشخصية (PDPL). "
+                "وجودة البيانات، وإدارة دورة حياة البيانات، وأمناء البيانات، "
+                "وحماية البيانات الشخصية. "
                 "قاعدة نظام — مصطلحات محظورة: يُمنع منعاً باتاً ذكر 'CISO' أو 'إدارة الأمن السيبراني' أو 'SOC' "
                 "أو 'مركز عمليات الأمن' في أي مكان من المخرجات. هذه أدوار خاصة بالأمن السيبراني. "
                 "البدائل المطلوبة: استخدم 'مسؤول حماية البيانات (DPO)' بدلاً من CISO، "
@@ -16187,7 +16195,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             ),
             'Artificial Intelligence': (
                 "أنت خبير في حوكمة الذكاء الاصطناعي وأخلاقياته. ركّز حصرياً على أخلاقيات AI، "
-                "وشفافية النماذج، وتقييم التحيز، ولوائح سدايا SDAIA، وممارسات AI المسؤولة. "
+                "وشفافية النماذج، وتقييم التحيز، وممارسات AI المسؤولة. "
                 "قاعدة نظام — مصطلحات محظورة: يُمنع منعاً باتاً ذكر 'CISO' أو 'إدارة الأمن السيبراني' أو 'SOC'. "
                 "البدائل المطلوبة: استخدم 'مجلس أخلاقيات AI' أو 'لجنة حوكمة AI' أو 'مكتب أخلاقيات AI' "
                 "مع مسؤول أخلاقيات AI وفريق مخاطر النماذج وفريق امتثال AI."
@@ -16199,14 +16207,14 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
                 "البدائل المطلوبة: استخدم 'مدير التحول الرقمي' و'مكتب التحول الرقمي' و'فريق الابتكار'."
             ),
             'Enterprise Risk Management': (
-                "أنت خبير في إدارة المخاطر المؤسسية وفق COSO ERM وISO 31000. ركّز حصرياً على "
+                "أنت خبير في إدارة المخاطر المؤسسية. ركّز حصرياً على "
                 "تحديد وتقييم ومعالجة ومراقبة المخاطر وشهية المخاطر والمرونة المؤسسية. "
                 "قاعدة نظام — مصطلحات محظورة: يُمنع ذكر 'CISO' أو 'إدارة الأمن السيبراني' أو 'SOC'. "
                 "البدائل المطلوبة: استخدم 'مدير المخاطر (CRO)' و'ملاك المخاطر' و'لجنة المخاطر'."
             ),
             'Global Standards': (
                 "أنت خبير في المعايير العالمية والامتثال. ركّز حصرياً على الامتثال للمعايير الدولية "
-                "(ISO, NIST, COBIT) وعمليات الاعتماد والشهادات. "
+                "المختارة وعمليات الاعتماد والشهادات. "
                 "قاعدة نظام — مصطلحات محظورة: لا تذكر 'CISO' أو 'SOC' إلا إذا كان المعيار المناقش معياراً للأمن السيبراني."
             ),
         }
@@ -17736,23 +17744,15 @@ def calculate_domain_compliance(user_id):
         if code in domain_scores:
             continue
         
-        # Count documents per domain
-        strategies = conn.execute(
-            'SELECT COUNT(*) FROM strategies WHERE user_id=? AND domain IN (?,?)',
-            (user_id, domain_name, [k for k,v in domain_codes.items() if v==code][0])
-        ).fetchone()[0]
-        policies = conn.execute(
-            'SELECT COUNT(*) FROM policies WHERE user_id=? AND domain LIKE ?',
-            (user_id, f'%{code[:3]}%' if len(code) < 4 else f'%{domain_name[:4]}%')
-        ).fetchone()[0]
-        audits = conn.execute(
-            'SELECT COUNT(*) FROM audits WHERE user_id=? AND domain LIKE ?',
-            (user_id, f'%{domain_name[:6]}%')
-        ).fetchone()[0]
-        risks = conn.execute(
-            'SELECT COUNT(*) FROM risks WHERE user_id=? AND domain LIKE ?',
-            (user_id, f'%{domain_name[:6]}%')
-        ).fetchone()[0]
+        # Count documents per domain, under every name it is stored with:
+        # documents written in Arabic were not counted.
+        names = _domain_names(domain_name)
+        marks = ','.join('?' * len(names))
+        strategies, policies, audits, risks = (
+            conn.execute(
+                f'SELECT COUNT(*) FROM {table} WHERE user_id=? AND domain IN ({marks})',
+                (user_id, *names)).fetchone()[0]
+            for table in ('strategies', 'policies', 'audits', 'risks'))
         
         # Calculate domain score (0-100)
         score = min(100, (
@@ -17969,11 +17969,13 @@ def generate_gap_recommendations(user_id, lang='en'):
     # Check framework coverage
     for cat, data in frameworks.items():
         if data['percentage'] < 25 and cat in ['cyber', 'global']:
+            cat_name = {'cyber': ('Cyber Security', 'الأمن السيبراني'),
+                        'global': ('Global Standards', 'المعايير العالمية')}[cat]
             if lang == 'ar':
                 recommendations.append({
                     'priority': 'high',
                     'area': 'تغطية الأطر التنظيمية',
-                    'issue': f"تغطية منخفضة لأطر {cat} ({data['percentage']}%)",
+                    'issue': f"تغطية منخفضة لأطر {cat_name[1]} ({data['percentage']}%)",
                     'action': f"طور سياسات وتدقيق لـ: {', '.join(data['frameworks'][:3])}",
                     'impact': 'تحسين الامتثال للأطر التنظيمية'
                 })
@@ -17981,7 +17983,7 @@ def generate_gap_recommendations(user_id, lang='en'):
                 recommendations.append({
                     'priority': 'high',
                     'area': 'Framework Coverage',
-                    'issue': f"Low {cat} framework coverage ({data['percentage']}%)",
+                    'issue': f"Low {cat_name[0]} framework coverage ({data['percentage']}%)",
                     'action': f"Develop policies and audits for: {', '.join(data['frameworks'][:3])}",
                     'impact': 'Improved regulatory framework alignment'
                 })
@@ -19048,304 +19050,96 @@ GROUNDING_RULE_AR = (
 
 
 def get_sector_intelligence(sector: str, domain: str, lang: str = 'en') -> str:
-    """Return sector-specific prompt enrichment for consulting-grade strategy generation.
+    """What the sector tolerates and how its leaders speak, for the prompts of
+    the Consulting and Assurance modes.
 
-    Covers governance models, regulatory priorities, common control gaps, KPI style,
-    risk appetite patterns, and stakeholder language for 9 sector families.
-    Injected into strategy prompts in Consulting and Assurance modes.
+    Only that: the sector's usual gaps, regulations, KPIs and order of work
+    were listed here too, all of them about cyber security, and strategies of
+    every domain took over gaps and frameworks the user had not chosen.
     """
-    sector_lower = (sector or '').lower()
-
-    _SECTOR_MAP = {
-        'government': {
-            'en': (
-                "SECTOR INTELLIGENCE — GOVERNMENT:\n"
-                "- Governance: Ministerial-level oversight committee; mandate from Council of Ministers.\n"
-                "- Regulatory: NCA ECC mandatory; Vision 2030 Digital Government Programme (DGP) alignment required.\n"
-                "- Common gaps: no dedicated cybersecurity unit, absent data classification, manual audit trails.\n"
-                "- Risk appetite: Low tolerance for reputational and service-continuity risk.\n"
-                "- KPI style: Compliance percentage, citizen service uptime, incident closure SLA.\n"
-                "- Stakeholder language: 'National obligation', 'ministerial directive', 'public trust', 'citizen data'.\n"
-                "- Roadmap sequencing: Governance structure → Policy framework → Technology controls → Continuous monitoring."
-            ),
-            'ar': (
-                "ذكاء القطاع — حكومي:\n"
-                "- الحوكمة: لجنة إشراف وزارية؛ تفويض من مجلس الوزراء.\n"
-                "- التنظيمي: الضوابط الأساسية للأمن السيبراني (NCA ECC) إلزامية؛ التوافق مع برنامج التحول الرقمي الحكومي.\n"
-                "- الفجوات الشائعة: غياب وحدة أمن سيبراني مخصصة، تصنيف البيانات، مسارات التدقيق اليدوية.\n"
-                "- شهية المخاطر: تحمّل منخفض لمخاطر السمعة واستمرارية الخدمة.\n"
-                "- أسلوب المؤشرات: نسبة الامتثال، وقت تشغيل خدمات المواطن، SLA إغلاق الحوادث.\n"
-                "- لغة التواصل: 'التزام وطني'، 'توجيه وزاري'، 'ثقة المواطن'، 'بيانات المواطنين'."
-            )
-        },
-        'banking': {
-            'en': (
-                "SECTOR INTELLIGENCE — BANKING / FINANCIAL SERVICES:\n"
-                "- Governance: Board Risk Committee; CRO reports to Board; SAMA CSF and CBUAE NESA where applicable.\n"
-                "- Regulatory: SAMA CSF (mandatory); PDPL; PCI DSS for card data; Basel III operational risk.\n"
-                "- Common gaps: third-party risk management, cloud security governance, fraud analytics maturity.\n"
-                "- Risk appetite: Near-zero tolerance for financial crime and customer data exposure.\n"
-                "- KPI style: SAMA CSF maturity score, fraud loss rate, MTTR for critical incidents, RTO/RPO achievement.\n"
-                "- Stakeholder language: 'Regulatory obligation', 'customer trust', 'financial integrity', 'SAMA directive'.\n"
-                "- Roadmap sequencing: Critical asset inventory → Threat detection → Third-party controls → Continuous audit."
-            ),
-            'ar': (
-                "ذكاء القطاع — البنوك والخدمات المالية:\n"
-                "- الحوكمة: لجنة مخاطر مجلس الإدارة؛ مدير المخاطر يرفع للمجلس؛ SAMA CSF وNESA حيثما ينطبق.\n"
-                "- التنظيمي: SAMA CSF إلزامي؛ PDPL؛ PCI DSS لبيانات البطاقات؛ مخاطر التشغيل وفق Basel III.\n"
-                "- الفجوات الشائعة: إدارة مخاطر الأطراف الثالثة، حوكمة أمن السحابة، نضج تحليلات الاحتيال.\n"
-                "- شهية المخاطر: تسامح شبه معدوم مع الجريمة المالية وكشف بيانات العملاء.\n"
-                "- أسلوب المؤشرات: درجة نضج SAMA CSF، معدل خسائر الاحتيال، MTTR للحوادث الحرجة."
-            )
-        },
-        'healthcare': {
-            'en': (
-                "SECTOR INTELLIGENCE — HEALTHCARE:\n"
-                "- Governance: Chief Medical Information Officer (CMIO); patient safety committee oversight.\n"
-                "- Regulatory: MOH directives; PDPL for patient data; CBAHI standards; NCA ECC for critical infrastructure.\n"
-                "- Common gaps: medical device security, legacy EMR systems, third-party lab/imaging data sharing.\n"
-                "- Risk appetite: Zero tolerance for patient safety risk; moderate tolerance for operational disruption.\n"
-                "- KPI style: Patient data breach rate, medical device patch compliance, EMR availability SLA.\n"
-                "- Stakeholder language: 'Patient safety', 'clinical continuity', 'medical data integrity'.\n"
-                "- Roadmap sequencing: Protect patient data → Secure medical devices → Staff awareness → Audit readiness."
-            ),
-            'ar': (
-                "ذكاء القطاع — الرعاية الصحية:\n"
-                "- الحوكمة: كبير مسؤولي المعلومات الطبية (CMIO)؛ إشراف لجنة سلامة المرضى.\n"
-                "- التنظيمي: توجيهات وزارة الصحة؛ PDPL لبيانات المرضى؛ معايير CBAHI.\n"
-                "- الفجوات الشائعة: أمن الأجهزة الطبية، أنظمة السجلات الطبية القديمة.\n"
-                "- شهية المخاطر: تسامح صفري مع مخاطر سلامة المرضى."
-            )
-        },
-        'telecom': {
-            'en': (
-                "SECTOR INTELLIGENCE — TELECOMMUNICATIONS:\n"
-                "- Governance: CISO reports to CTO/CEO; network security committee; CITC regulatory interface.\n"
-                "- Regulatory: CITC cybersecurity requirements; PDPL; NIS2-aligned controls for international operators.\n"
-                "- Common gaps: SS7/roaming network vulnerabilities, API security, lawful intercept compliance.\n"
-                "- Risk appetite: Low tolerance for network outage and eavesdropping; medium for data breaches.\n"
-                "- KPI style: Network availability (99.99%), security incident rate per million subscribers, patch velocity.\n"
-                "- Stakeholder language: 'Network integrity', 'subscriber trust', 'service continuity', 'CITC obligation'.\n"
-                "- Roadmap sequencing: Core network hardening → Customer data protection → Supplier risk → Regulatory audit."
-            ),
-            'ar': (
-                "ذكاء القطاع — الاتصالات:\n"
-                "- الحوكمة: CISO يرفع لمدير التقنية؛ لجنة أمن الشبكة؛ التعامل مع هيئة الاتصالات (CITC).\n"
-                "- التنظيمي: متطلبات CITC للأمن السيبراني؛ PDPL.\n"
-                "- الفجوات الشائعة: ثغرات شبكة SS7/التجوال، أمن واجهات API."
-            )
-        },
-        'energy': {
-            'en': (
-                "SECTOR INTELLIGENCE — ENERGY / UTILITIES:\n"
-                "- Governance: Joint IT/OT security committee; direct board visibility due to critical infrastructure status.\n"
-                "- Regulatory: NCA CCC (Critical Infrastructure); IEC 62443 for OT/ICS; NERC CIP where applicable.\n"
-                "- Common gaps: IT/OT convergence, SCADA/ICS patching, supply chain hardware integrity.\n"
-                "- Risk appetite: Near-zero for service disruption; operational safety is non-negotiable.\n"
-                "- KPI style: OT asset visibility %, SCADA patch compliance rate, physical/cyber incident rate.\n"
-                "- Stakeholder language: 'Operational safety', 'critical infrastructure protection', 'national grid security'.\n"
-                "- Roadmap sequencing: OT asset inventory → IT/OT segmentation → Monitoring → Incident response."
-            ),
-            'ar': (
-                "ذكاء القطاع — الطاقة والمرافق:\n"
-                "- الحوكمة: لجنة مشتركة لأمن IT/OT؛ رؤية مباشرة للمجلس بسبب وضع البنية التحتية الحرجة.\n"
-                "- التنظيمي: ضوابط البنية التحتية الحرجة (NCA CCC)؛ IEC 62443 لأنظمة OT/ICS.\n"
-                "- الفجوات الشائعة: تقارب IT/OT، ترقيع أنظمة SCADA/ICS."
-            )
-        },
-        'education': {
-            'en': (
-                "SECTOR INTELLIGENCE — EDUCATION:\n"
-                "- Governance: IT Steering Committee; Ministry of Education oversight; research data governance.\n"
-                "- Regulatory: MOE cybersecurity circular; PDPL for student/staff data; NCA ECC for universities.\n"
-                "- Common gaps: BYOD policy, remote learning platform security, research data leakage.\n"
-                "- Risk appetite: Medium — operational continuity valued; high tolerance for research risk.\n"
-                "- KPI style: User awareness training completion %, incident closure rate, data classification coverage.\n"
-                "- Stakeholder language: 'Student privacy', 'academic continuity', 'research integrity'.\n"
-                "- Roadmap sequencing: Data classification → Awareness → Access controls → Research data governance."
-            ),
-            'ar': (
-                "ذكاء القطاع — التعليم:\n"
-                "- الحوكمة: لجنة توجيه تقنية المعلومات؛ إشراف وزارة التعليم.\n"
-                "- التنظيمي: تعميم الأمن السيبراني لوزارة التعليم؛ PDPL لبيانات الطلاب."
-            )
-        },
-        'manufacturing': {
-            'en': (
-                "SECTOR INTELLIGENCE — MANUFACTURING:\n"
-                "- Governance: Plant operations and IT security committee; supply chain risk board.\n"
-                "- Regulatory: NCA ECC; ISO 27001; IEC 62443 for smart factory OT environments.\n"
-                "- Common gaps: Operational technology (OT) exposure, vendor/supplier access controls, IP theft risk.\n"
-                "- Risk appetite: Low for production disruption; medium for data breaches.\n"
-                "- KPI style: OT uptime %, supplier security assessment rate, mean time to detect OT anomalies.\n"
-                "- Stakeholder language: 'Production continuity', 'IP protection', 'supply chain integrity'.\n"
-                "- Roadmap sequencing: OT inventory → Network segmentation → Supplier vetting → Continuous monitoring."
-            ),
-            'ar': (
-                "ذكاء القطاع — التصنيع:\n"
-                "- الحوكمة: لجنة عمليات المصنع وأمن تقنية المعلومات؛ مجلس مخاطر سلسلة التوريد.\n"
-                "- الفجوات الشائعة: كشف أنظمة OT، ضوابط وصول الموردين، مخاطر سرقة الملكية الفكرية."
-            )
-        },
-        'retail': {
-            'en': (
-                "SECTOR INTELLIGENCE — RETAIL / E-COMMERCE:\n"
-                "- Governance: COO-led risk committee; payment security steering group.\n"
-                "- Regulatory: PCI DSS (mandatory for card payments); PDPL; CITC for e-commerce platforms.\n"
-                "- Common gaps: web application vulnerabilities, third-party payment processor security, loyalty data.\n"
-                "- Risk appetite: Low for payment fraud; medium for operational disruption.\n"
-                "- KPI style: PCI DSS compliance %, web vulnerability closure rate, customer data incident rate.\n"
-                "- Stakeholder language: 'Customer trust', 'payment integrity', 'brand reputation'.\n"
-                "- Roadmap sequencing: PCI scope definition → Web security → Customer data → Third-party audit."
-            ),
-            'ar': (
-                "ذكاء القطاع — التجزئة والتجارة الإلكترونية:\n"
-                "- التنظيمي: PCI DSS إلزامي لمدفوعات البطاقات؛ PDPL؛ CITC لمنصات التجارة الإلكترونية.\n"
-                "- الفجوات الشائعة: ثغرات تطبيقات الويب، أمن معالج الدفع الخارجي."
-            )
-        },
-        'transport': {
-            'en': (
-                "SECTOR INTELLIGENCE — TRANSPORT / LOGISTICS:\n"
-                "- Governance: Operations and Safety Committee; CISA-aligned risk posture for critical infrastructure.\n"
-                "- Regulatory: NCA ECC; TSA cybersecurity requirements (international ops); PDPL for passenger data.\n"
-                "- Common gaps: fleet telematics security, cargo management system exposure, physical-cyber convergence.\n"
-                "- Risk appetite: Very low for safety-critical systems; low for operational disruption.\n"
-                "- KPI style: Fleet system patch compliance %, cargo data integrity rate, incident impact on SLA.\n"
-                "- Stakeholder language: 'Passenger safety', 'cargo integrity', 'operational resilience'.\n"
-                "- Roadmap sequencing: Safety-critical system inventory → OT security → Data protection → Resilience."
-            ),
-            'ar': (
-                "ذكاء القطاع — النقل واللوجستيات:\n"
-                "- الحوكمة: لجنة العمليات والسلامة؛ وضع مخاطر متوافق مع CISA للبنية التحتية الحرجة.\n"
-                "- الفجوات الشائعة: أمن تتبع الأسطول، كشف أنظمة إدارة البضائع."
-            )
-        },
-    }
-
-    # Fuzzy-match sector key
-    matched_key = None
-    for key in _SECTOR_MAP:
-        if key in sector_lower or sector_lower in key:
-            matched_key = key
-            break
-    # Common aliases
-    _ALIASES = {
-        'finance': 'banking', 'financial': 'banking', 'bank': 'banking',
-        'gov': 'government', 'public sector': 'government',
-        'health': 'healthcare', 'hospital': 'healthcare', 'medical': 'healthcare',
-        'oil': 'energy', 'gas': 'energy', 'utility': 'energy', 'utilities': 'energy',
-        'telco': 'telecom', 'isp': 'telecom',
-        'university': 'education', 'school': 'education',
-        'factory': 'manufacturing', 'industrial': 'manufacturing',
-        'ecommerce': 'retail', 'commerce': 'retail',
-        'logistics': 'transport', 'aviation': 'transport', 'shipping': 'transport',
-    }
-    if not matched_key:
-        for alias, target in _ALIASES.items():
-            if alias in sector_lower:
-                matched_key = target
-                break
-
-    if not matched_key:
+    sector_lower = (sector or '').strip().lower()
+    if not sector_lower:
         return ''
-
-    lang_key = 'ar' if lang == 'ar' else 'en'
-    entry = _SECTOR_MAP[matched_key]
-    text = entry.get(lang_key, entry.get('en', ''))
-    return f'\n\n{text}\n' if text else ''
-
-
-def diagnose_org_gaps(org_profile, domain, frameworks, lang='en'):
-    """
-    Pre-pass diagnostic: derive organization-specific gaps from actual user input.
-
-    A Big-4 consultant never arrives with a fixed gap list.  They read the
-    client's profile — sector, size, maturity, existing technologies, stated
-    challenges — and reason about which gaps exist and why they matter for
-    this specific organization under its specific regulatory obligations.
-
-    This function does exactly that as a focused AI call before the main
-    strategy generation.  Its output replaces the hardcoded domain_gaps_en/ar
-    lookup and is injected verbatim into the strategy prompt so the AI writes
-    about THIS organization, not a generic template.
-
-    Returns a list of dicts: [{name, description, priority, rationale}]
-    Falls back to domain defaults if the AI call fails.
-    """
-    org_name     = org_profile.get('org_name', 'The Organization')
-    sector       = org_profile.get('sector', 'General')
-    size         = org_profile.get('size', 'Medium')
-    maturity     = org_profile.get('maturity_level', 'initial')
-    org_struct   = org_profile.get('org_structure', 'Not specified')
-    technologies = org_profile.get('technologies', [])
-    challenges   = org_profile.get('challenges', 'Not specified')
-    budget       = org_profile.get('budget', 'Not specified')
-
-    tech_str = ', '.join(technologies) if technologies else 'None stated'
-
+    _SECTORS = {
+        'government': ('Government', 'low tolerance for reputational and service-continuity risk',
+                       'public trust, service to citizens',
+                       'حكومي', 'تحمّل منخفض لمخاطر السمعة واستمرارية الخدمة',
+                       'ثقة المستفيدين، خدمة المواطن'),
+        'banking': ('Banking and finance', 'near-zero tolerance for financial crime and exposure of customer data',
+                    'customer trust, financial integrity',
+                    'البنوك والخدمات المالية', 'تسامح شبه معدوم مع الجريمة المالية وكشف بيانات العملاء',
+                    'ثقة العملاء، سلامة المعاملات المالية'),
+        'healthcare': ('Healthcare', 'no tolerance for patient-safety risk, moderate for operational disruption',
+                       'patient safety, clinical continuity',
+                       'الرعاية الصحية', 'لا تسامح مع مخاطر سلامة المرضى',
+                       'سلامة المرضى، استمرارية الرعاية'),
+        'telecom': ('Telecommunications', 'low tolerance for network outage',
+                    'subscriber trust, service continuity',
+                    'الاتصالات', 'تحمّل منخفض لانقطاع الشبكة', 'ثقة المشتركين، استمرارية الخدمة'),
+        'energy': ('Energy and utilities', 'near-zero tolerance for service disruption and safety risk',
+                   'operational safety, continuity of supply',
+                   'الطاقة والمرافق', 'تسامح شبه معدوم مع انقطاع الخدمة ومخاطر السلامة',
+                   'السلامة التشغيلية، استمرارية الإمداد'),
+        'education': ('Education', 'moderate tolerance; continuity of teaching comes first',
+                      'student privacy, academic continuity',
+                      'التعليم', 'تحمّل متوسط؛ والأولوية لاستمرارية التعليم',
+                      'خصوصية الطلاب، استمرارية التعليم'),
+        'manufacturing': ('Manufacturing', 'low tolerance for production disruption',
+                          'production continuity, supply-chain integrity',
+                          'التصنيع', 'تحمّل منخفض لتوقف الإنتاج',
+                          'استمرارية الإنتاج، سلامة سلسلة التوريد'),
+        'retail': ('Retail and e-commerce', 'low tolerance for payment fraud',
+                   'customer trust, brand reputation',
+                   'التجزئة والتجارة الإلكترونية', 'تحمّل منخفض للاحتيال في المدفوعات',
+                   'ثقة العملاء، سمعة العلامة'),
+        'transport': ('Transport and logistics', 'very low tolerance for risk to safety-critical systems',
+                      'passenger safety, operational resilience',
+                      'النقل والخدمات اللوجستية', 'تحمّل منخفض جداً لما يمس سلامة التشغيل',
+                      'سلامة الركاب، المرونة التشغيلية'),
+    }
+    _WORDS = {
+        'government': ('government', 'gov', 'public sector', 'حكوم'),
+        'banking': ('bank', 'financ', 'insurance', 'بنوك', 'بنك', 'مالي', 'مصرف'),
+        'healthcare': ('health', 'hospital', 'medical', 'صح', 'مستشف'),
+        'telecom': ('telecom', 'telco', 'isp', 'اتصالات'),
+        'energy': ('energy', 'oil', 'gas', 'utilit', 'طاقة', 'نفط'),
+        'education': ('education', 'universit', 'school', 'تعليم', 'جامع'),
+        'manufacturing': ('manufactur', 'factory', 'industrial', 'صناع', 'تصنيع'),
+        'retail': ('retail', 'commerce', 'تجزئة', 'تجار'),
+        'transport': ('transport', 'logistic', 'aviation', 'shipping', 'نقل', 'طيران'),
+    }
+    key = next((k for k, words in _WORDS.items()
+                if any(w in sector_lower for w in words)), None)
+    if not key:
+        return ''
+    en, risk, voice, ar, risk_ar, voice_ar = _SECTORS[key]
     if lang == 'ar':
-        diag_prompt = f"""أنت خبير GRC كبير يجري تقييماً تشخيصياً أولياً لمنظمة قبل إعداد الاستراتيجية.
+        return (f'\n\nطابع القطاع ({ar}) — للأسلوب وترتيب الأولويات، وليس مصدراً للفجوات أو الأطر:\n'
+                f'- تحمّل المخاطر: {risk_ar}.\n- ما يهم قيادته: {voice_ar}.\n')
+    return (f'\n\nCHARACTER OF THE SECTOR ({en}) — for tone and priorities, not a source of gaps or frameworks:\n'
+            f'- Risk tolerance: {risk}.\n- What its leaders care about: {voice}.\n')
 
-بيانات المنظمة:
-- الاسم: {org_name}
-- القطاع: {sector}
-- الحجم: {size}
-- مستوى النضج الحالي: {maturity}
-- الهيكل التنظيمي: {org_struct}
-- التقنيات القائمة: {tech_str}
-- التحديات المُعلنة: {challenges}
-- الميزانية: {budget}
-- الإطار التنظيمي المُطبَّق: {frameworks}
-- المجال: {domain}
 
-مهمتك: حدد 5 إلى 7 فجوات حقيقية وخاصة بهذه المنظمة بالذات — ليست قائمة عامة، بل استنتاج مبني على:
-1. مستوى النضج (maturity = {maturity} يعني أن الأساسيات غائبة أو ضعيفة)
-2. القطاع ومتطلباته التنظيمية المحددة من {frameworks}
-3. التقنيات المُستخدمة وما تكشفه من ثغرات
-4. الهيكل التنظيمي وما يغيب فيه
-5. التحديات المُعلنة
+def diagnose_org_gaps(org_profile, domain, frameworks, lang='en', topics=()):
+    """The organisation's gaps for the strategy prompt, from its own answers.
 
-لكل فجوة اكتب سطراً واحداً بالصيغة التالية (JSON):
-{{"name": "اسم الفجوة", "description": "وصف تفصيلي يربطها بوضع المنظمة تحديداً", "priority": "critical|high|medium", "rationale": "لماذا هذه الفجوة موجودة بناءً على بيانات المنظمة + متطلب {frameworks} المحدد"}}
-
-أعد مصفوفة JSON فقط — بدون أي نص آخر قبلها أو بعدها.
-مثال:
-[{{"name": "غياب إطار حوكمة البيانات", "description": "لا يوجد هيكل رسمي لملكية البيانات أو سياسات جودتها", "priority": "critical", "rationale": "مستوى النضج الأولي يعني أن الأساس غائب؛ نظام PDPL يلزم تعيين مسؤول حماية بيانات ووضع سياسات معتمدة"}}]"""
-    else:
-        diag_prompt = f"""You are a senior GRC consultant conducting an initial diagnostic assessment before strategy development.
-
-Organization Profile:
-- Name: {org_name}
-- Sector: {sector}
-- Size: {size}
-- Current Maturity Level: {maturity}
-- Organizational Structure: {org_struct}
-- Existing Technologies: {tech_str}
-- Stated Challenges: {challenges}
-- Budget Range: {budget}
-- Applicable Regulatory Framework: {frameworks}
-- Domain: {domain}
-
-Your task: Identify 5 to 7 real, organization-specific gaps — not a generic checklist, but reasoned conclusions based on:
-1. Maturity level (maturity = {maturity} signals foundational capabilities are absent or weak)
-2. Sector-specific regulatory obligations under {frameworks}
-3. Technology stack — what it reveals about existing controls and what is missing
-4. Organizational structure — what is absent from it
-5. Stated challenges — what they imply about systemic weaknesses
-
-For each gap, produce one line in this exact JSON format:
-{{"name": "Gap name", "description": "Specific description tying this gap to this organization's actual situation", "priority": "critical|high|medium", "rationale": "Why this gap exists given the org profile + the specific {frameworks} requirement it violates"}}
-
-Return a JSON array ONLY — no text before or after it.
-Example:
-[{{"name": "Absence of Formal Risk Assessment Methodology", "description": "No documented process for identifying, rating, or treating risks across business units", "priority": "critical", "rationale": "Initial maturity with no stated risk tooling; {frameworks} mandates a documented risk assessment process as a prerequisite for all other controls"}}]"""
-
-    # Diagnostic pre-pass AI call disabled — it added ~30 s before the main
-    # strategy call and caused total generation time to exceed safe limits.
-    # The main strategy prompt already receives the full org profile, so
-    # domain-default gaps (used when this returns None) are sufficient.
-    return None
+    Returns a list of ``{name, description, priority}``: from a short request
+    to the model, else the challenges the user stated (none stated: an empty
+    list, and the prompt asks for gaps from the selected frameworks).
+    """
+    from release_engine_v3 import gap_diagnosis as _gd
+    try:
+        answer = generate_ai_content(
+            _gd.request(org_profile, domain, frameworks, lang, topics), lang,
+            content_type='gap_diagnosis')
+        gaps = _gd.parse(answer)
+        print(f'[GAP-DIAGNOSIS] {len(gaps)} gaps from the organisation profile',
+              flush=True)
+        if gaps:
+            return gaps
+    except Exception as exc:  # noqa: BLE001
+        print(f'[GAP-DIAGNOSIS] request failed: {exc}', flush=True)
+    return _gd.from_challenges(org_profile, lang)
 
 
 # ============================================================================
@@ -21467,7 +21261,10 @@ def _sanitize_strategic_objectives_table_rows(target, lang, domain):
         # 3+ letter token: ``إرس اء`` → ``إرساء``. Conservative — only
         # fires when the suffix is genuinely short and surrounded by
         # whitespace / punctuation / end-of-cell.
+        # A short word of its own (في، لم، كل) is not a fragment.
         def _glue(m):
+            if m.group(2) in _AR_SHORT_WORDS:
+                return m.group(0)
             return m.group(1) + m.group(2)
         v2 = _so_re.sub(
             r'([\u0621-\u064A]{3,})\s+([\u0621-\u064A]{1,2})(?=\s|$|[،.])',
@@ -63133,7 +62930,8 @@ def api_generate_strategy():
 
         # ── Org memory enrichment (all modes — improves consistency) ──────────
         _org_mem_ctx = _get_org_memory_context(
-            session['user_id'], data.get('domain', 'Cyber Security'), lang
+            session['user_id'], data.get('domain', 'Cyber Security'), lang,
+            org_name=data.get('org_name') or ''
         )
 
         # ── Sector intelligence — always injected for Consulting/Assurance ─────
@@ -63272,7 +63070,8 @@ def api_generate_strategy():
             budget=budget, maturity=maturity,
             org_name=data.get('org_name'),
             structure=data.get('org_structure'),
-            frameworks=data.get('frameworks') or [])
+            frameworks=data.get('frameworks') or [],
+            topics=[ar for _fw, _items in _fw_topics for ar, _en in _items])
         tech_list = ', '.join(technologies) if technologies else 'None specified'
         # Include additional_tech in the visible tech list for the LLM
         # so it can reference the full tech stack the user reported.
@@ -63335,10 +63134,10 @@ def api_generate_strategy():
                 'الذكاء الاصطناعي': 'الذكاء الاصطناعي - يشمل حوكمة الذكاء الاصطناعي وأخلاقياته ومخاطره',
                 'Digital Transformation': 'التحول الرقمي - يشمل استراتيجية الرقمنة والتقنيات الناشئة وإدارة التغيير',
                 'التحول الرقمي': 'التحول الرقمي - يشمل استراتيجية الرقمنة والتقنيات الناشئة وإدارة التغيير',
-                'Global Standards': 'المعايير العالمية - يشمل الامتثال للمعايير الدولية مثل ISO وNIST وCOBIT',
-                'المعايير العالمية': 'المعايير العالمية - يشمل الامتثال للمعايير الدولية مثل ISO وNIST وCOBIT',
-                'Enterprise Risk Management': 'إدارة المخاطر المؤسسية - يشمل تحديد وتقييم ومعالجة ومراقبة المخاطر على مستوى المؤسسة وفق COSO ERM وISO 31000',
-                'إدارة المخاطر المؤسسية': 'إدارة المخاطر المؤسسية - يشمل تحديد وتقييم ومعالجة ومراقبة المخاطر على مستوى المؤسسة وفق COSO ERM وISO 31000',
+                'Global Standards': 'المعايير العالمية - يشمل الامتثال للمعايير الدولية المختارة',
+                'المعايير العالمية': 'المعايير العالمية - يشمل الامتثال للمعايير الدولية المختارة',
+                'Enterprise Risk Management': 'إدارة المخاطر المؤسسية - يشمل تحديد وتقييم ومعالجة ومراقبة المخاطر على مستوى المؤسسة',
+                'إدارة المخاطر المؤسسية': 'إدارة المخاطر المؤسسية - يشمل تحديد وتقييم ومعالجة ومراقبة المخاطر على مستوى المؤسسة',
             }
             domain_desc = domain_context.get(domain, domain)
             
@@ -63375,7 +63174,7 @@ def api_generate_strategy():
                 }
             # Translate framework names for Arabic
             frameworks_ar = translate_frameworks_list_ar(frameworks_list)
-            diag_gaps_ar = diagnose_org_gaps(org_profile_ar, domain, frameworks_ar, lang='ar')
+            diag_gaps_ar = diagnose_org_gaps(org_profile_ar, domain, frameworks_ar, lang='ar', topics=_fw_topics)
 
             # Build Arabic gap table
             gaps_table = ""
@@ -63404,34 +63203,9 @@ def api_generate_strategy():
                     priority = pri_map.get(g.get('priority', 'high').lower(), 'عالية')
                     gaps_table += f"| {row_idx_ar} | {name} | {full_desc} | {priority} | مفتوحة - مؤكدة |\n"
                     row_idx_ar += 1
-            else:
-                # Fallback defaults
-                domain_gaps_fallback_ar = {
-                    'Cyber Security': [
-                        ('غياب منظومة السياسات', 'لا توجد سياسات أمن سيبراني معتمدة — الأساس اللازم قبل أي ضابط تقني', 'عالية'),
-                        ('ضعف إدارة الثغرات', 'لا يوجد برنامج منظم لاكتشاف الثغرات ومعالجتها وفق دورة حياة محددة', 'عالية'),
-                        ('نقص المراقبة الأمنية', 'محدودية قدرات الكشف والاستجابة — لا رؤية على التهديدات الفعلية', 'عالية'),
-                        ('ضعف حماية نقاط النهاية', 'عدم كفاية حلول الحماية على الأجهزة والخوادم', 'متوسطة'),
-                        ('غياب خطة الاستجابة للحوادث', 'لا توجد إجراءات موثقة ومختبرة للاستجابة للحوادث الأمنية', 'عالية'),
-                    ],
-                    'Enterprise Risk Management': [
-                        ('غياب إطار ERM', 'لا يوجد إطار متكامل لإدارة المخاطر المؤسسية وفق COSO ERM أو ISO 31000', 'حرجة'),
-                        ('ضعف تحديد المخاطر', 'عملية تحديد المخاطر غير شاملة ولا تغطي جميع وحدات الأعمال', 'عالية'),
-                        ('غياب منهجية تقييم المخاطر', 'لا توجد منهجية موحدة لتقييم المخاطر — التقييمات غير متسقة', 'عالية'),
-                        ('ضعف مراقبة المخاطر', 'لا توجد لوحات معلومات أو KRIs أو تقارير دورية لمجلس الإدارة', 'عالية'),
-                        ('فصل المخاطر عن الاستراتيجية', 'إدارة المخاطر لا ترتبط بالأهداف الاستراتيجية للمنظمة', 'متوسطة'),
-                    ],
-                }
-                fallback_ar = domain_gaps_fallback_ar.get(domain, [
-                    ('غياب السياسات', 'لا توجد سياسات موثقة ومعتمدة', 'عالية'),
-                    ('ضعف التوعية', 'برامج التدريب والتوعية غير كافية', 'متوسطة'),
-                    ('ضعف إدارة المخاطر', 'لا توجد منهجية واضحة لإدارة المخاطر', 'عالية'),
-                    ('ضعف المراقبة', 'قدرات الرقابة والمتابعة محدودة', 'متوسطة'),
-                    ('غياب خطة الاستمرارية', 'خطط استمرارية الأعمال غير مكتملة', 'متوسطة'),
-                ])
-                for gap_name, gap_desc, gap_pri in fallback_ar:
-                    gaps_table += f"| {row_idx_ar} | {gap_name} | {gap_desc} | {gap_pri} | مفتوحة |\n"
-                    row_idx_ar += 1
+
+            from release_engine_v3.gap_diagnosis import complete_rule
+            _gaps_rule_ar = complete_rule('ar', frameworks_ar, row_idx_ar - 1)
 
             # Org-context block for Arabic prompt — now reads from the
             # canonical diagnostic model (prompt Part 1 clause 2). The
@@ -63536,7 +63310,7 @@ def api_generate_strategy():
 
 | # | الفجوة | الوصف | الأولوية | الحالة |
 |---|--------|-------|---------|--------|
-{gaps_table}
+{gaps_table}{_gaps_rule_ar}
 
 الإطار التنظيمي: {frameworks_ar}
 - اذكر {frameworks_ar} بالاسم عند ربط الأهداف والفجوات بمتطلبات محددة
@@ -63555,7 +63329,7 @@ def api_generate_strategy():
   الجمهور المستهدف: مجلس الإدارة والإدارة العليا — هذه الوثيقة مُعدّة للعرض أمام أصحاب القرار الاستراتيجي، وليس للفريق التقني.
   هذه وثيقة استشارية كاملة على مستوى Big-4. طبّق هذه القواعد على كل قسم:
   1. عمق السرد: كل ركيزة يجب أن تحتوي 3-4 جمل من السرد الاستشاري — ليس مجرد عنوان جدول. الجملة الأولى تربط الركيزة بقرار استراتيجي أمام المجلس.
-  2. التعمق التقني الحقيقي: كل مبادرة تقنية تذكر الأنظمة/الأدوات المقترحة (مثال: SIEM، PAM، WAF، DLP، نظام GRC) وكيف تُغلق الفجوة تقنياً. لا توصيات مبهمة كـ"نشر حل أمني".
+  2. التعمق التقني الحقيقي: كل مبادرة تقنية تذكر الأنظمة/الأدوات المقترحة المناسبة للمجال ولما لدى المنظمة وكيف تُغلق الفجوة تقنياً. لا توصيات مبهمة كـ"نشر حل أمني".
   3. تفسير الفجوات: لا تكتفِ بسردها — حلّل الأسباب الجذرية والأنماط المنهجية والمخاطر المتسلسلة وأثرها على استمرارية الأعمال.
   4. منطق الاستثمار: كل مرحلة تذكر حجم الاستثمار المقدر وعائده المتوقع (قيمة المخاطر المخففة أو تكلفة عدم الامتثال المتجنبة) — لغة التكلفة/العائد مطلوبة لمجلس الإدارة.
   5. منطق التسلسل: اشرح صراحةً لماذا الأنشطة مرتبة بهذا الترتيب وما الذي يُصبح ممكناً لمجلس الإدارة الموافقة عليه بعد كل مرحلة.
@@ -63598,7 +63372,7 @@ def api_generate_strategy():
 - كل صف بيانات يبدأ بـ | وينتهي بـ | — لا خلايا فارغة
 - لا تكرر صف الفاصل
 - حاسم جداً: عمود "#" يحتوي على أرقام تسلسلية فقط (1، 2، 3…) — لا تضع أسماء الأهداف أو المبادرات أو أي نص في عمود "#" أبداً
-- خطأ يجب تجنبه: | إنشاء قسم الأمن السيبراني | ... | — الصحيح: | 1 | إنشاء قسم الأمن السيبراني | ...
+- خطأ يجب تجنبه: | <اسم الهدف> | ... | — الصحيح: | 1 | <اسم الهدف> | ...
 
 مبادئ KPMG لإعداد التقارير الاستراتيجية (طبّق في كل قسم):
 1. متوازن وشفاف: اعترف بالفجوات والقدرات الموجودة بصدق
@@ -63619,26 +63393,12 @@ def api_generate_strategy():
 
 قواعد حرجة لجدول الأهداف الاستراتيجية — المصدر الأول للوثائق المعطوبة:
 كل صف يجب أن يحتوي على 5 خلايا بالضبط على سطر واحد. الإطار الزمني في العمود 5 فقط.
-خطأ — إطار زمني في العمود الأول (محظور تماماً):
-| 15 شهراً | نشر بنية التحقق | 18 شهراً | تطبيق المراقبة |
-خطأ — إطار زمني في عمود المؤشر المستهدف:
-| 4 | إنشاء إجراءات الاستجابة | 24 شهراً |  |  |
-خطأ — رقم الصف مفقود (4 خلايا فقط):
-| 100% من مبادرات الذكاء الاصطناعي تخضع للتقييم | 9 أشهر | تطبيق المراقبة | 12 شهراً |
-خطأ حرج — تلوث متعدد الصفوف (الأكثر تدميراً — محظور تماماً):
-| 1 | إنشاء قسم مختص | هيكل معتمد | 6 أشهر | نشر إطار الحوكمة |
-| 2 | 12 شهراً | إنشاء نظام إدارة الأصول | 15 شهراً | نشر قدرة الاستجابة |
-| 3 | 18 شهراً | تطبيق عملية تقييم المخاطر | 21 شهراً | نظام IAM |
-هذا النمط ينشر الأطر الزمنية عبر الصفوف. كل صف يجب أن يكون مكتفياً بذاته تماماً.
-صحيح — كل صف مستقل، عمود المبرر يشرح لماذا هذا الهدف ضروري، الإطار الزمني في العمود 5 فقط:
-| 1 | إنشاء قسم الأمن السيبراني المخصص | هيكل معتمد مع CISO وفريق SOC | يُغلق الفجوة #1 — بدون هيكل لا يمكن تطبيق أي ضابط NCA ECC | 6 أشهر |
-| 2 | تشغيل مركز عمليات الأمن | مركز SOC يعمل على مدار الساعة | يُغلق الفجوة #7 — التهديدات غير المكتشفة تستمر دون رصد وفق NCA ECC | 12 شهراً |
-| 3 | تطبيق عملية تقييم المخاطر | 100% من الأصول الحرجة تم تقييمها | يُغلق الفجوة #6 — المخاطر غير المُدارة تنتهك متطلبات NCA ECC | 18 شهراً |
+خطأ: إطار زمني في غير العمود الأخير، أو رقم صف مفقود، أو هدف يمتد إلى الصف التالي.
+صحيح — كل صف مستقل (ما بين القوسين <> يصف ما تكتبه؛ خذ المحتوى من فجوات هذه المنظمة لا من هذا النمط):
+| 1 | <الهدف: النتيجة التي تريدها المنظمة> | <مستهدف قابل للقياس> | يُغلق الفجوة 1: <لماذا تحتاجه هذه المنظمة> | 6 أشهر |
 
 قواعد حرجة لجداول مبادرات الركائز:
 كل صف يجب أن يحتوي على 4 خلايا مكتملة. لا تترك الوصف أو المخرج المتوقع فارغين.
-خطأ — خلايا فارغة: | 2 | إطار إدارة المخاطر بقوالب التقييم |  |  |
-صحيح: | 2 | إطار إدارة المخاطر بقوالب التقييم | يُغلق الفجوة #2 — تطوير منهجية التسجيل والتخفيف | إطار مخاطر معتمد بقوالب تقييم وخطط علاج |
 
 {_strategy_must_ar}
 
@@ -63670,8 +63430,6 @@ def api_generate_strategy():
 {"| 1 | إنشاء " + _org_struct_detail_ar.split('.')[0] + " | هيكل تنظيمي معتمد مع تعيين القيادات | بدون هذا الهيكل لا يمكن تطبيق أي ضابط من " + frameworks_ar + " بشكل مستدام في هذه المنظمة | خلال 6 أشهر |" if _has_no_org_ar else ""}
 (أنشئ 6-7 أهداف — صف واحد لكل هدف. كل صف يجب أن يحتوي على 5 خلايا بالضبط تطابق الأعمدة الخمسة أعلاه.
 لا تدمج أهدافاً متعددة في صف واحد. لا تضف أعمدة إضافية.
-خطأ: | 1 | إنشاء إدارة | هيكل معتمد | خلال 6 أشهر | نشر ISMS | 12 شهراً |
-صحيح: | 1 | إنشاء إدارة | هيكل معتمد | أساس لجميع الضوابط | خلال 6 أشهر |
 المبرر يشرح لماذا هذه المنظمة تحديداً تحتاج هذا الهدف. لا خلايا فارغة.)
 
 [SECTION]
@@ -63688,7 +63446,7 @@ def api_generate_strategy():
 
 ### الركيزة 1: (الحوكمة وإدارة المخاطر أو ما يناسب {domain})
 
-[اكتب 3-4 جمل من السرد الاستشاري قبل الجدول. اذكر أرقام الفجوات التي تعالجها هذه الركيزة. وضّح ما يصبح مستحيلاً بدون هذه الركيزة. اربط بضابط أو نطاق محدد من {frameworks_ar}. اجعل السرد خاصاً بالملف التشخيصي لـ{org_name} — ليس عاماً. مثال: "مأسسة الحوكمة هي الأساس القيادي لـ{org_name} — بدون صلاحية واضحة لـCISO وإشراف على مستوى مجلس الإدارة، لا يمكن تطبيق أي ضابط من {frameworks_ar} بشكل مستدام. هذه الركيزة تُغلق الفجوة رقم 1 والفجوة رقم 2، اللتين تمثلان المتطلبات الهيكلية الأساسية التي تحدد ما إذا كانت الاستثمارات اللاحقة ستحقق الامتثال المستدام."]
+[اكتب 3-4 جمل من السرد الاستشاري قبل الجدول. اذكر أرقام الفجوات التي تعالجها هذه الركيزة. وضّح ما يصبح مستحيلاً بدون هذه الركيزة. اربط بضابط أو نطاق محدد من {frameworks_ar}. اجعل السرد خاصاً بالملف التشخيصي لـ{org_name} — ليس عاماً.]
 
 | # | المبادرة | الوصف (الفجوة التي تُغلقها + التقنية/الأداة المقترحة إن انطبق) | المخرج المتوقع |
 |---|---------|---------------------------------------------------------------|---------------|
@@ -63700,7 +63458,7 @@ def api_generate_strategy():
 
 ⚠ هذه الركيزة يجب أن تحتوي فقرة سرد خاصة بها + جدول خاص بها. لا تدمج مع الركيزة الأولى أو الركائز الأخرى.
 
-[اكتب 3-4 جمل من السرد الاستشاري. اذكر التقنيات/الأنظمة المقترحة بالاسم (مثال: SIEM، PAM، EDR، WAF، نظام إدارة المخاطر). اشرح كيف تبني هذه الركيزة على مخرجات الركيزة الأولى. حدد الفجوات التقنية التي تُغلقها وما المخاطر التشغيلية التي تستمر حتى تُنجز هذه الركيزة. اذكر البنية التقنية المقترحة على المستوى العالي — هذا جزء من الوثيقة التي يراجعها مجلس الإدارة قبل إقرار الميزانية.]
+[اكتب 3-4 جمل من السرد الاستشاري. اذكر الأنظمة المقترحة لفجوات هذه المنظمة في مجال {domain}، وابنِ على ما لديها. اشرح كيف تبني هذه الركيزة على مخرجات الركيزة الأولى. حدد الفجوات التقنية التي تُغلقها وما المخاطر التشغيلية التي تستمر حتى تُنجز هذه الركيزة. اذكر البنية التقنية المقترحة على المستوى العالي — هذا جزء من الوثيقة التي يراجعها مجلس الإدارة قبل إقرار الميزانية.]
 
 | # | المبادرة | الوصف (الفجوة التي تُغلقها + الأداة/النظام المقترح) | المخرج المتوقع |
 |---|---------|---------------------------------------------------|---------------|
@@ -63712,7 +63470,7 @@ def api_generate_strategy():
 
 ⚠ هذه الركيزة يجب أن تحتوي فقرة سرد خاصة بها + جدول خاص بها. لا تدمج مع الركائز الأخرى.
 
-[اكتب 3-4 جمل من السرد الاستشاري. وضّح البُعد البشري — لماذا الضوابط التقنية وحدها غير كافية بدون المبادرات الثقافية في هذه الركيزة. أشر إلى الخطر الداخلي أو فجوة الوعي من الملف التشخيصي. اذكر برامج التدريب والتوعية المحددة المقترحة.]
+[اكتب 3-4 جمل من السرد الاستشاري. وضّح البُعد البشري — لماذا الضوابط التقنية وحدها غير كافية بدون المبادرات الثقافية في هذه الركيزة. اذكر الوحدات والأدوار التي يتغير عملها وما تحتاجه من تدريب ودعم.]
 
 | # | المبادرة | الوصف (الفجوة التي تُغلقها + البرنامج/الأداة المقترحة) | المخرج المتوقع |
 |---|---------|-------------------------------------------------------|---------------|
@@ -63762,7 +63520,7 @@ def api_generate_strategy():
 
 ### أدلة معالجة الفجوات التفصيلية:
 
-قدّم دليل تنفيذ مستقل وكامل لكل فجوة أعلاه. لكل فجوة إجراءات مختلفة تماماً — إغلاق فجوة "غياب السياسات" يختلف كلياً عن إغلاق فجوة "ضعف المراقبة الأمنية".
+قدّم دليل تنفيذ مستقل وكامل لكل فجوة أعلاه. لكل فجوة إجراءات تخصها، لا تتكرر في دليل فجوة أخرى.
 
 ⚠ قاعدة العدد: دليل واحد لكل فجوة بالضبط. رقّم الأدلة مطابقاً لأرقام جدول الفجوات.
 
@@ -63786,10 +63544,8 @@ def api_generate_strategy():
 {("\"\"\"" if False else "") + ("" if not _is_consulting else """
 متطلبات وضع الاستشارة — دقة خارطة الطريق (إلزامية):
 - عمود المسؤول: دائماً منصب محدد (CISO، DPO، مدير الحوكمة، مدير SOC، مدير الموارد البشرية، مدير تقنية المعلومات، COO) — لا تكتب "الفريق" أو "الإدارة" وحدها
-- عمود المخرجات: دائماً قابل للقياس (مثال: "≥ 80% من الأصول الحيوية مصنّفة"، "MTTD ≤ 60 دقيقة"، "100% من الموردين الحرجين مُقيَّمون")
+- عمود المخرجات: دائماً قابل للقياس (رقم أو نسبة أو سجل يمكن التحقق منه)
 - كل مرحلة يجب أن تشير إلى ضابط أو نطاق محدد من {frameworks_ar} تُحققه
-مثال صحيح: | 1 | نشر SIEM يغطي 100% من الأنظمة الحيوية | CISO | الأشهر 1-3 | SIEM منتج بتغطية ≥ 95% من الأصول — يُلبّي نطاق الكشف في {frameworks_ar} |
-مثال خاطئ: | 1 | نشر حل المراقبة | الفريق | الشهر 6 | وثيقة معتمدة |
 """)}
 
 ### المرحلة 1: التأسيس (0-6 أشهر)
@@ -63853,8 +63609,8 @@ def api_generate_strategy():
                 'Data Management': 'Data Management - including data governance, quality, protection, and lifecycle management',
                 'Artificial Intelligence': 'Artificial Intelligence - including AI governance, ethics, risks, and responsible AI practices',
                 'Digital Transformation': 'Digital Transformation - including digitization strategy, emerging technologies, and change management',
-                'Global Standards': 'Global Standards - including compliance with international standards like ISO, NIST, and COBIT',
-                'Enterprise Risk Management': 'Enterprise Risk Management - including risk identification, assessment, treatment, monitoring, risk appetite, and organizational resilience per COSO ERM and ISO 31000',
+                'Global Standards': 'Global Standards - including compliance with the selected international standards',
+                'Enterprise Risk Management': 'Enterprise Risk Management - including risk identification, assessment, treatment, monitoring, risk appetite, and organizational resilience',
             }
             domain_desc = domain_context.get(domain, domain)
             
@@ -63883,7 +63639,7 @@ def api_generate_strategy():
                 'challenges': data.get('challenges', 'Not specified'),
                 'budget': budget,
             }
-            diag_gaps = diagnose_org_gaps(org_profile_en, domain, fw_short, lang='en')
+            diag_gaps = diagnose_org_gaps(org_profile_en, domain, fw_short, lang='en', topics=_fw_topics)
 
             # Build gap table from diagnostic output (or fall back to domain defaults)
             gaps_table_en = ""
@@ -63916,55 +63672,9 @@ def api_generate_strategy():
                     priority = pri_map.get(g.get('priority', 'high').lower(), 'High')
                     gaps_table_en += f"| {row_idx} | {name} | {full_desc} | {priority} | Open - Confirmed |\n"
                     row_idx += 1
-            else:
-                # Fallback: domain defaults (only if diagnostic call failed)
-                domain_gaps_fallback = {
-                    'Cyber Security': [
-                        ('Policy & Governance Gap', f'Outdated or missing cybersecurity policies; no approved policy suite per {fw_short} requirements', 'High'),
-                        ('Technical Controls Gap', f'Incomplete implementation of mandatory technical controls per {fw_short}', 'High'),
-                        ('Training & Awareness Gap', 'Insufficient security awareness programs — human error is the leading cause of incidents', 'Medium'),
-                        ('Incident Response Gap', f'Incomplete incident response plan; no tested playbooks per {fw_short} requirements', 'High'),
-                        ('Asset Management Gap', 'No comprehensive asset register; cannot protect what is not inventoried', 'Medium'),
-                    ],
-                    'Data Management': [
-                        ('Data Governance Gap', 'No formal data governance framework, ownership assignments, or stewardship roles', 'Critical'),
-                        ('Data Quality Gap', 'No data quality standards, measurement KPIs, or remediation processes', 'High'),
-                        ('Data Classification Gap', 'Data not classified by sensitivity or criticality — prerequisite for all protection controls', 'High'),
-                        ('Data Lifecycle Gap', 'Missing data retention, archival, and disposal policies required by applicable regulations', 'Medium'),
-                        ('Data Protection Gap', 'Insufficient encryption, access controls, and DLP coverage across data repositories', 'High'),
-                    ],
-                    'Artificial Intelligence': [
-                        ('AI Governance Gap', 'No formal AI governance framework, oversight committee, or accountability structure', 'Critical'),
-                        ('AI Ethics Gap', 'Missing ethical guidelines, bias assessment processes, and fairness validation', 'High'),
-                        ('AI Risk Gap', 'No AI-specific risk assessment methodology covering model, data, and operational risks', 'High'),
-                        ('AI Transparency Gap', 'Lack of model documentation, explainability standards, and audit trails', 'High'),
-                        ('AI Data Gap', 'Insufficient controls for AI training data quality, provenance, and bias', 'Medium'),
-                    ],
-                    'Digital Transformation': [
-                        ('Digital Strategy Gap', 'No comprehensive digital transformation roadmap with measurable milestones', 'Critical'),
-                        ('Change Management Gap', 'Limited organizational change management programs — transformations fail without structured change', 'High'),
-                        ('Digital Skills Gap', 'Workforce digital competency shortfall blocking adoption of new technologies', 'High'),
-                        ('Systems Integration Gap', 'Lack of interoperability between digital systems creating data silos', 'Medium'),
-                        ('ROI Measurement Gap', 'No metrics framework for measuring digital transformation outcomes and business value', 'Medium'),
-                    ],
-                    'Enterprise Risk Management': [
-                        ('ERM Framework Gap', 'No integrated ERM framework aligned to COSO ERM or ISO 31000', 'Critical'),
-                        ('Risk Identification Gap', 'Incomplete, ad-hoc risk identification with no systematic coverage of business units', 'High'),
-                        ('Risk Assessment Gap', 'No standardized risk assessment methodology — risks rated inconsistently across the organization', 'High'),
-                        ('Risk Monitoring Gap', 'No risk dashboards, KRIs, or regular reporting to board and senior management', 'High'),
-                        ('Strategic Alignment Gap', 'Risk management siloed from strategic planning — risks not linked to organizational objectives', 'Medium'),
-                    ],
-                }
-                fallback = domain_gaps_fallback.get(domain, [
-                    ('Policy Gap', 'Missing or outdated documented policies — no governance baseline exists', 'High'),
-                    ('Awareness Gap', 'Insufficient training and awareness programs across the organization', 'Medium'),
-                    ('Risk Management Gap', 'No clear risk management methodology or risk register', 'High'),
-                    ('Monitoring Gap', 'Limited monitoring and oversight capabilities — no visibility into control effectiveness', 'Medium'),
-                    ('Continuity Gap', 'Incomplete business continuity and disaster recovery plans', 'Medium'),
-                ])
-                for gap_name, gap_desc, gap_pri in fallback:
-                    gaps_table_en += f"| {row_idx} | {gap_name} | {gap_desc} | {gap_pri} | Open |\n"
-                    row_idx += 1
+
+            from release_engine_v3.gap_diagnosis import complete_rule
+            _gaps_rule_en = complete_rule('en', fw_short, row_idx - 1)
 
             # Build org-context block injected throughout the prompt
             org_context_block = f"""ORGANIZATION PROFILE (use this to make every section specific to this organization):
@@ -64071,7 +63781,7 @@ These are the gaps you must address throughout the strategy. Every objective, pi
 
 | # | Gap | Description | Priority | Status |
 |---|-----|-------------|----------|--------|
-{gaps_table_en}
+{gaps_table_en}{_gaps_rule_en}
 
 REGULATORY FRAMEWORK: {fw_short}
 - Reference {fw_short} by name when tying objectives and gaps to specific requirements
@@ -64094,19 +63804,19 @@ GENERATION MODE: {_generation_mode.upper()}
   1. STRATEGIC NARRATIVE DEPTH: Each pillar must have 3-4 sentences of consulting narrative — not just a table header.
      Explain WHY each pillar matters to this specific organization, what becomes impossible without it, and how it links to the next pillar.
      Open each pillar narrative with the governance/strategic decision it requires from the board.
-  2. GENUINE TECHNICAL DEPTH: Every technology initiative must name the specific systems/tools recommended (e.g., SIEM, PAM, EDR, WAF, DLP, GRC platform) and explain HOW they close the gap technically. No vague recommendations like "deploy a security solution".
+  2. GENUINE TECHNICAL DEPTH: Every technology initiative must name the specific systems/tools recommended for this domain, building on what the organization has, and explain HOW they close the gap technically. No vague recommendations like "deploy a security solution".
   3. GAP INTERPRETATION: Do not merely list gaps. Synthesize them — identify root causes, systemic patterns, cascading risks, and business continuity implications.
      E.g., "The absence of a governance structure (Gap #1) is not isolated — it means every subsequent control has no accountable owner, creating a systemic accountability vacuum."
   4. INVESTMENT LANGUAGE: Every roadmap phase must articulate the cost of inaction (regulatory penalty, breach cost, reputational damage) alongside the investment rationale. The board needs cost/benefit framing to approve budgets.
   5. SEQUENCING LOGIC: Explicitly state why activities are sequenced as they are. Name what becomes possible for board approval after each phase completes.
-  6. DOMAIN-SPECIFIC LANGUAGE: Use precise {fw_short} clause references. Use sector-specific benchmarks.
+  6. DOMAIN-SPECIFIC LANGUAGE: Name the subject of {fw_short} concerned; give a clause number only if you are certain of it. Quote no benchmark you cannot source.
      Reference current-state technologies ({tech_list}) in gap descriptions where relevant.
   7. CONSULTING REGISTER: Phrases like "Institutionalizing governance", "Resilience-by-design", "Systemic vulnerability chain",
      "Compliance posture", "Control effectiveness", "Strategic board decision" must appear naturally throughout — not as checklist items.
   8. STRONGER CONFIDENCE RATIONALE: The confidence score justification must name 3 factors raising confidence AND 3 factors creating risk — tied to board-observable metrics.'''
 ) if _is_consulting else (
 '''- ASSURANCE MODE RULES — PUBLISHABLE, DEFENSIBLE, EVIDENCE-CONSCIOUS:
-  This document must hold up under external review (NCA audit, board scrutiny, regulatory inspection). Apply:
+  This document must hold up under external review (audit, board scrutiny, regulatory inspection). Apply:
   1. EXPLICIT ASSUMPTIONS: Every strategic objective and pillar must include at least one explicit assumption statement:
      "This objective assumes [X] — if this assumption fails, [consequence]."
   2. EVIDENCE SUFFICIENCY POSTURE: Where diagnostic evidence is limited, state it explicitly:
@@ -64141,7 +63851,7 @@ DOCUMENT STYLE (Big-4 Consulting Standard):
 - Formal, authoritative executive language — board-ready
 - Every recommendation is specific and actionable with a named owner role
 - Every table cell contains substantive content — no filler, no dashes
-- Specific control IDs and clause references from {fw_short} where applicable
+- Refer to {fw_short} by name and subject; give a control or clause number only if you are certain of it
 - Justifications explain WHY something matters to THIS organization, not just that {fw_short} requires it
   GOOD: "Without a dedicated team, no {fw_short} control can be sustainably implemented or monitored in a {_model_size}-sized {_model_sector} organization"
   BAD: "{fw_short} detection and response controls" (label, not justification)
@@ -64163,17 +63873,13 @@ KPMG COMMUNICATION PRINCIPLES (apply to every section):
 4. Entity-specific — every recommendation must be specific to this organisation's diagnostic profile
 5. Linkage — cross-reference related items: "This objective addresses Gap #X" / "tracked by KPI #Y" / "see Workstream Z"
 
-CORRECT TABLE PATTERN:
+CORRECT TABLE PATTERN (the words in angle brackets describe what to write; take the content from this organization's gaps, never from this pattern):
 | # | Initiative | Description | Expected Deliverable |
 |---|-----------|-------------|---------------------|
-| 1 | Risk Framework | Implement COSO ERM-aligned risk assessment covering all business units | Risk register, assessment templates, quarterly reporting dashboard |
-| 2 | Policy Suite | Develop and approve 25+ governance policies per {fw_short} requirements | Approved policy library with version control and review schedule |
+| 1 | <what is done, in which unit or system> | <the gap it closes and how> | <the record, system or measurement that exists afterwards> |
 
-WRONG — do NOT do this (text in # column):
-| Risk Framework | Implement COSO ERM... | CISO | Approved framework |
-
-WRONG — do NOT do this (objective name in # column):
-| Establish Dedicated Cybersecurity Department | Approved org structure... | Because... | 6 months |
+WRONG — the "#" column must hold a number, never a name:
+| <initiative name> | <description> | <owner> | <deliverable> |
 
 ABSOLUTE TABLE RULES — violating any of these makes the document unusable:
 - EVERY pillar section (Pillars 1, 2, 3, 4) MUST contain a pipe table — NEVER write pillar initiatives as prose sentences or bullet points
@@ -64187,30 +63893,12 @@ ABSOLUTE TABLE RULES — violating any of these makes the document unusable:
 
 STRATEGIC OBJECTIVES — MOST CRITICAL ROW RULES (the #1 source of broken documents):
 Each objective row MUST have EXACTLY 5 cells on ONE LINE. Timeframes belong ONLY in column 5.
-WRONG — timeframe leaked into column 1 (absolutely forbidden):
-| 15 months | Deploy AI model validation infrastructure | 18 months | Implement monitoring |
-WRONG — timeframe leaked into column 3 (Target Metric):
-| 4 | Establish AI incident response procedures | 24 months |  |  |
-WRONG — timeframe leaked into column 4 (Justification):
-| 1 | Establish AI Ethics Board with governance authority | Approved organizational structure | 6 months | Deploy comprehensive AI risk management framework |
-WRONG — missing row number (4-cell row):
-| 100% of AI initiatives undergo bias evaluation | 9 months | Implement monitoring | 12 months |
-WRONG — MULTI-ROW CASCADE (the most destructive error — absolutely forbidden):
-| 1 | Establish dedicated department | Approved structure | 6 months | Deploy governance framework |
-| 2 | 12 months | Establish asset management | 15 months | Deploy incident response |
-| 3 | 18 months | Implement risk assessment | 21 months | Enterprise IAM system |
-This cascade spreads timeframes across rows. Every row MUST be completely self-contained.
-CORRECT — every row self-contained, Justification explains WHY, timeframe ONLY in column 5:
-| 1 | Establish dedicated cybersecurity department | Approved structure with CISO and SOC team onboarded | Closes Gap #1 — without department structure no NCA ECC control can be implemented | 6 months |
-| 2 | Implement Security Operations Center with continuous monitoring | SOC operational with 24/7 NCA-compliant threat detection | Closes Gap #7 — undetected threats persist per NCA ECC Domain 2 monitoring requirements | 12 months |
-| 3 | Implement systematic risk assessment process | 100% of critical assets risk-assessed with approved treatment plans | Closes Gap #6 — unmanaged risks violate NCA ECC risk management requirements | 18 months |
+WRONG — a timeframe in any column but the last, a missing row number, or an objective that runs on into the next row.
+CORRECT — every row stands on its own:
+| 1 | <objective: the result this organization wants> | <measurable target> | Closes gap 1: <why this organization needs it> | 6 months |
 
 PILLAR INITIATIVE TABLE — REQUIRED ROW COMPLETENESS:
 EVERY row must have ALL 4 cells filled. NEVER leave Description or Expected Deliverable empty.
-WRONG — empty cells (produces yellow highlighted blanks):
-| 2 | Risk framework with assessment templates |  |  |
-CORRECT — all 4 cells populated:
-| 2 | Risk framework with assessment templates | Closes Gap #2 — no risk methodology means unscored AI risks | Approved risk framework with scoring matrices and treatment plans |
 
 {domain_isolation_text_en}
 
@@ -64246,11 +63934,11 @@ Then begin:
 
 **Compliance North Star**
 
-[1-2 sentences. Explain why {fw_short} compliance is non-negotiable for this sector and this organization specifically. Link directly to Saudi Vision 2030 digital infrastructure obligations. Name the specific domains or controls most relevant to the diagnostic gaps above. Example style: "NCA {fw_short} establishes binding obligations across [X domains] that this organization cannot defer — [specific domain] in particular demands [specific capability] which is currently absent, creating regulatory exposure that executive leadership must treat as an immediate priority."]
+[1-2 sentences. Explain why {fw_short} compliance is non-negotiable for this sector and this organization specifically. Link directly to Saudi Vision 2030 digital infrastructure obligations. Name the specific domains or controls most relevant to the diagnostic gaps above.]
 
 **Investment Justification**
 
-[1-2 sentences. Frame the budget allocation as foundational stability investment, not operational cost. Quantify the cost of NOT investing — regulatory penalty, operational disruption, reputational damage to government service delivery. Example style: "The {budget} SAR investment in this strategy is not a discretionary technology spend — it is the minimum viable investment to avoid regulatory sanction, protect citizen data from breach, and ensure that the Organization's digital services remain available and trusted."]
+[1-2 sentences. Frame the budget allocation as foundational stability investment, not operational cost. Say in words what NOT investing would cost this organization's services; quote no figures that were not given above.]
 
 ### Strategic Objectives:
 | # | Objective | Target Metric | Justification | Timeframe |
@@ -64259,18 +63947,6 @@ Then begin:
 (Generate 6-7 objectives — ONE ROW PER OBJECTIVE, ONE OBJECTIVE PER ROW.
 MANDATORY FORMAT — every row must have ALL 5 columns, NO exceptions. Do NOT add extra columns beyond 5.
 | # | Objective (3-7 word title) | Target Metric (measurable KPI) | Justification (names the gap) | Timeframe |
-WRONG (merged objectives — NEVER do this):
-| 1 | Establish department | Approved structure | Within 6 months | Deploy ISMS | 12 months |
-This is WRONG because it has 6 cells for 5 columns.
-
-CORRECT EXAMPLES — copy this exact format for every row:
-| 2 | Deploy Security Operations Center | SOC operational with 24/7 SIEM coverage | Closes Gap #3 — monitoring absence means threats go undetected per NCA ECC 2-4-2 | 12 months |
-| 3 | Implement Enterprise Asset Classification | 100% of critical assets classified | Closes Gap #4 — unclassified assets cannot be protected per NCA DCC requirements | 9 months |
-| 4 | Establish Incident Response Capability | CSIRT operational with NCA OSMACC compliance | Closes Gap #5 — no playbooks means extended breach dwell time | 15 months |
-
-WRONG (do NOT do this — leaves columns blank):
-| 2 | Deploy SOC | | | 12 months |
-
 RULE: Pipe-separated table rows ONLY. Exactly 5 non-empty values per row. No prose.)
 
 [SECTION]
@@ -64287,14 +63963,9 @@ PILLAR ISOLATION: No content overlap between pillars.
 
 ### Pillar 1: {_pillar_names_en[0]}
 
-WRONG — do NOT do this (single merged table for all pillars):
-| 1 | Governance Framework | General governance | Policy v1.0 |
-| 2 | Risk Assessment | Enterprise risk | Risk register |
-| 3 | Capability Building | Train staff | Cert records |
+Each pillar has its own narrative paragraph THEN its own table:
 
-CORRECT — each pillar has its own narrative paragraph THEN its own table:
-
-[Write 3-4 sentences of KPMG narrative BEFORE the table. Name the specific gap numbers this pillar closes (e.g. Gap #1, Gap #2). Open with the governance/strategic decision this pillar requires from the board. Explain what becomes structurally impossible without this pillar. Link to a {fw_short} domain or control. Make it specific to {org_name}'s diagnostic profile — NOT generic. Example: "Institutionalizing governance is the command-and-control foundation for {org_name} — without defined CISO authority and board-level oversight, no {fw_short} control can be sustainably implemented. This pillar directly closes Gap #1 and Gap #2, the structural prerequisites that determine whether all subsequent investments deliver sustainable compliance or become orphaned projects. The board's approval of a dedicated governance charter is the single most consequential decision in this strategy."]
+[Write 3-4 sentences of KPMG narrative BEFORE the table. Name the specific gap numbers this pillar closes (e.g. Gap #1, Gap #2). Open with the governance/strategic decision this pillar requires from the board. Explain what becomes structurally impossible without this pillar. Link to a {fw_short} domain or control. Make it specific to {org_name}'s diagnostic profile — NOT generic.]
 
 | # | Initiative | Description (gap it closes + tool/system if technical) | Expected Deliverable |
 |---|-----------|--------------------------------------------------------|---------------------|
@@ -64306,7 +63977,7 @@ CORRECT — each pillar has its own narrative paragraph THEN its own table:
 
 ⚠ This pillar MUST have its OWN narrative paragraph + its OWN pipe table. NEVER merge with Pillar 1 or other pillars.
 
-[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar builds on Pillar 1's governance foundation. Name the specific technologies recommended (e.g. SIEM, PAM, EDR, WAF, DLP, vulnerability scanner, GRC platform) and explain how each closes a specific technical gap. Quantify the operational risk that persists until this pillar is operational. Example style: "Resilience-by-design emerges through systematic deployment of foundational security technologies — specifically a SIEM covering 100% of critical systems (Gap #3 closure), a Privileged Access Management solution preventing credential abuse (Gap #4), and an EDR platform enabling MTTD ≤ 60 minutes. Until this technical foundation is operational, {org_name} remains exposed to undetected threats — a condition that {fw_short} [specific domain] explicitly prohibits for entities of this classification." Make it specific to this org's diagnostic gaps.]
+[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar builds on Pillar 1's governance foundation. Name the systems recommended for this organization's {domain} gaps, build on what it already has, and explain how each closes its gap. State the operational risk that persists until this pillar is in place.]
 
 | # | Initiative | Description (gap it closes + specific tool/system recommended) | Expected Deliverable |
 |---|-----------|----------------------------------------------------------------|---------------------|
@@ -64318,7 +63989,7 @@ CORRECT — each pillar has its own narrative paragraph THEN its own table:
 
 ⚠ This pillar MUST have its OWN narrative paragraph + its OWN pipe table. NEVER merge with Pillar 1 or other pillars.
 
-[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain the human capital dimension — why technology controls alone are insufficient without the people and culture initiatives in this pillar. Reference the insider threat exposure or awareness gap from the diagnostic profile. Name the specific programs/platforms recommended (e.g. LMS platform, phishing simulation tool, security certification programs). Example style: "Technology and governance controls create a defensive perimeter, but human behaviour remains the most exploited attack vector in government sector breaches. This pillar addresses the cultural transformation required to embed {domain} awareness across the entire organisation — converting compliance training from an annual checkbox into a sustained capability that {fw_short} Domain [X] mandates." Make it specific to this org's diagnostic gaps.]
+[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain the human capital dimension — why technology controls alone are insufficient without the people and culture initiatives in this pillar. Name the units and roles whose way of working changes, and the training or support they need.]
 
 | # | Initiative | Description (gap it closes + program/platform recommended) | Expected Deliverable |
 |---|-----------|-----------------------------------------------------------|---------------------|
@@ -64330,7 +64001,7 @@ CORRECT — each pillar has its own narrative paragraph THEN its own table:
 
 ⚠ This pillar MUST have its OWN narrative paragraph + its OWN pipe table. NEVER merge with Pillar 1 or other pillars.
 
-[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar converts all previous pillar investments into verifiable, auditable compliance status demonstrable to the board and regulators. Identify the specific {fw_short} assessment mechanism or regulatory reporting requirement this pillar fulfils. Name the specific compliance tools/platforms recommended (e.g. GRC platform, audit management system, automated compliance dashboard). Example style: "Compliance and assurance transforms the investments made across Pillars 1-3 from internal capabilities into externally verifiable evidence of {fw_short} adherence. Without this pillar, the Organization cannot demonstrate to the NCA, board, or executive leadership that controls are operating effectively — the difference between having a security program and being able to prove one exists. A dedicated GRC platform providing real-time compliance dashboards gives the board the visibility it needs to govern cyber risk at the strategic level." Make it specific to this org's diagnostic gaps.]
+[Write 3-4 sentences of KPMG-style consultative narrative BEFORE the table. Explain how this pillar converts all previous pillar investments into verifiable, auditable compliance status demonstrable to the board and regulators. Identify the specific {fw_short} assessment mechanism or regulatory reporting requirement this pillar fulfils. Name who checks, what evidence is kept and who receives the report.]
 
 | # | Initiative | Description (gap it closes + tool/methodology recommended) | Expected Deliverable |
 |---|-----------|-----------------------------------------------------------|---------------------|
@@ -64346,15 +64017,15 @@ CORRECT — each pillar has its own narrative paragraph THEN its own table:
 
 ### Regulatory Landscape
 
-[Write 2-3 sentences on the specific regulatory obligations this organization faces. Name {fw_short} and any secondary frameworks identified in the diagnostic data. Explain what the regulatory consequences of non-compliance are for a {data.get('sector','government')} organization. Be specific about enforcement mechanisms, NCA inspection cycles, or mandatory reporting timelines where relevant. Do not write generic compliance boilerplate — every sentence must apply to this organization's actual regulatory exposure.]
+[Write 2-3 sentences on the specific regulatory obligations this organization faces. Name {fw_short} only, and no other framework, regulator, penalty or inspection cycle. Every sentence must apply to a {data.get('sector','government')} organization with the gaps above.]
 
-### Threat Environment
+### {'Threat Environment' if _is_cyber_prompt else 'Risk Environment'}
 
-[Write 2-3 sentences on the principal cyber threats relevant to this organization's sector and the gaps identified above. Reference the specific attack vectors that the diagnostic gaps enable — e.g., "the absence of continuous monitoring means that credential theft and lateral movement would go undetected for extended periods." Cover at minimum: nation-state threat relevance, ransomware/destructive malware exposure, and supply chain risk if relevant to the diagnostic gaps. Quantify where possible — "government sector entities in the GCC experienced a 40% increase in targeted attacks in 2024."]
+[Write 2-3 sentences on the {domain} risks that the gaps above open for this organization and its beneficiaries. Do not quote statistics, incidents or percentages that were not given above.]
 
 ### Strategic Trends Affecting This Organization
 
-[Write 2-3 sentences on the strategic trends that make this program urgent now — not generically, but specifically for this organization. Cover: Saudi Vision 2030 digital service expansion creating new attack surfaces, increasing citizen data volumes requiring NCA DCC compliance, and any sector-specific digitalization initiatives that amplify the risks identified in the diagnostic gaps above. End with a forward-looking statement: "These trends collectively mean that the maturity trajectory required by this strategy is not optional — the attack surface is expanding faster than the organization's current control environment can accommodate."]
+[Write 2-3 sentences on the strategic trends that make this program urgent now — not generically, but specifically for this organization. Relate them to its sector and to the challenges it stated. Do not quote statistics or name frameworks that were not given above.]
 
 [SECTION]
 
@@ -64420,10 +64091,8 @@ For each workstream write:
 {'"""' if False else ''}
 {("""CONSULTING MODE — ROADMAP SPECIFICITY REQUIREMENTS (mandatory):
 - Owner column: ALWAYS a specific named role (CISO, DPO, GRC Director, SOC Manager, HR Director, CIO, COO) — NEVER write "Team" or "Department" alone
-- Deliverable column: ALWAYS quantified (e.g., "≥ 80% of critical assets classified", "MTTD ≤ 60 min", "100% of critical suppliers assessed") — NEVER write "Approved document" or "Completed"
+- Deliverable column: ALWAYS quantified (a number, a share or a record that can be checked) — NEVER write "Approved document" or "Completed"
 - Each phase must cite at least one specific {fw_short} control or domain it satisfies
-EXAMPLE CORRECT ROW: | 1 | Deploy SIEM covering 100% of critical systems | CISO | Months 1-3 | Production SIEM with ≥ 95% asset coverage — satisfies {fw_short} detection domain |
-EXAMPLE WRONG ROW: | 1 | Deploy monitoring solution | Team | Month 6 | Approved document |
 """) if _is_consulting else ''}
 
 ### Phase 1: Foundation (0-6 months)
@@ -64482,7 +64151,7 @@ CORRECT — one guide per KPI immediately after the table:
 #### KPI #1 Assessment Guide: [First KPI Name from table]
 | Step | Action | Tool/System | Owner | Output |
 |------|--------|-------------|-------|--------|
-| 1 | [Data collection action — where is the data gathered from?] | [Specific tool: SIEM / GRC platform / spreadsheet] | [Role title] | [Specific output document] |
+| 1 | [Data collection action — where is the data gathered from?] | [The system or register of this organization that holds the data] | [Role title] | [Specific output document] |
 | 2 | [Calculation action — how is the formula applied?] | [Tool used] | [Role] | [Calculated metric] |
 | 3 | [Validation action — who verifies the result?] | [Tool] | [Role] | [Validated report] |
 | 4 | [Reporting action — how is it communicated to leadership?] | [Dashboard / email / board pack] | [Role] | [Report name] |
@@ -64533,9 +64202,7 @@ CORRECT: | 2 | Regulatory Interpretation Alignment | Consistent {fw_short} appli
 ### Key Risks:
 | # | Risk | Likelihood | Impact | Mitigation Plan | Owner |
 |---|------|------------|--------|-----------------|-------|
-(6 risks — specific to THIS organization's situation. Mitigation must be actionable, not generic. NO empty cells.
-WRONG: | 1 | Implementation Delays | Medium |  |  |  |
-CORRECT: | 1 | AI Governance Implementation Delays | Medium | High | Establish dedicated PMO with weekly executive reporting and milestone-based resource allocation | PMO Lead |)"""
+(6 risks — specific to THIS organization's situation. Mitigation must be actionable, not generic. NO empty cells.)"""
             # ── end of else: technical strategy prompt ──────────────────────
 
         # ── Structured logging before main AI call ───────────────────────────
@@ -96703,7 +96370,8 @@ if _orig_api_artifact_status:
 
 
 # ── Org memory injection into strategy generation context ─────────────────────
-def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en') -> str:
+def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en',
+                            org_name: str = '') -> str:
     """Pull org memory and format as strategy prompt enrichment block.
     Returns empty string if no memory found."""
     try:
@@ -96716,6 +96384,11 @@ def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en') -> str:
             (user_id, domain)
         ).fetchone()
         if not mem:
+            return ''
+        # a consultant writes for several organisations: what is remembered
+        # about one is not told about another
+        if (str(org_name or '').strip() and str(mem['org_name'] or '').strip()
+                and str(org_name).strip() != str(mem['org_name']).strip()):
             return ''
         parts = []
         if mem['org_name']:          parts.append(f"Organisation: {mem['org_name']}")
@@ -97030,6 +96703,11 @@ def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
     if not getattr(_AI_ANSWER, 'cut', False):
         return content, True
     return _dp.cut_to_whole(content), False
+
+
+_AR_SHORT_WORDS = frozenset(
+    'في من عن لم لن لا ما قد كل أو أم أن إن بل هو هي مع ثم لو كي إذ أي به بها '
+    'له لها لك هل عد حد حق سد رد ذو ذي يد سن مد كم و ب ل ف ك أ'.split())
 
 
 def _domain_names(domain):

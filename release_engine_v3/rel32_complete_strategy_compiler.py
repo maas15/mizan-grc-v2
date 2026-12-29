@@ -61,7 +61,7 @@ def _count_table_rows(body: str, min_cols: int = 4) -> int:
     return rows
 
 
-def _objectives_table_valid(vision: str) -> bool:
+def _objectives_table_valid(vision: str, domain: str = 'cyber') -> bool:
     blob = vision or ''
     if REL32_CANONICAL_HEADINGS['vision'] not in blob and 'الأهداف' not in blob:
         return False
@@ -70,14 +70,15 @@ def _objectives_table_valid(vision: str) -> bool:
         blob, re.I)
     if not hdr:
         return False
-    return _count_table_rows(blob, 5) >= 8
+    from release_engine_v3.domain_codes import min_objectives
+    return _count_table_rows(blob, 5) >= min_objectives(domain)
 
 
 def _section_check(body: str, kind: str, domain: str = 'cyber') -> bool:
     if not (body or '').strip():
         return False
     if kind == 'so_table':
-        return _objectives_table_valid(body)
+        return _objectives_table_valid(body, domain)
     if kind == 'pillars':
         return '###' in body or _count_table_rows(body, 3) >= 4
     if kind == 'narrative':
@@ -87,8 +88,8 @@ def _section_check(body: str, kind: str, domain: str = 'cyber') -> bool:
     if kind == 'gap_guides':
         return bool(re.search(r'دليل\s+تطبيق|Implementation Guide', body, re.I))
     if kind == 'roadmap_table':
-        from release_engine_v3.rel32_registries import resolve_roadmap_families
-        min_rows = max(10, len(resolve_roadmap_families(domain)))
+        from release_engine_v3.rel32_registries import required_roadmap_families
+        min_rows = max(10, len(required_roadmap_families(domain)))
         return _count_table_rows(body, 5) >= min_rows
     if kind == 'kpi_table':
         return _count_table_rows(body, 6) >= 11
@@ -180,7 +181,7 @@ def _stale_issue_cleared(
     if base not in _STALE_ISSUE_BASES:
         return False
     if base.startswith('strategic_objectives'):
-        return _objectives_table_valid(sections.get('vision', ''))
+        return True  # ``complete`` has counted them for the document's domain
     if base == 'kpi_assessment_guides_missing':
         return kpi_assessment_guides_present(sections.get('kpis', ''))
     if base == 'gap_guidance_missing':
@@ -245,9 +246,8 @@ def filter_rel32_stale_blocking_errors(
             cleared.append(err)
             continue
         if base.startswith('strategic_objectives_incomplete_row'):
-            if _objectives_table_valid(sections.get('vision', '')):
-                cleared.append(err)
-                continue
+            cleared.append(err)  # the table was counted as complete above
+            continue
         kept.append(err)
     return kept, cleared
 

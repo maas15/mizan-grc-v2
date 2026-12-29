@@ -65,7 +65,7 @@ _LM_WORD_GLUE_GUARDED = tuple(
 # inside words like أعمال معتمدة (…+ا+ل + space + معتمدة).
 _CATALOG_BOUNDARY_BADS = frozenset(
     bad for bad, _ in REL2_ARABIC_SPECIFIC_FIXES
-    if bad.startswith(('ال ', 'لل ')))
+    if bad.startswith(('ال ', 'لل ', 'ل ')))  # «سجل معالجة» is two words
 _CATALOG_BOUNDARY_RES: Dict[str, re.Pattern[str]] = {
     bad: re.compile(r'(?<![\u0600-\u06FF])' + re.escape(bad))
     for bad in _CATALOG_BOUNDARY_BADS
@@ -94,6 +94,7 @@ _L_MIN_SPLIT_RE = re.compile(r'ل[\s\u00a0\u200b\u200c\u200d\u202f]+منع')
 _L_LAM_MUALAJA_RE = re.compile(
     r'(?<![\u0600-\u06FF])(?<!معد)'
     r'ل[\s\u200f\u200e\u200b\u200c\u200d\u00a0\u202f]+معالجة')
+_WORD_THEN_MUALAJA_RE = re.compile(r'(?<=[\u0600-\u06FF])(?<!معد)ل معالجة')
 # Invisible directional / zero-width chars that break substring glue detection.
 _AR_INVISIBLE_RE = re.compile(r'[\u200f\u200e\u200b\u200c\u200d]')
 _AR_INVISIBLE_WS = r'[\s\u200f\u200e\u200b\u200c\u200d\u00a0\u202f]+'
@@ -215,7 +216,9 @@ def _apply_catalog_fixes(text: str) -> str:
             out = out.replace(bad, good)
     for pat, good in _LM_WORD_GLUE_GUARDED:
         out = pat.sub(good, out)
-    return out
+    # «سجل معالجة» was joined into one word. The scanners look for a split
+    # «ل معالجة» with an ordinary space, so the two words keep a fixed one.
+    return _WORD_THEN_MUALAJA_RE.sub('ل\u00a0معالجة', out)
 
 
 def _catalog_residue_present(blob: str, bad: str) -> bool:

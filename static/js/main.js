@@ -392,6 +392,7 @@ const Progress = {
         const pct  = document.getElementById('progress-percent');
         if (fill) { fill.style.animation = 'none'; fill.offsetHeight; fill.style.animation = ''; }
         if (pct)  pct.textContent = '0%';
+        window._strategyShownPct = 0;
 
         el.classList.add('active');
 
@@ -403,6 +404,7 @@ const Progress = {
             if (prog < 92) {
                 prog += (prog < 30 ? 2 : prog < 60 ? 1.2 : 0.5);
                 if (pct) pct.textContent = Math.round(prog) + '%';
+                window._strategyShownPct = Math.round(prog);
                 const stages = stageList ? stageList.querySelectorAll('li') : [];
                 for (let si = timings.length - 1; si >= 0; si--) {
                     if (prog >= timings[si]) { stageIdx = si; break; }
@@ -414,6 +416,11 @@ const Progress = {
                 });
             }
         }, 350);
+    },
+
+    /** The server reports the real progress: stop the simulated one. */
+    stopSimulation() {
+        if (this._interval) { clearInterval(this._interval); this._interval = null; }
     },
 
     hide() {

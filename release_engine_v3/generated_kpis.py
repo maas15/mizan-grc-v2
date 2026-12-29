@@ -269,6 +269,8 @@ def merge_generated_kpis(
 # ── The organisation's own indicators (every domain but cyber) ─────────────
 _MAX_OWN = 8
 _MAX_ROWS = 12
+_ENOUGH_ROWS = 6
+SUBJECTS_LEFT_OUT = {'dt': r'سحاب'}
 _COMMON = {'نسبة', 'معدل', 'مستوى', 'متوسط', 'عدد', 'قياس', 'مؤشر', 'درجة',
            'اكتمال', 'تنفيذ', 'خلال', 'نموذج', 'نماذج', 'بيانات', 'خدمات',
            'رقمية', 'رقمي', 'ذكاء', 'اصطناعي', 'مخاطر', 'حرجة', 'عالية'}
@@ -338,6 +340,12 @@ def _own_first(own, registry, order, domain, default_owner):
         if len(out) >= _MAX_ROWS:
             break
         if any(_same_subject(o['name'], reg['label_ar'], domain) for o in own):
+            continue
+        # a subject the organisation did not raise, beyond a full table
+        if (len(out) >= _ENOUGH_ROWS and domain in SUBJECTS_LEFT_OUT
+                and re.search(SUBJECTS_LEFT_OUT[domain], reg['label_ar'])
+                and not any(re.search(SUBJECTS_LEFT_OUT[domain], o['name'])
+                            for o in own)):
             continue
         out.append({
             'name': reg['label_ar'], 'kpi_type': _kpi_type(
