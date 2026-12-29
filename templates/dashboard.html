@@ -29,7 +29,7 @@
             <div class="sidebar-domains-title"><i class="fas fa-th-large"></i> {% if is_rtl %}النطاقات{% else %}Domains{% endif %}</div>
             {% set domain_icons = {'Cyber Security':'fa-shield-alt','Data Management':'fa-database','Artificial Intelligence':'fa-brain','Digital Transformation':'fa-rocket','Global Standards':'fa-globe','Enterprise Risk Management':'fa-exclamation-triangle','الأمن السيبراني':'fa-shield-alt','إدارة البيانات':'fa-database','الذكاء الاصطناعي':'fa-brain','التحول الرقمي':'fa-rocket','المعايير العالمية':'fa-globe','إدارة المخاطر المؤسسية':'fa-exclamation-triangle'} %}
             {% for domain in domains %}
-            <a href="{{ url_for('domain_page', domain_name=domain, lang=lang) }}" class="sidebar-domain-link"><i class="fas {{ domain_icons.get(domain, 'fa-cubes') }}"></i> {{ domain }}</a>
+            <a href="{{ url_for('domain_page', domain_name=domain, lang=lang) }}" class="sidebar-domain-link"><i class="fas {{ domain_icons.get(domain, 'fa-cubes') }}"></i> {{ domain_label(domain, lang) }}</a>
             {% endfor %}
         </div>
         <a href="{{ url_for('logout') }}" class="logout-btn"><i class="fas fa-sign-out-alt"></i> {{ txt.logout }}</a>
@@ -221,7 +221,7 @@
                     </div>
                     <div style="flex:1;min-width:0;">
                         <div style="font-weight:600;font-size:0.9rem;">{{ doc.type|capitalize }}</div>
-                        <div style="font-size:0.78rem;color:var(--text-secondary);">{{ doc.domain }} · {{ doc.created_at[:10] if doc.created_at else '' }}</div>
+                        <div style="font-size:0.78rem;color:var(--text-secondary);">{{ domain_label(doc.domain, lang) }} · {{ doc.created_at[:10] if doc.created_at else '' }}</div>
                     </div>
                     <i class="fas fa-arrow-{{ 'left' if is_rtl else 'right' }}" style="color:var(--text-muted);font-size:0.8rem;"></i>
                 </a>

@@ -311,13 +311,16 @@
   var PRIORITY_MAP={
     'critical':'<span class="priority-critical">Critical</span>',
     'حرج':'<span class="priority-critical">حرج</span>',
+    'حرجة':'<span class="priority-critical">حرجة</span>',
     'high':'<span class="priority-high">High</span>',
     'عالي':'<span class="priority-high">عالي</span>',
     'عالية':'<span class="priority-high">عالية</span>',
     'medium':'<span class="priority-medium">Medium</span>',
     'متوسط':'<span class="priority-medium">متوسط</span>',
+    'متوسطة':'<span class="priority-medium">متوسطة</span>',
     'low':'<span class="priority-low">Low</span>',
-    'منخفض':'<span class="priority-low">منخفض</span>'
+    'منخفض':'<span class="priority-low">منخفض</span>',
+    'منخفضة':'<span class="priority-low">منخفضة</span>'
   };
 
   function cellHtml(text,isPriorityCol){
@@ -373,7 +376,8 @@
     var align=isRtl?'right':'left';
     var dir=isRtl?' dir="rtl"':'';
     var schema=tableSchemaName(headers);
-    var narrowClass=shouldNarrowFirstCol(headers,rows)?'narrow-first-col':'';
+    var narrowClass=shouldNarrowFirstCol(headers,rows)?'narrow-first-col':
+      (/^(step|الخطوة)$/i.test((headers[0]||'').trim())?'step-first-col':'');
     var cls=[narrowClass,'schema-'+schema].filter(Boolean).join(' ');    var tableClass=cls?' class="'+cls+'"':'';
     var priorityCols=[];
     headers.forEach(function(h,i){
@@ -438,12 +442,12 @@
       var counts = { critical: 0, high: 0, medium: 0, low: 0 };
       rows.forEach(function(r) {
         var pri = (r[priIdx] || '').trim().toLowerCase();
-        if (/^(critical|حرج)$/.test(pri)) counts.critical++;
+        if (/^(critical|حرجة?)$/.test(pri)) counts.critical++;
         else if (/^(high|عالي|عالية)$/.test(pri)) counts.high++;
-        else if (/^(medium|متوسط)$/.test(pri)) counts.medium++;
-        else if (/^(low|منخفض)$/.test(pri)) counts.low++;
+        else if (/^(medium|متوسطة?)$/.test(pri)) counts.medium++;
+        else if (/^(low|منخفضة?)$/.test(pri)) counts.low++;
       });
-      chips.push(chip('total',    total,          isRtl ? 'فجوة'    : 'gaps'));
+      chips.push(chip('total',    total,          isRtl ? (total >= 3 && total <= 10 ? 'فجوات' : 'فجوة') : 'gaps'));
       if (counts.critical) chips.push(chip('critical', counts.critical, isRtl ? 'حرجة'    : 'critical'));
       if (counts.high)     chips.push(chip('high',     counts.high,     isRtl ? 'عالية'   : 'high'));
       if (counts.medium)   chips.push(chip('medium',   counts.medium,   isRtl ? 'متوسطة'  : 'medium'));

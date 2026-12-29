@@ -1,0 +1,278 @@
+"""The board executive summary: a short paper of six sections, in the language
+of the page, saved as it was written.
+
+It used to go through the pipeline of the detailed strategy. The Arabic one
+was written with the prompt of the detailed strategy and got English board
+tables added to it, and neither language was saved. The prompt follows the
+rules of the other documents: the user's frameworks only, no invented facts,
+no ready-made rows.
+"""
+from __future__ import annotations
+
+import re
+from typing import Dict, Sequence
+
+from release_engine_v3.plain_document import looks_cut_off, tidy
+from release_engine_v3.supporting_prompts import numbered_sections
+from release_engine_v3.written_strategy import _rows
+
+KEYS = ('vision', 'pillars', 'gaps', 'roadmap', 'kpis', 'confidence')
+
+HEADINGS = {
+    'ar': ('الرؤية والقرار المطلوب من المجلس', 'الركائز الاستراتيجية الثلاث',
+           'المخاطر الاستراتيجية والخيارات أمام المجلس',
+           'خارطة التنفيذ خلال 24 شهراً', 'لوحة الأداء ومصفوفة المسؤوليات',
+           'المخاطر على التنفيذ والتوصية'),
+    'en': ('Vision and Decision Requested', 'Three Strategic Pillars',
+           'Strategic Risks and Options for the Board',
+           '24-Month Implementation Roadmap',
+           'Performance Dashboard and Accountability',
+           'Execution Risks and Recommendation'),
+}
+# section -> (words of a table's header, least number of rows)
+_NEEDED = {
+    'ar': {'vision': (('الهدف', 3),), 'pillars': (('المبادرة', 6),),
+           'gaps': (('الأثر على الأعمال', 3), ('الخيار', 2)),
+           'roadmap': (('النشاط', 5),),
+           'kpis': (('الوضع الحالي', 4), ('مسار العمل', 3)),
+           'confidence': (('الخطر', 3),)},
+    'en': {'vision': (('objective', 3),), 'pillars': (('initiative', 6),),
+           'gaps': (('business impact', 3), ('option', 2)),
+           'roadmap': (('activity', 5),),
+           'kpis': (('current state', 4), ('workstream', 3)),
+           'confidence': (('risk', 3),)},
+}
+_MODE = {
+    'ar': {'drafting': 'مسودة موجزة: جملتان لكل فقرة.',
+           'consulting': 'ورقة استشارية: اشرح في كل قسم القرار الذي يترتب عليه وما يخسره المجلس إن تأخر.',
+           'assurance': 'ورقة قابلة للتدقيق: اذكر في كل قسم الافتراض الذي يقوم عليه وما لم يتوفر عليه دليل.'},
+    'en': {'drafting': 'A concise draft: two sentences to a paragraph.',
+           'consulting': 'An advisory paper: say in each section which decision follows from it and what a delay costs.',
+           'assurance': 'An auditable paper: state in each section the assumption it rests on and what is not yet evidenced.'},
+}
+
+
+def lang_of(lang: object) -> str:
+    return 'ar' if str(lang or '').startswith('ar') else 'en'
+
+
+def title(domain_label: str, lang: str) -> str:
+    return (f'ملخص مجلس الإدارة: {domain_label}' if lang_of(lang) == 'ar'
+            else f'Board Executive Summary: {domain_label}')
+
+
+def prompt(lang: str, *, domain: str, profile: str, gaps: str,
+           frameworks: Sequence[str], mode: str = 'drafting') -> str:
+    code = lang_of(lang)
+    h = HEADINGS[code]
+    how = _MODE[code].get(mode, _MODE[code]['drafting'])
+    if code == 'ar':
+        fw = '، '.join(frameworks) or 'لم يختر المستخدم إطاراً'
+        return f"""اكتب «ملخص مجلس الإدارة» في مجال {domain}، بالعربية الفصحى، لأعضاء مجلس الإدارة لا للفريق التقني.
+
+{profile}
+
+الفجوات المشخّصة (اجمع المتقارب منها في محاور، ولا تكررها واحدة واحدة):
+| # | الفجوة | الوصف | الأولوية | الحالة |
+|---|---|---|---|---|
+{gaps}
+
+الأطر المختارة: {fw}
+
+القواعد:
+- اذكر الأطر المختارة وحدها، ولا تذكر أي إطار أو جهة تنظيمية أخرى ولا رقم بند لست متأكداً منه.
+- لا تخترع أرقاماً أو وقائع عن المنظمة. ما لم يُذكر أعلاه اكتبه «غير مقاس حالياً» أو «يحتاج إلى تأكيد الإدارة».
+- كل صف خاص بهذه المنظمة وبالفجوات أعلاه، ولا خلايا فارغة.
+- لا خطوات تقنية ولا أسماء منتجات.
+- {how}
+
+اكتب الأقسام الستة التالية بعناوينها وترتيبها، ولا تكتب شيئاً قبلها أو بعدها، ولا تنسخ التعليمات التي بين القوسين:
+
+## 1. {h[0]}
+
+**الرؤية:** (فقرة: أين ستكون المنظمة بعد 24 شهراً)
+
+**القرار المطلوب من المجلس:** (فقرة: ما الذي يُطلب اعتماده الآن، ولماذا، وضمن أي ميزانية ذُكرت أعلاه)
+
+### الأهداف الاستراتيجية
+
+| # | الهدف الاستراتيجي | المستهدف القابل للقياس | المبرر | الإطار الزمني |
+|---|---|---|---|---|
+(4 إلى 6 صفوف)
+
+## 2. {h[1]}
+
+(ثلاث ركائز فقط. لكل ركيزة عنوان «### الركيزة 1: اسمها» ثم جملتان عن نتيجتها ثم جدول من صفين إلى 3 صفوف)
+
+| # | المبادرة | الفجوات التي تعالجها | النتيجة التي يراها المجلس |
+|---|---|---|---|
+
+## 3. {h[2]}
+
+### المخاطر الاستراتيجية
+
+| # | مجال الخطر | الأثر على الأعمال | الالتزام التنظيمي المتأثر | الأولوية |
+|---|---|---|---|---|
+(4 إلى 6 صفوف)
+
+### الخيارات أمام المجلس
+
+| الخيار | النهج | المدة | مستوى الاستثمار | ما يترتب على اختياره |
+|---|---|---|---|---|
+(3 خيارات مختلفة فعلاً، كل منها مبني على فجوات هذه المنظمة)
+
+## 4. {h[3]}
+
+| # | المرحلة | النشاط | المالك التنفيذي | المدة | ما يراجعه المجلس |
+|---|---|---|---|---|---|
+(6 إلى 9 صفوف موزعة على ثلاث مراحل: 0-6 أشهر، 6-18 شهراً، 18-24 شهراً)
+
+## 5. {h[4]}
+
+### لوحة الأداء
+
+| # | المؤشر | الوضع الحالي | المستهدف بعد 12 شهراً | المستهدف بعد 24 شهراً | دورية الرفع |
+|---|---|---|---|---|---|
+(5 صفوف)
+
+### مصفوفة المسؤوليات (RACI)
+
+| مسار العمل | مجلس الإدارة | الإدارة التنفيذية | قائد المجال | المالية | الشؤون القانونية والامتثال |
+|---|---|---|---|---|---|
+(4 إلى 5 صفوف بمسارات عمل هذه الوثيقة، والخلايا A أو R أو C أو I)
+
+## 6. {h[5]}
+
+### المخاطر على التنفيذ
+
+| # | الخطر | الأثر على المجلس | الاحتمالية | الاستجابة على مستوى المجلس |
+|---|---|---|---|---|
+(4 صفوف)
+
+**التوصية:** (فقرة: القرار الواحد الذي يبدأ التنفيذ، ومن يتولاه، وخلال أي مدة)
+"""
+    fw = ', '.join(frameworks) or 'the user selected none'
+    return f"""Write a "Board Executive Summary" for {domain}, in English, for the members of the board and not for the technical team.
+
+{profile}
+
+DIAGNOSED GAPS (group the related ones into themes; do not repeat them one by one):
+| # | Gap | Description | Priority | Status |
+|---|---|---|---|---|
+{gaps}
+
+Selected frameworks: {fw}
+
+Rules:
+- Name the selected frameworks only. Name no other framework or regulator, and no clause number you are not certain of.
+- Invent no figures or facts about the organisation. Where nothing above says it, write "Not measured yet" or "To be confirmed by management".
+- Every row is specific to this organisation and to the gaps above. No empty cells.
+- No technical steps and no product names.
+- {how}
+
+Write these six sections with their headings and in this order, nothing before or after them, and do not copy the instructions in brackets:
+
+## 1. {h[0]}
+
+**Vision:** (one paragraph: where the organisation stands in 24 months)
+
+**Decision requested:** (one paragraph: what the board is asked to approve now, why, and within which budget given above)
+
+### Strategic Objectives
+
+| # | Objective | Target Metric | Justification | Timeframe |
+|---|---|---|---|---|
+(4 to 6 rows)
+
+## 2. {h[1]}
+
+(exactly three pillars. Each has the heading "### Pillar 1: its name", two sentences on its outcome, then a table of 2 to 3 rows)
+
+| # | Initiative | Gaps Addressed | Outcome the Board Will See |
+|---|---|---|---|
+
+## 3. {h[2]}
+
+### Strategic Risks
+
+| # | Risk Area | Business Impact | Obligation Affected | Priority |
+|---|---|---|---|---|
+(4 to 6 rows)
+
+### Options for the Board
+
+| Option | Approach | Duration | Investment Level | Consequence of Choosing It |
+|---|---|---|---|---|
+(3 genuinely different options, each built on this organisation's gaps)
+
+## 4. {h[3]}
+
+| # | Phase | Activity | Executive Owner | Duration | What the Board Reviews |
+|---|---|---|---|---|---|
+(6 to 9 rows over three phases: months 0-6, 6-18, 18-24)
+
+## 5. {h[4]}
+
+### Performance Dashboard
+
+| # | Indicator | Current State | 12-Month Target | 24-Month Target | Reporting |
+|---|---|---|---|---|---|
+(5 rows)
+
+### Accountability (RACI)
+
+| Workstream | Board | Executive Management | Domain Lead | Finance | Legal and Compliance |
+|---|---|---|---|---|---|
+(4 to 5 rows with the workstreams of this paper; cells are A, R, C or I)
+
+## 6. {h[5]}
+
+### Execution Risks
+
+| # | Risk | Board Impact | Likelihood | Board-Level Response |
+|---|---|---|---|---|
+(4 rows)
+
+**Recommendation:** (one paragraph: the one decision that starts the work, who carries it, and by when)
+"""
+
+
+def split(text: str) -> Dict[str, str]:
+    """Section key -> its text, tidied."""
+    found = numbered_sections(text)
+    out = {}
+    for n, key in enumerate(KEYS, 1):
+        body = tidy(found.get(n) or '').strip()
+        if body:
+            out[key] = body
+    return out
+
+
+def problems(sections: Dict[str, str], lang: str) -> Dict[str, str]:
+    """Section -> why it cannot be used as written."""
+    code, out = lang_of(lang), {}
+    for key in KEYS:
+        body = str(sections.get(key) or '')
+        letters = len(re.findall(r'[A-Za-z\u0600-\u06FF]', body)) or 1
+        arabic = len(re.findall(r'[\u0600-\u06FF]', body)) / letters
+        if len(body) < 150:
+            out[key] = 'missing'
+        elif looks_cut_off(body):
+            out[key] = 'cut off'
+        elif (arabic < .6) if code == 'ar' else (arabic > .05):
+            out[key] = 'not in the language of the document'
+        else:
+            for words, least in _NEEDED[code].get(key, ()):
+                n = _rows(body, words)
+                if n < least:
+                    out[key] = f'table "{words}" has {n} of {least} rows'
+                    break
+    return out
+
+
+def section_prompt(base: str, number: int, why: str, lang: str) -> str:
+    if lang_of(lang) == 'ar':
+        return (f'{base}\n\nالمطلوب الآن: القسم {number} وحده، كاملاً بعنوانه وجداوله. '
+                f'لم تصلح إجابة سابقة له ({why}).')
+    return (f'{base}\n\nNOW: write only section {number}, complete with its '
+            f'heading and tables. An earlier answer could not be used ({why}).')

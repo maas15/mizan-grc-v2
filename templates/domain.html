@@ -27,7 +27,7 @@
     </aside>
     <main class="main-content">
         <header class="domain-header">
-            <h1>{{ domain_name }}</h1>
+            <h1>{{ domain_label(domain_name, lang) }}</h1>
             <div class="usage-limits-bar">
                 <div class="usage-item"><span class="usage-label">{{ 'استراتيجية' if is_rtl else 'Strategy' }}</span><span class="usage-count {{ 'limit-reached' if usage_info.strategies.remaining == 0 else '' }}" id="usage-strategies">{{ usage_info.strategies.used }}/{{ usage_info.strategies.limit }}</span></div>
                 <div class="usage-item"><span class="usage-label">{{ 'سياسات' if is_rtl else 'Policies' }}</span><span class="usage-count {{ 'limit-reached' if usage_info.policies.remaining == 0 else '' }}" id="usage-policies">{{ usage_info.policies.used }}/{{ usage_info.policies.limit }}</span></div>
@@ -296,7 +296,7 @@
         <div class="tab-content hidden" id="register-tab">
             <div class="erm-workspace">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.5rem;flex-wrap:wrap;gap:0.75rem;">
-                    <h3 style="margin:0;"><i class="fas fa-th-list"></i> {% if is_rtl %}سجل المخاطر{% else %}Risk Register{% endif %} <span id="risk-domain-label" style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;">— {{ domain_name }}</span></h3>
+                    <h3 style="margin:0;"><i class="fas fa-th-list"></i> {% if is_rtl %}سجل المخاطر{% else %}Risk Register{% endif %} <span id="risk-domain-label" style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;">— {{ domain_label(domain_name, lang) }}</span></h3>
                     <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
                         <button class="btn btn-primary" onclick="openAddRiskModal()"><i class="fas fa-plus"></i> {% if is_rtl %}إضافة خطر{% else %}Add Risk{% endif %}</button>
                         <button class="btn btn-info" onclick="toggleHeatMap()"><i class="fas fa-fire"></i> {% if is_rtl %}خريطة الحرارة{% else %}Heat Map{% endif %}</button>
@@ -335,7 +335,7 @@
         <div class="tab-content hidden" id="tasks-tab">
             <div style="margin-bottom:1.5rem;">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
-                    <h3 style="margin:0;"><i class="fas fa-tasks"></i> {% if is_rtl %}إدارة المهام{% else %}Tasks Management{% endif %} <span style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;">— {{ domain_name }}</span></h3>
+                    <h3 style="margin:0;"><i class="fas fa-tasks"></i> {% if is_rtl %}إدارة المهام{% else %}Tasks Management{% endif %} <span style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;">— {{ domain_label(domain_name, lang) }}</span></h3>
                 </div>
                 <div id="tasks-stats-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.75rem;margin-top:1rem;"></div>
             </div>
@@ -1681,6 +1681,10 @@ function _onStrategyResult(result){
                     'vision' : (Object.keys(strategyData)[0] || 'vision');
     var _sectionKeys = Object.keys(strategyData);
     var _rendered = false;
+    /* a board summary has no environment section: no empty tab for it */
+    document.querySelectorAll('.output-tab[data-section]').forEach(function(t){
+      t.style.display = strategyData[t.dataset.section] ? '' : 'none';
+    });
     /* Tier 1 */
     _rendered = _tryRenderKey(_startKey, true);
     /* Tier 2 */
@@ -1727,11 +1731,11 @@ function _onStrategyResult(result){
       var _tb2=document.getElementById('btn-traceability'); if(_tb2)_tb2.style.display='';
     }
   } else {
-    var _diag = result.error || (
-      'saved_preview_content_missing:strategy_id='+(result.strategy_id||result.id||'none')+
-      ';domain='+(result.domain||currentDomain||'none')+
-      ';lang='+(result.language||lang||'none'));
-    Toast.error(_diag);
+    var _known = result.error && result.error.indexOf('saved_preview_content_missing') !== 0;
+    if(!_known) console.error('[STRATEGY-UI]', result.error || 'no saved content', result.strategy_id || result.id);
+    Toast.error(_known ? result.error : (isRtl
+      ? 'اكتمل التوليد لكن الوثيقة لم تُحفظ. أعد التوليد.'
+      : 'Generation finished but the document was not saved. Please generate it again.'));
   }
   hideLoading();
 }
@@ -3372,8 +3376,8 @@ function renderDiagnosticResult(d) {
     +(gaps?'<div class="diag-section"><strong><i class="fas fa-exclamation-circle"></i> '+(isRtl?'الفجوات الرئيسية':'Key Gaps')+'</strong><ul>'+gaps+'</ul></div>':'')
     +(unknowns?'<div class="diag-section"><strong><i class="fas fa-question-circle"></i> '+(isRtl?'معلومات ناقصة يلزم توفيرها':'Key Unknowns')+'</strong><ul>'+unknowns+'</ul></div>':'')
     +'<div class="diag-actions-inline">'
-    +'<button class="btn btn-primary btn-sm" onclick="document.getElementById(\'strategy-form\').dispatchEvent(new Event(\'submit\',{bubbles:true}))"><i class="fas fa-magic"></i> '+(isRtl?'توليد الاستراتيجية':'Generate Strategy')+'</button>'
-    +'<button class="btn btn-ghost btn-sm" onclick="generateHandoffPack()"><i class="fas fa-briefcase"></i> '+(isRtl?'حزمة تسليم':'Handoff Pack')+'</button>'
+    +'<button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById(\'strategy-form\').dispatchEvent(new Event(\'submit\',{bubbles:true}))"><i class="fas fa-magic"></i> '+(isRtl?'توليد الاستراتيجية':'Generate Strategy')+'</button>'
+    +'<button type="button" class="btn btn-ghost btn-sm" onclick="generateHandoffPack()"><i class="fas fa-briefcase"></i> '+(isRtl?'حزمة تسليم':'Handoff Pack')+'</button>'
     +'</div>';
   Toast.success(isRtl?'اكتمل التشخيص':'Diagnostic complete');
 }
@@ -3719,13 +3723,13 @@ function _updateArtifactStateFromReview(docType, docId, score, recommendation){
 
 /* ── Artifact Status Model ───────────────────────────────────────────────── */
 var _artifactStates = {
-  draft:               {label:'Draft',                        icon:'📝', color:'#94a3b8'},
-  reviewed:            {label:'Reviewed — Promote to Export', icon:'🔍', color:'#f59e0b'},
-  publishable:         {label:'Publishable',                  icon:'✅', color:'#10b981'},
-  final:               {label:'Final',                        icon:'🏆', color:'#059669'},
-  rejected:            {label:'Rejected',                     icon:'❌', color:'#ef4444'},
-  requires_consultant: {label:'Needs Consultant',             icon:'👤', color:'#f59e0b'},
-  requires_evidence:   {label:'Needs Evidence',               icon:'❓', color:'#8b5cf6'},
+  draft:               {label:'Draft', ar:'مسودة',                        icon:'📝', color:'#94a3b8'},
+  reviewed:            {label:'Reviewed — Promote to Export', ar:'مُراجَعة، وتحتاج إلى اعتماد للتصدير', icon:'🔍', color:'#f59e0b'},
+  publishable:         {label:'Publishable', ar:'معتمدة للنشر',                  icon:'✅', color:'#10b981'},
+  final:               {label:'Final', ar:'نهائية',                        icon:'🏆', color:'#059669'},
+  rejected:            {label:'Rejected', ar:'مرفوضة',                     icon:'❌', color:'#ef4444'},
+  requires_consultant: {label:'Needs Consultant', ar:'تحتاج إلى مستشار',             icon:'👤', color:'#f59e0b'},
+  requires_evidence:   {label:'Needs Evidence', ar:'تحتاج إلى أدلة',               icon:'❓', color:'#8b5cf6'},
 };
 
 function renderArtifactStatusBar(status){
@@ -3739,7 +3743,7 @@ function renderArtifactStatusBar(status){
   bar.style.borderColor = st.color;
   if(icon) icon.textContent = st.icon + ' ';
   if(lbl){
-    lbl.textContent = isRtl ? status : st.label;
+    lbl.textContent = isRtl ? st.ar : st.label;
     lbl.style.color = st.color;
   }
   if(fin) fin.style.display = (status === 'publishable') ? '' : 'none';
