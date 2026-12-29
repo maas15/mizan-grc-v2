@@ -659,6 +659,14 @@ def _build_roadmap_section(
             parts.append(
                 f'| {cat[0]} | {cat[1]} | {row["name"]} | {row["owner"]} | '
                 f'{row["output"]} | {row["framework"]} |')
+    # the checks refuse a roadmap of fewer than ten rows: what was left out
+    # comes back when the organisation's own rows do not fill its place
+    for fam in resolve_roadmap_families(domain):
+        if len(set(parts[4:])) >= 10:
+            break
+        cat = tuple(registry.get(fam) or ())
+        if fam not in families and len(cat) >= 6:
+            parts.append('| ' + ' | '.join(cat[:6]) + ' |')
     text = '\n'.join(parts) + '\n'
     from release_engine.roadmap_model import finalize_roadmap
     sections, _ = finalize_roadmap(

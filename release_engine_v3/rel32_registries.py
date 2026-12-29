@@ -509,10 +509,10 @@ _OPTIONAL_ROADMAP = {
         'automation': (r'أتمتة|يدوي|ورقي|automat|manual|paper', ''),
     },
     'data': {
-        'privacy_pdpl': (r'خصوصية|شخصية|privacy|PDPL', r'PDPL|personal\s+data'),
-        'consent_rights': (r'موافق|حقوق\s+أصحاب|consent', r'PDPL|personal\s+data'),
+        'privacy_pdpl': (r'خصوصية|شخصية|privacy|PDPL', r'PDPL|GDPR|27701|personal\s+data'),
+        'consent_rights': (r'موافق|حقوق\s+أصحاب|consent', r'PDPL|GDPR|27701|personal\s+data'),
         'data_breach_notification': (
-            r'تسرب|تسريب|خرق|انتهاك|breach|leak', r'PDPL|personal\s+data'),
+            r'تسرب|تسريب|خرق|انتهاك|breach|leak', r'PDPL|GDPR|27701|personal\s+data'),
     },
 }
 

@@ -101,6 +101,14 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(required_roadmap_families('erm'),
                          resolve_roadmap_families('erm'))
 
+    def test_never_fewer_than_ten_rows(self):
+        from release_engine_v3.rel32_compiler import _build_roadmap_section
+        for domain, selected in (('data', ['NDMO']), ('dt', ['DGA']), ('erm', ['ISO 31000'])):
+            _text, rows = _build_roadmap_section(
+                '', lang='ar', domain=domain,
+                backend={'selected_frameworks': selected}, org_gaps=())
+            self.assertGreaterEqual(len(rows), 10, domain)
+
 
 class Words(unittest.TestCase):
     def test_two_words_stay_two(self):
