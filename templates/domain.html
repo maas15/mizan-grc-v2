@@ -1421,6 +1421,9 @@ function updateStrategyProgressFromPoll(s){
     ? (s.stage_label_ar || s.stage_label_en || s.stage || '')
     : (s.stage_label_en || s.stage_label_ar || s.stage || '');
   if(pct !== null){
+    // each call to the model starts its own estimate: never show less than before
+    pct = Math.max(pct, window._strategyShownPct || 0);
+    window._strategyShownPct = pct;
     _strategyProgressBackendDriven = true;
     if(_strategyProgressTimer){
       clearTimeout(_strategyProgressTimer);
@@ -1879,6 +1882,7 @@ try{
   }
   /* Start progress animation */
   _strategyProgressBackendDriven = false;
+  window._strategyShownPct = 0;
   startStrategyProgressAnimation();
   /* ── Poll strategy-status until done ──────────────────────────────────────
      PR-5B.8B Section D: stall-aware polling. Backend now publishes per-stage

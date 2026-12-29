@@ -148,14 +148,50 @@ def kpi_assessment_guides_present(kpis_text: str) -> bool:
     return False
 
 
+# A family found from one shared word («بيانات التدريب» is not staff awareness,
+# «جرد النماذج» is not data classification) explains only the indicators that
+# are really about its subject.
+_ABOUT = {
+    'awareness_phishing': r'توعي|وعي|تصيد|phish|aware',
+    'data_classification': r'تصنيف|classif',
+    'encryption': r'تشفير|encrypt',
+    'encryption_coverage': r'تشفير|encrypt',
+    'dlp': r'DLP|تسر[ّ]?ب|تسريب|leak|loss',
+    'dlp_coverage': r'DLP|تسر[ّ]?ب|تسريب|leak|loss',
+    'backup_dr': r'نسخ|استعادة|تعاف|backup|restor|recover',
+    'backup_restore': r'نسخ|استعادة|تعاف|backup|restor|recover',
+    'third_party_risk': r'مورد|موردي|ثالث|vendor|supplier|third',
+    'vulnerability_sla': r'ثغر|تصحيح|vulnerab|patch',
+}
+
+
+def _defaults_for_row(row: Dict[str, str], lang: str) -> Dict[str, str]:
+    """How this indicator is assessed, with its own target in the result."""
+    fam, name = row.get('family') or '', row.get('name') or ''
+    about = _ABOUT.get(fam)
+    if about and not re.search(about, name, re.I):
+        fam = ''
+    out = dict(_defaults_for_family(fam, lang))
+    limit = re.search(r'[≥≤<>]\s*\d+(?:[.,]\d+)?\s*(?:%|دقيقة|ساعات|ساعة)?',
+                      out['interpret'])
+    if limit:
+        # the catalogue's threshold must not contradict the stated target
+        target = str(row.get('target') or '').strip()
+        if re.search(r'\d', target) and len(target) <= 25:
+            out['interpret'] = out['interpret'].replace(
+                limit.group(0), target + ' ').replace('  ', ' ')
+        else:
+            out['interpret'] = _defaults_for_family('', lang)['interpret']
+    return out
+
+
 def _defaults_for_family(fam: str, lang: str) -> Dict[str, str]:
     spec = dict(_KPI_ASSESSMENT_DEFAULTS.get(fam) or _GENERIC_DEFAULTS)
     if lang != 'ar':
         return {
-            'method': spec.get('method_en', spec.get('method_ar', '')),
-            'evidence': spec.get('evidence_en', spec.get('evidence_ar', '')),
-            'interpret': spec.get(
-                'interpret_en', spec.get('interpret_ar', '')),
+            # never Arabic text in an English document
+            k: spec.get(f'{k}_en') or _GENERIC_DEFAULTS[f'{k}_en']
+            for k in ('method', 'evidence', 'interpret')
         }
     return {
         'method': spec.get('method_ar', ''),
@@ -247,14 +283,13 @@ def _build_consolidated_guides_table(
             'Frequency | Owner | Target | Evidence Required | '
             'Result Interpretation |')
     parts.append('|---|---|---|---|---|---|---|---|---|')
-    seen_fams: Set[str] = set()
+    # one line per indicator: two indicators of one family are both explained
+    seen: Set[str] = set()
     for row in rows:
-        fam = row.get('family') or ''
-        if fam and fam in seen_fams:
+        if row['name'] in seen:
             continue
-        if fam:
-            seen_fams.add(fam)
-        defs = _defaults_for_family(fam, lang)
+        seen.add(row['name'])
+        defs = _defaults_for_row(row, lang)
         parts.append(
             f'| {row["name"]} | {defs["method"]} | {row["formula"]} | '
             f'{row["source"]} | {row["frequency"]} | {row["owner"]} | '
@@ -273,7 +308,7 @@ def _build_per_kpi_guide_blocks(
             parts.append(
                 '| الخطوة | الإجراء | الأداة/النظام | المسؤول | المخرج |')
             parts.append('|---|---|---|---|---|')
-            defs = _defaults_for_family(row.get('family') or '', lang)
+            defs = _defaults_for_row(row, lang)
             parts.append(
                 f'| 1 | {defs["method"]} | {row["source"]} | '
                 f'{row["owner"]} | {defs["evidence"]} |')
@@ -288,7 +323,7 @@ def _build_per_kpi_guide_blocks(
             parts.append(
                 '| Step | Action | Tool/System | Owner | Output |')
             parts.append('|---|---|---|---|---|')
-            defs = _defaults_for_family(row.get('family') or '', lang)
+            defs = _defaults_for_row(row, lang)
             parts.append(
                 f'| 1 | {defs["method"]} | {row["source"]} | '
                 f'{row["owner"]} | {defs["evidence"]} |')

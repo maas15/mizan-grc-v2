@@ -161,6 +161,17 @@ def _catalogue_steps(family: str, action: str, owner: str,
             for s in raw]
 
 
+def _closing_steps(action: str, name: str, owner: str
+                   ) -> List[Dict[str, str]]:
+    """Guide of a gap that came without steps: do, apply, prove, close."""
+    return [dict(zip(('action', 'owner', 'timeframe', 'output'), s)) for s in (
+        (action, owner, '1-4 أشهر', 'خطة ومخرجات معتمدة'),
+        ('التطبيق على النطاق الذي ظهرت فيه الفجوة وتدريب المعنيين', owner,
+         '4-8 أشهر', 'سجل تطبيق وتدريب'),
+        ('قياس النتيجة ومعالجة الملاحظات واعتماد الإغلاق', owner,
+         '8-12 شهراً', f'إغلاق فجوة {name}'))]
+
+
 def repeats_catalogue(name: str, challenges: str, domain: str = 'cyber'
                       ) -> bool:
     """True when the catalogue roadmap already has the initiative that closes
@@ -340,11 +351,10 @@ def merge_generated_gaps(
             'priority': _PRIORITY_AR[row['priority']],
             'status': 'مفتوحة', 'family': fams[0] if fams else '',
             'framework': spec.get('framework', ''),
-            'steps': steps or [{
-                'action': spec.get('treatment')
+            'steps': steps or _closing_steps(
+                spec.get('treatment')
                 or f'إعداد وتنفيذ خطة معالجة فجوة «{row["name"]}»',
-                'owner': owner, 'timeframe': '6-12 شهراً',
-                'output': f'إغلاق فجوة {row["name"]}'}],
+                row['name'], owner),
             'specific': True})
     for fam in order:
         if fam in covered:
@@ -361,9 +371,7 @@ def merge_generated_gaps(
             'name': spec['gap_label'], 'description': spec['description'],
             'priority': spec['priority'], 'status': spec['status'],
             'family': fam, 'framework': spec['framework'],
-            'steps': steps or [{
-                'action': spec['treatment'], 'owner': spec['owner'],
-                'timeframe': '6-12 شهراً',
-                'output': f'إغلاق فجوة {spec["gap_label"]}'}],
+            'steps': steps or _closing_steps(
+                spec['treatment'], spec['gap_label'], spec['owner']),
             'specific': False})
     return out

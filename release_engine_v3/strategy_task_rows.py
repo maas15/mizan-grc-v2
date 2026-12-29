@@ -94,9 +94,20 @@ def _usable(name: str) -> bool:
     return len(name) >= 3 and not name.startswith('[')
 
 
+_LABEL_AR = {'Owner': 'المسؤول', 'Timeline': 'الإطار الزمني',
+             'Timeframe': 'الإطار الزمني', 'Deliverable': 'المخرج',
+             'Target': 'المستهدف', 'Formula': 'صيغة الاحتساب',
+             'Frequency': 'التكرار', 'Steps': 'الخطوات'}
+# The pillar and roadmap rows that close a gap of the organisation repeat the
+# gap's own task, which carries the owner and the steps.
+_CLOSES_A_GAP = re.compile(r'^(?:معالجة\s+فجوة\s*«|إغلاق\s+فجوة\s*:)')
+
+
 def _task(title: str, lines: Sequence[Tuple[str, str]], priority: str,
           owner: str) -> Dict[str, str]:
-    desc = '\n'.join(f'{k}: {v}' if k else v for k, v in lines if v)
+    ar = bool(re.search('[\u0600-\u06ff]', title))
+    desc = '\n'.join(f'{_LABEL_AR.get(k, k) if ar else k}: {v}' if k else v
+                     for k, v in lines if v)
     return {'title': title[:200], 'description': desc[:500],
             'priority': priority, 'owner': owner[:100]}
 
@@ -133,15 +144,33 @@ def kpi_tasks(text: str) -> List[Dict[str, str]]:
     return []
 
 
+def _gap_steps(text: str) -> Dict[str, List[Dict[str, str]]]:
+    if not re.search('[\u0600-\u06ff]', text or ''):
+        return {}
+    from release_engine_v3.generated_gaps import parse_generated_gaps
+    return {g['name']: g['steps'] for g in parse_generated_gaps(text)}
+
+
 def gap_tasks(text: str) -> List[Dict[str, str]]:
     for _h, hdr, rows in _tables(text):
         i_gap, i_prio = _col(hdr, _GAP), _col(hdr, _PRIORITY)
         if i_gap < 0 or i_prio < 0:
             continue
-        return _unique([
-            _task(_get(r, i_gap), (('', _get(r, _col(hdr, _DESCRIPTION))),),
-                  _PRIORITY_VALUES.get(_get(r, i_prio).lower(), 'medium'), '')
-            for r in rows if _usable(_get(r, i_gap))])
+        guides = _gap_steps(text)
+        out = []
+        for r in rows:
+            name = _get(r, i_gap)
+            if not _usable(name):
+                continue
+            steps = guides.get(re.sub(r'[*_`]', '', name).strip()) or ()
+            owner = next((s['owner'] for s in steps if s['owner']), '')
+            out.append(_task(name, (
+                ('', _get(r, _col(hdr, _DESCRIPTION))[:300]),
+                ('Owner', owner),
+                ('Steps', '، ثم '.join(s['action'] for s in steps[:3]))),
+                _PRIORITY_VALUES.get(_get(r, i_prio).lower(), 'medium'),
+                owner))
+        return _unique(out)
     return []
 
 
@@ -160,7 +189,7 @@ def roadmap_tasks(text: str) -> List[Dict[str, str]]:
         for r in rows:
             name, period = _get(r, i_act), _get(r, i_time)
             owner = _get(r, _col(hdr, _OWNER))
-            if _usable(name):
+            if _usable(name) and not _CLOSES_A_GAP.match(name):
                 first = _starts_first(_get(r, _col(hdr, _PHASE)), period)
                 out.append(_task(name, (
                     ('Owner', owner), ('Timeline', period),
@@ -178,7 +207,7 @@ def initiative_tasks(text: str) -> List[Dict[str, str]]:
         pillar = _PILLAR_PREFIX_RE.sub('', heading)
         for r in rows:
             name, desc = _get(r, i_name), _get(r, i_desc)
-            if _usable(name):
+            if _usable(name) and not _CLOSES_A_GAP.match(name):
                 out.append(_task(
                     f'{pillar}: {name}' if pillar else name,
                     (('', desc),

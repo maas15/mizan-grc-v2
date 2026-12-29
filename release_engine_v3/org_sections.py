@@ -102,6 +102,10 @@ def _cut(text: object, limit: int) -> str:
     s = re.sub(r'\s+', ' ', str(text or '')).replace('|', '/').strip(' .،؛')
     if len(s) <= limit:
         return s
+    bare = re.sub(r'\s*\([^()]*\)', '', s)  # an aside goes before the point
+    if len(bare) <= limit:
+        return bare.strip(' .،؛')
+    s = bare
     head = s[:limit]
     at = max(head.rfind('، '), head.rfind('؛ '), head.rfind('. '))
     if at <= limit // 2:
@@ -110,7 +114,25 @@ def _cut(text: object, limit: int) -> str:
         joints = [m.start() for m in _JOINT.finditer(head)
                   if m.start() > limit // 2]
         at = joints[-1] if joints else head.rfind(' ')
-    return head[:at].rstrip(' .،؛')
+    out = head[:at].rstrip(' .،؛')
+    if out.count('(') > out.count(')'):
+        out = out[:out.rfind('(')].rstrip(' .،؛')
+    while _DANGLING.search(out):
+        out = _DANGLING.sub('', out).rstrip(' .،؛')
+    return out
+
+
+# a cut text does not end on a word that announces what was cut
+_DANGLING = re.compile(
+    r'\s(?:دون|بدون|غير|أن|إن|أنّ|مما|مثل|بما|حيث|لكن|أو|إلا|قد|لا|لم|بين|حتى'
+    r'|عند|بعد|قبل|كما|وفق|حسب|ضمن|في|من|على|مع|عبر|إلى|عن|لدى|التي|الذي|ثم)$')
+
+
+def _clause(text: object, limit: int) -> str:
+    """The first whole clause of ``text`` within ``limit``, or nothing."""
+    s = re.sub(r'\s*\([^()]*\)', '', re.sub(r'\s+', ' ', str(text or '')))
+    first = re.split(r'[،؛.]\s', s.replace('|', '/') + ' ')[0].strip(' .،؛')
+    return first if len(first) <= limit else ''
 
 
 def objective_family(name: str, gap_family: str = '') -> str:
@@ -205,7 +227,7 @@ def pillar_rows(catalogue: Sequence[Sequence[Sequence[str]]],
                 if len(what) + len(then) <= 110:
                     what += '، ثم ' + then
             if len(what.split()) < 8:
-                why = _cut(g.description, 65)
+                why = _clause(g.description, 95)
                 what += (f'، لمعالجة: {why}' if why else '')
             if len(what.split()) < 8:
                 what += '، مع متابعة التنفيذ وتوثيق النتائج دورياً'

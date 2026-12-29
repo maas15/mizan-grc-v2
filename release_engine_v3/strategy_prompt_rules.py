@@ -45,3 +45,59 @@ def must_haves(lang: str, topics: Topics, no_structure: bool = False) -> str:
             'words, where it concerns the organisation: in the gaps, pillars, '
             'roadmap or KPIs.')
     return '\n'.join(lines)
+
+
+# The provider stops an answer at about 8,000 tokens; a whole Arabic strategy
+# is three times that. Asked for in one go it ended inside the gap section and
+# every later section was rebuilt by a call of its own, one after the other,
+# without the prompt that describes the organisation. These parts are asked
+# for side by side, each with the full prompt.
+PARTS: Tuple[Tuple[str, ...], ...] = (
+    ('vision', 'pillars', 'environment'),
+    ('gaps',),
+    ('roadmap', 'kpis'),
+    ('confidence',),
+)
+_ORDER = ('vision', 'pillars', 'environment', 'gaps', 'roadmap', 'kpis',
+          'confidence')
+
+
+def part_prompt(prompt: str, keys: Sequence[str], lang: str) -> str:
+    """``prompt`` with the request to write only the sections ``keys``."""
+    numbers = [str(_ORDER.index(k) + 1) for k in keys]
+    if lang == 'ar':
+        which = ' و'.join(numbers)
+        return (f'{prompt}\n\nالمطلوب الآن: اكتب من هذه الوثيقة القسم {which} فقط'
+                if len(numbers) == 1 else
+                f'{prompt}\n\nالمطلوب الآن: اكتب من هذه الوثيقة الأقسام {which} فقط'
+                ) + ('، بعناوينها وأرقامها وجداولها كما وردت أعلاه، وبينها [SECTION]. '
+                     'تُكتب بقية الأقسام في طلب آخر، فلا تكتبها ولا تلخصها. '
+                     'استخدم أسماء الفجوات كما وردت في جدول النتائج التشخيصية.')
+    which = ' and '.join(numbers)
+    word = 'section' if len(numbers) == 1 else 'sections'
+    return (f'{prompt}\n\nNOW: write only {word} {which} of this document, with '
+            'the headings, numbers and tables given above and [SECTION] between '
+            'them. The other sections are written by another request: neither '
+            'write nor summarise them. Use the gap names exactly as they stand '
+            'in the diagnostic table.')
+
+
+def join_parts(answers: Sequence[Tuple[Sequence[str], str]], section_of) -> str:
+    """One document from the parts. A section that a part was not asked for is
+    left out; ``section_of`` names the section of a heading line."""
+    import re
+    found = {}
+    for keys, text in answers:
+        chunks = re.split(r'(?m)^\s*\[SECTION\]\s*$|(?=^##[ \t]+(?!#))',
+                          str(text or ''), flags=re.MULTILINE)
+        current = None
+        for chunk in chunks:
+            if not (chunk or '').strip():
+                continue
+            key = section_of(chunk.strip().split('\n', 1)[0])
+            if key:
+                current = key
+            if current in keys and (key or current in found):
+                found[current] = (found.get(current, '') + '\n\n'
+                                  + chunk.strip()).strip()
+    return '\n\n[SECTION]\n\n'.join(found[k] for k in _ORDER if k in found)

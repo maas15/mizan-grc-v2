@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 _EMPTY = ('', '—', '-', '–', 'n/a', 'na', 'tbd', 'غير محدد')
 _MAX_EXTRA_ROWS = 6
+_OWN_FIRST_DOMAINS = ('ai', 'data', 'dt', 'global', 'erm')
 
 _HEADER_KEYS = {
     'name': ('وصف المؤشر', 'المؤشر', 'indicator', 'kpi description', 'kpi',
@@ -51,7 +52,9 @@ def _usable(value: object) -> bool:
 
 def _usable_target(value: object) -> bool:
     v = str(value or '').strip()
-    return _usable(v) and bool(re.search(r'\d', v)) and len(v) <= 80
+    # a row whose cells moved one column has its formula in the target
+    return (_usable(v) and bool(re.search(r'\d', v)) and len(v) <= 80
+            and not re.search(r'[÷×]', v))
 
 
 def _contradicts(row: Dict[str, str], family: str) -> bool:
@@ -143,6 +146,7 @@ def merge_generated_kpis(
         order: Sequence[str],
         *,
         default_owner: str = '',
+        domain: str = '',
 ) -> Optional[List[Dict[str, str]]]:
     """Rows for the compiled KPI table, or ``None`` when ``text`` has no
     usable KPI table (the caller then writes the catalogue as before)."""
@@ -163,7 +167,8 @@ def merge_generated_kpis(
             or kf, kf)
     by_family: Dict[str, Dict[str, str]] = {}
     extras: List[Dict[str, str]] = []
-    for row in incoming:
+    for at, row in enumerate(incoming):
+        row['_at'] = at
         fam = ''
         for kf in order:
             if registry[kf].get('label_ar', '') == row.get('name', ''):
@@ -175,12 +180,17 @@ def merge_generated_kpis(
         if _contradicts(row, fam):
             continue
         if fam in registry:
+            if fam in by_family and domain in _OWN_FIRST_DOMAINS:
+                extras.append(dict(row, family=fam))
             by_family.setdefault(fam, row)
         else:
             row = dict(row)
             row['family'] = fam
             extras.append(row)
     out: List[Dict[str, str]] = []
+    own = _own_rows(extras, by_family, registry, domain, default_owner)
+    if own:
+        return _own_first(own, registry, order, domain, default_owner)
     for fam in order:
         reg = registry[fam]
         row = by_family.get(fam) or {}
@@ -231,4 +241,86 @@ def merge_generated_kpis(
         kept += 1
     for row in out:
         row['name'] = _name_with_target_period(row['name'], row['target'])
+    return out
+
+
+# ── The organisation's own indicators (every domain but cyber) ─────────────
+_MAX_OWN = 8
+_MAX_ROWS = 12
+_COMMON = {'نسبة', 'معدل', 'مستوى', 'متوسط', 'عدد', 'قياس', 'مؤشر', 'درجة',
+           'اكتمال', 'تنفيذ', 'خلال', 'نموذج', 'نماذج', 'بيانات', 'خدمات',
+           'رقمية', 'رقمي', 'ذكاء', 'اصطناعي', 'مخاطر', 'حرجة', 'عالية'}
+
+
+def _words(name: str) -> set:
+    out = set()
+    for w in re.findall(r'[\u0621-\u064A]{3,}|[A-Za-z]{3,}',
+                        re.sub(r'[\u064b-\u0652]', '', name)):
+        w = re.sub(r'^(?:و|ب|ل|ف)?(?:ال|لل)', '', w)
+        if w and w not in _COMMON:
+            out.add(re.sub(r'(?:ات|ين|ون|ة|ي)$', '', w))
+    return out
+
+
+def _same_subject(a: str, b: str, domain: str) -> bool:
+    """Two indicators measure one subject: same catalogue family, or the
+    shorter name's own words are mostly in the longer one."""
+    from release_engine_v3.domain_subjects import SUBJECTS, families_of
+    if domain in SUBJECTS:
+        fa, fb = families_of(a, domain), families_of(b, domain)
+        if fa and fa == fb:
+            return True
+    wa, wb = _words(a), _words(b)
+    small = min(len(wa), len(wb))
+    return bool(small) and len(wa & wb) / small >= 0.6
+
+
+def _own_rows(extras, by_family, registry, domain, default_owner):
+    """Usable indicators of ``text`` that are not catalogue rows."""
+    from release_engine_v3.domain_subjects import SUBJECTS
+    if domain not in SUBJECTS:
+        return []
+    labels = {r.get('label_ar', '') for r in registry.values()}
+    rows = [r for r in list(by_family.values()) + list(extras)
+            if r.get('name', '') not in labels]
+    rows.sort(key=lambda r: r.get('_at', 0))
+    out: List[Dict[str, str]] = []
+    for row in rows:
+        name = str(row.get('name') or '').strip()
+        if (not _usable_target(row.get('target'))
+                or not _usable_formula(row.get('formula'), name)
+                or any(o['name'] == name for o in out)):
+            continue
+        freq = row.get('frequency') if _usable(row.get('frequency')) \
+            else 'ربع سنوي'
+        owner = row.get('owner') if _usable(row.get('owner')) \
+            and row.get('owner') != freq else default_owner
+        name = _name_with_target_period(name, row['target'])
+        out.append({'name': name,
+                    'kpi_type': _kpi_type(name, row.get('kpi_type', '')),
+                    'target': row['target'], 'formula': row['formula'],
+                    'source': row.get('source')
+                    if _usable(row.get('source')) else 'سجلات الجهة المالكة',
+                    'frequency': freq, 'owner': owner,
+                    'family': row.get('family', '')})
+    return out[:_MAX_OWN]
+
+
+def _own_first(own, registry, order, domain, default_owner):
+    """The organisation's indicators, then the catalogue subjects they do not
+    measure, up to a table that can still be followed."""
+    out = list(own)
+    for fam in order:
+        reg = registry[fam]
+        if len(out) >= _MAX_ROWS:
+            break
+        if any(_same_subject(o['name'], reg['label_ar'], domain) for o in own):
+            continue
+        out.append({
+            'name': reg['label_ar'], 'kpi_type': _kpi_type(
+                reg['label_ar'], reg.get('kpi_type', 'KPI')),
+            'target': reg['target'], 'formula': reg['formula'],
+            'source': reg['source'],
+            'frequency': reg.get('frequency') or 'شهري',
+            'owner': reg.get('owner') or default_owner, 'family': fam})
     return out

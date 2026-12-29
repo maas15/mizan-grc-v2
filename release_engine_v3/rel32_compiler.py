@@ -713,7 +713,8 @@ def _build_kpis_section(
             from release_engine_v3.generated_kpis import merge_generated_kpis
             _merged = merge_generated_kpis(
                 ai_kpis, kpi_registry, order,
-                default_owner=_domain_default_owner.get(dcode, ''))
+                default_owner=_domain_default_owner.get(dcode, ''),
+                domain=dcode)
         except Exception:  # noqa: BLE001
             _merged = None
     if _merged:
