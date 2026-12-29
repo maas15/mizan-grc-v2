@@ -132,7 +132,11 @@ def verify_saved_pdf(data, content, *, cover=None, retain_cells=False):
                         match_field(expected_value, rows[field][1][0])
                     for col, key in enumerate(('document_type_label','sector','artifact_status')):
                         match_field(cover[key],rows[4][1][col])
-                if not re.fullmatch(r'\d{2} [A-Za-z]+ \d{4}', ' '.join(rows[4][1][-1])):
+                # «29 ديسمبر 2026»: painted right to left, so by parts, not order.
+                parts = sorted(' '.join(rows[4][1][-1]).split(), key=len)
+                numbers = sorted((p for p in parts if p.isdigit()), key=len)
+                if (len(parts) != 3 or len(numbers) != 2 or len(numbers[0]) > 2
+                        or len(numbers[1]) != 4):
                     raise ValueError('Unreadable preparation date')
                 for number,title in enumerate(titles,1):
                     match_field(f'{number}. {title}', rows[5+number][1][0])

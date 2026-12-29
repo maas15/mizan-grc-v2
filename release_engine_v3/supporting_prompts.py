@@ -320,17 +320,22 @@ Write five sections separated by a line holding only [SECTION], with no document
 ## 5. Shared Risks and Success Factors (risk table: # / Risk / Domains affected / Effect / Treatment / Owner, then success factors: # / Factor / Why / Action within 90 days)'''
 
 
-def master_part_prompt(prompt, numbers, lang):
+def handoff_title(lang, org_name=''):
+    name = 'حزمة تسليم' if _ar(lang) else 'Handoff pack'
+    return f'# {name} — {org_name}' if org_name else f'# {name}'
+
+
+def master_part_prompt(prompt, numbers, lang, total=5):
     """``prompt`` with the request to write only the sections ``numbers``."""
     if _ar(lang):
         which = ' و'.join(map(str, numbers))
-        return (f'{prompt}\n\nاكتب الآن من الأقسام الخمسة '
+        return (f'{prompt}\n\nاكتب الآن من أقسام الوثيقة '
                 + (f'القسم {which} فقط' if len(numbers) == 1
                    else f'القسمين {which} فقط')
                 + ' بعنوانه ورقمه. تُكتب بقية الأقسام في طلب آخر، فلا تكتبها.')
     which = ' and '.join(map(str, numbers))
     return (f'{prompt}\n\nNow write only section{"s" * (len(numbers) > 1)} '
-            f'{which} of the five, with heading and number. The others are '
+            f'{which} of the {total}, with heading and number. The others are '
             'written by another request: do not write them.')
 
 

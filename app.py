@@ -2759,6 +2759,7 @@ TRANSLATIONS = {
         "all_domains": "All Domains",
         "strategies": "Strategies",
         "policies": "Policies",
+        "procedures": "Procedures",
         "audits": "Audits",
         "risks": "Risk Analyses",
         "filter_by": "Filter by",
@@ -2964,6 +2965,7 @@ TRANSLATIONS = {
         "all_domains": "جميع المجالات",
         "strategies": "الاستراتيجيات",
         "policies": "السياسات",
+        "procedures": "الإجراءات",
         "audits": "التدقيقات",
         "risks": "تحليلات المخاطر",
         "filter_by": "تصفية حسب",
@@ -11167,6 +11169,8 @@ _GLOSSARY_ERM_TERMS = {'ISO31000', 'COSO_ERM', 'RISK_APPETITE',
                        'RISK_TREATMENT', 'INHERENT_RISK',
                        'RESIDUAL_RISK'}
 _GLOSSARY_STANDARDS_TERMS = {'ISO27001', 'ISO22301'}
+_GLOSSARY_FRAMEWORK_TERMS = {'ECC', 'NDMO', 'PDPL', 'SDAIA', 'DGA', 'ISO31000',
+                             'COSO_ERM', 'ISO27001', 'ISO22301'}
 
 _DOMAIN_GLOSSARY_FORBIDDEN = {
     'cyber':  (_GLOSSARY_DATA_TERMS | _GLOSSARY_AI_TERMS
@@ -13873,7 +13877,8 @@ def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
 def _build_document_control_rows(metadata, lang):
     """Return ``[(label, value)]`` pairs for the document-control table."""
     import datetime as _dt
-    today = _dt.date.today().strftime('%d %B %Y')
+    from release_engine_v3.plain_document import cover_date as _cover_date
+    today = _cover_date(_dt.date.today(), lang)
     org      = (metadata or {}).get('org_name')   or '—'
     sector   = (metadata or {}).get('sector')     or '—'
     domain_raw = (metadata or {}).get('domain')   or ''
@@ -14014,10 +14019,18 @@ def _build_appendices_block(selected_fws_keys, lang, content_sections=None,
         except Exception:  # noqa: BLE001 — defensive
             pass
 
+    # A standard or an authority is not a term of the domain: with frameworks
+    # selected, the glossary names only those the user chose or the text cites.
+    _chosen = re.sub(r'[^A-Z0-9]', '', ' '.join(
+        str(k) for k in (selected_fws_keys or [])).upper())
+
     for ac in domain_baseline:
         if ac in used_set:
             continue
         if ac in forbidden:
+            continue
+        if (_chosen and ac in _GLOSSARY_FRAMEWORK_TERMS
+                and re.sub(r'[^A-Z0-9]', '', ac) not in _chosen):
             continue
         for _ac, _ar, _en in _GLOSSARY_TERMS:
             if _ac == ac:
@@ -18174,6 +18187,16 @@ def api_recommendations():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+_HISTORY_WORDS_AR = {
+    'draft': 'مسودة', 'reviewed': 'مُراجَعة', 'publishable': 'صالحة للنشر',
+    'final': 'نهائية', 'rejected': 'مرفوضة',
+    'requires_consultant': 'تحتاج مستشاراً', 'requires_evidence': 'تحتاج أدلة',
+    'critical': 'حرج', 'high': 'عالٍ', 'medium': 'متوسط', 'low': 'منخفض',
+    'full': 'تدقيق شامل', 'controls': 'تدقيق الضوابط',
+    'compliance': 'تدقيق الامتثال',
+}
+
+
 @app.route('/history')
 @login_required
 def document_history():
@@ -18212,7 +18235,7 @@ def document_history():
     ''', (user_id,)).fetchall()
 
     risks = conn.execute('''
-        SELECT id, domain, asset_name, threat, risk_level, created_at, 'risk' as doc_type,
+        SELECT id, domain, asset_name, threat, risk_level, language, created_at, 'risk' as doc_type,
                artifact_status, publishability_score
         FROM risks WHERE user_id = ? ORDER BY created_at DESC
     ''', (user_id,)).fetchall()
@@ -18296,6 +18319,16 @@ def document_history():
             **_safe_status(r)
         })
     
+    # Stored codes in the words of the page's language
+    _words = _HISTORY_WORDS_AR if lang == 'ar' else {}
+    for d in all_documents:
+        d['subtitle'] = _words.get(str(d['subtitle']).lower(), d['subtitle'])
+        d['status_label'] = _words.get(
+            d['artifact_status'] or 'draft',
+            (d['artifact_status'] or 'draft').replace('_', ' ').title())
+        if d['domain']:
+            d['domain'] = domain_display_name(d['domain'], lang)
+
     # Sort by date descending
     all_documents.sort(key=lambda x: x['created_at'] or '', reverse=True)
     
@@ -18505,6 +18538,10 @@ def api_get_document(doc_type, doc_id):
             'artifact_status':     doc['artifact_status'] if 'artifact_status' in keys else 'draft',
             'publishability_score': doc['publishability_score'] if 'publishability_score' in keys else None,
             'reviewer_notes':      doc['reviewer_notes'] if 'reviewer_notes' in keys else None,
+            # The mode the document was generated in: its export follows the
+            # rule of that mode, wherever the export is started.
+            'generation_mode':     (doc['generation_mode'] if 'generation_mode' in keys
+                                    else None) or 'drafting',
         }
 
     if doc_type == 'strategy':
@@ -18566,7 +18603,7 @@ def api_get_document(doc_type, doc_id):
                 'document_title': doc['document_title'] if 'document_title' in _doc_keys else '',
                 **_status_fields(doc)
             })
-    elif doc_type == 'policy':
+    elif doc_type in ('policy', 'procedure'):
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
             content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
@@ -18584,7 +18621,7 @@ def api_get_document(doc_type, doc_id):
             content = _tidy_plain_document(
                 doc['analysis'], 'risk', doc['domain'],
                 doc['language'] if 'language' in doc.keys() else 'en') if doc['analysis'] else doc['analysis']
-            return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en'})
+            return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en', **_status_fields(doc)})
     
     return jsonify({'success': False, 'error': 'Document not found'}), 404
 
@@ -18603,7 +18640,7 @@ def api_update_document(doc_type, doc_id):
     try:
         if doc_type == 'strategy':
             conn.execute('UPDATE strategies SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
-        elif doc_type == 'policy':
+        elif doc_type in ('policy', 'procedure'):
             conn.execute('UPDATE policies SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
         elif doc_type == 'audit':
             conn.execute('UPDATE audits SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
@@ -18619,6 +18656,7 @@ def api_update_document(doc_type, doc_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/document/<doc_type>/<int:doc_id>', methods=['DELETE'])
 @login_required
 def api_delete_document(doc_type, doc_id):
     """Delete a specific document."""
@@ -18628,6 +18666,7 @@ def api_delete_document(doc_type, doc_id):
     table_map = {
         'strategy': 'strategies',
         'policy': 'policies',
+        'procedure': 'policies',
         'audit': 'audits',
         'risk': 'risks'
     }
@@ -18682,7 +18721,7 @@ def api_share_document(doc_type, doc_id):
                      else strategy_document_title(doc['domain'] or '', doc['language'] or 'en'))
             domain = doc['domain']
             language = doc['language']
-    elif doc_type == 'policy':
+    elif doc_type in ('policy', 'procedure'):
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
             content = doc['content']
@@ -18702,7 +18741,7 @@ def api_share_document(doc_type, doc_id):
             content = doc['analysis']
             title = doc['asset_name'] or 'Risk Analysis'
             domain = doc['domain']
-            language = 'en'
+            language = doc['language'] or 'en'
     
     if not content:
         return jsonify({'success': False, 'error': 'Document not found'}), 404
@@ -79207,7 +79246,10 @@ def api_generate_pdf_async():
     if _rel3611_ctx:
         if _rel3611_ctx.get('strategy_id'):
             _art_id_a = _rel3611_ctx['strategy_id']
-            data['strategy_id'] = _rel3611_ctx['strategy_id']
+            # The number of a policy, audit or risk analysis is not a strategy
+            # number: sent as one, it met whichever strategy carries it.
+            if _art_type_a not in _EXPORT_OWNER_TABLES:
+                data['strategy_id'] = _rel3611_ctx['strategy_id']
             data['artifact_id'] = _rel3611_ctx['strategy_id']
         lang = _rel3611_ctx.get('lang') or lang
     try:
@@ -79448,6 +79490,7 @@ def api_generate_pdf_async():
                       'document_type': _rel33_export_document_type(_art_type_inner),
                       'generation_mode': _gen_mode_inner,
                       'strategy_id': (
+                          None if _art_type_a in _EXPORT_OWNER_TABLES else
                           _export_numeric_sid_pdf or _export_strategy_id_pdf),
                       'risk_id': _export_risk_id_pdf,
                       # PR-5B.8S — forward selected frameworks so the
@@ -79956,7 +79999,7 @@ def _arabic_governance_cover_status(status):
 
     if not status or status == 'draft':
         return 'مسودة'
-    return do_title(status.replace('_', ' '))
+    return _HISTORY_WORDS_AR.get(status) or do_title(status.replace('_', ' '))
 
 
 def _saved_governance_binding(snapshot, cover):
@@ -80095,6 +80138,7 @@ def _saved_strategy_pdf_response(bound, filename):
     if not bound.get('saved_cover'):
         return jsonify(error='Saved PDF cover metadata unavailable'), 422
     cover = dict(bound['saved_cover'])
+    cover['artifact_status'] = _arabic_governance_cover_status(cover['artifact_status'])
     domain = bound['domain_display']
     try:
         _enforce_export_domain_isolation_from_text(
@@ -80228,7 +80272,10 @@ def api_generate_docx_async():
     if _rel3611_ctx:
         if _rel3611_ctx.get('strategy_id'):
             _art_id_a = _rel3611_ctx['strategy_id']
-            data['strategy_id'] = _rel3611_ctx['strategy_id']
+            # The number of a policy, audit or risk analysis is not a strategy
+            # number: sent as one, it met whichever strategy carries it.
+            if _art_type_a not in _EXPORT_OWNER_TABLES:
+                data['strategy_id'] = _rel3611_ctx['strategy_id']
             data['artifact_id'] = _rel3611_ctx['strategy_id']
         lang = _rel3611_ctx.get('lang') or lang
     try:
@@ -80892,6 +80939,39 @@ def _sections_as_viewer(strategy_id, sections):
         return sections
 
 
+_PLAIN_EXPORT_LABELS = {
+    'policy': ('وثيقة سياسة', 'Policy Document'),
+    'procedure': ('وثيقة إجراء', 'Procedure Document'),
+    'audit': ('تقرير التدقيق', 'Audit Report'),
+    'risk': ('تحليل المخاطر', 'Risk Analysis'),
+}
+
+
+def _fill_saved_plain_export_context(data, kind):
+    """The same for a policy, procedure, audit or risk analysis opened from
+    "My documents": without its domain and document type the export took it
+    for a strategy with missing sections and refused it."""
+    try:
+        doc_id = int(data.get('artifact_id') or 0)
+    except (TypeError, ValueError):
+        return data
+    uid = session.get('user_id')
+    if not doc_id or not uid:
+        return data
+    row = get_db().execute(
+        f'SELECT domain, language FROM {_EXPORT_OWNER_TABLES[kind]} '
+        'WHERE id = ? AND user_id = ?', (doc_id, uid)).fetchone()
+    if not row:
+        return data
+    out = dict(data)
+    if not str(out.get('domain') or '').strip() and row['domain']:
+        out['domain'] = row['domain']
+    if not str(out.get('doc_type') or '').strip():
+        ar = str(out.get('language') or row['language'] or '').lower().startswith('ar')
+        out['doc_type'] = _PLAIN_EXPORT_LABELS[kind][0 if ar else 1]
+    return out
+
+
 def _fill_saved_strategy_export_context(data):
     """Complete an export request from the saved strategy it refers to.
 
@@ -80901,7 +80981,10 @@ def _fill_saved_strategy_export_context(data):
     try:
         if not isinstance(data, dict):
             return data
-        if str(data.get('artifact_type') or 'strategy').strip().lower() != 'strategy':
+        _kind = str(data.get('artifact_type') or 'strategy').strip().lower()
+        if _kind in _EXPORT_OWNER_TABLES:
+            return _fill_saved_plain_export_context(data, _kind)
+        if _kind != 'strategy':
             return data
         try:
             sid = int(data.get('artifact_id') or data.get('strategy_id') or 0)
@@ -82079,11 +82162,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             'January', 'February', 'March', 'April', 'May', 'June',
             'July', 'August', 'September', 'October', 'November', 'December',
         )
-        today = (
-            f'{_saved_cover_prepared_date.day:02d} '
-            f'{_saved_cover_month_names[_saved_cover_prepared_date.month - 1]} '
-            f'{_saved_cover_prepared_date.year:04d}'
-        )
+        from release_engine_v3.plain_document import cover_date as _cover_date
+        today = _cover_date(_saved_cover_prepared_date, 'ar')
         bar_p = doc.add_paragraph()
         bar_run = bar_p.add_run(fields['org_name'])
         bar_run.bold = True
@@ -82267,7 +82347,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             ) from _saved_cover_draw_exc
     else:
         try:
-            _today_docx = _dt_docx.date.today().strftime('%d %B %Y')
+            from release_engine_v3.plain_document import cover_date as _cover_date
+            _today_docx = _cover_date(_dt_docx.date.today(), lang)
             _org_display = org_name.strip() if org_name and org_name.strip() else 'The Organization'
             _sector_display = sector.strip() if sector and sector.strip() else '—'
             if _docx_plain:
@@ -86997,7 +87078,8 @@ def api_generate_pdf():
         # BIG-4 COVER PAGE  (full-page canvas draw — no story elements)
         # ══════════════════════════════════════════════════════════════════
         import datetime
-        _cover_today = datetime.date.today().strftime('%d %B %Y')
+        from release_engine_v3.plain_document import cover_date as _cover_date
+        _cover_today = _cover_date(datetime.date.today(), lang)
         _pdf_plain = (
             not _is_strategy_pdf_local
             and _is_plain_document_export(domain_pdf, lang, _art_type_p))
@@ -94217,17 +94299,17 @@ def _written_strategy_export(data, row):
     return out
 
 
-def _generate_master_text(prompt, lang, user_id):
-    """The integrated plan, its sections written side by side. In one answer
-    it ran past the size limit twice and took over four minutes."""
+def _generate_in_parts(prompt, lang, user_id, kind, parts, joiner):
+    """A long document, its numbered sections written side by side. In one
+    answer it runs past the size limit and takes minutes."""
     from concurrent.futures import ThreadPoolExecutor
     from release_engine_v3 import supporting_prompts as _sp
 
     def _ask(numbers):
         return _generate_document(
-            _sp.master_part_prompt(prompt, numbers, lang), lang, 'master',
+            _sp.master_part_prompt(prompt, numbers, lang, total), lang, kind,
             user_id=user_id, rounds=2)
-    parts = ((1, 2), (3,), (4,), (5,))
+    total = sum(len(p) for p in parts)
     with ThreadPoolExecutor(max_workers=len(parts)) as pool:
         answers = list(pool.map(_ask, parts))
     for text, _done in answers:
@@ -94238,8 +94320,13 @@ def _generate_master_text(prompt, lang, user_id):
         for n, body in _sp.numbered_sections(text).items():
             if n in numbers:
                 found[n] = body
-    return ('\n\n[SECTION]\n\n'.join(found[n] for n in sorted(found)),
-            len(found) == 5 and all(done for _t, done in answers))
+    return (joiner.join(found[n] for n in sorted(found)),
+            len(found) == total and all(done for _t, done in answers))
+
+
+def _generate_master_text(prompt, lang, user_id):
+    return _generate_in_parts(prompt, lang, user_id, 'master',
+                              ((1, 2), (3,), (4,), (5,)), '\n\n[SECTION]\n\n')
 
 
 def _section_of_heading(line):
@@ -95484,7 +95571,10 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
     #   the only gate. This path does NOT apply to saved artifacts — those
     #   go through Layer 3 where publishable/final is required.
     if not artifact_id:
-        if generation_mode in ('consulting', 'assurance'):
+        # A derived report (handoff pack, integrated plan) has no record to
+        # review in any mode, so the mode of the strategy does not hold it.
+        if (generation_mode in ('consulting', 'assurance')
+                and artifact_type != 'derived_report'):
             return {
                 'allowed': False,
                 'reason': ('Export blocked — document has not been saved and reviewed. '
@@ -95760,7 +95850,12 @@ def _validate_document_any_type(content: str, doc_type: str, lang: str = 'en') -
             if any(kw in ' '.join(hdrs_norm) for kw in ('roadmap', 'phase', 'timeline', 'خارطة', 'المرحلة')):
                 for row in real:
                     # Roadmap row must have owner/accountable field
-                    has_owner = any(
+                    _own = next((k for k, h in enumerate(hdrs_norm) if any(
+                        w in h for w in ('owner', 'responsible', 'مالك', 'مسؤول'))), None)
+                    has_owner = (
+                        _own is not None and _own < len(row)
+                        and _norm(row[_own]) not in ('', '—', '-', 'tbd')
+                    ) or any(
                         any(kw in _norm(cell) for kw in ('ciso', 'cdo', 'cro', 'team', 'head', 'manager', 'office', 'مدير', 'فريق', 'رئيس'))
                         for cell in row[2:]
                     )
@@ -95863,6 +95958,11 @@ def _validate_document_any_type(content: str, doc_type: str, lang: str = 'en') -
     hdg_positions = [m.start() for m in hdg_re.finditer(content)]
     for idx in range(len(hdg_positions) - 1):
         section_text = content[hdg_positions[idx]:hdg_positions[idx+1]].strip()
+        # A title over a heading of a lower level holds the parts below it.
+        _lvl = len(section_text) - len(section_text.lstrip('#'))
+        _next = content[hdg_positions[idx+1]:hdg_positions[idx+1]+6]
+        if len(_next) - len(_next.lstrip('#')) > _lvl:
+            continue
         if len(section_text) < 60:
             issues.append('Empty or near-empty section heading detected')
             score -= 8; break
@@ -96233,7 +96333,7 @@ def api_handoff_pack():
                 if lang == 'ar' else
                 'Generate the strategy or run the diagnostic first: the '
                 'handoff pack is built from them.')}), 400
-        content, _complete = _generate_document(
+        content, _complete = _generate_in_parts(
             _sp.handoff_prompt(
                 lang, domain=domain_display_name(
                     domain, 'ar' if lang == 'ar' else 'en'),
@@ -96241,11 +96341,16 @@ def api_handoff_pack():
                           else (org_name or '')),
                 sector=sector or '', evidence=_evidence,
                 document=_document[:24000]),
-            lang, 'handoff')
+            lang, session['user_id'], 'handoff',
+            ((1, 2), (3, 4), (5, 6), (7, 8)), '\n\n')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err or not content.strip():
             return jsonify({'success': False,
                             'error': _adv_err or 'AI generation failed'}), 502
+        if not re.match(r'#\s', content.lstrip()):
+            content = _sp.handoff_title(
+                lang, '' if org_name == 'The Organization' else org_name
+            ) + '\n\n' + content.lstrip()
         content = _tidy_plain_document(content, 'derived_report', domain, lang)
         return jsonify({
             'success': True, 'content': content, 'complete': _complete,

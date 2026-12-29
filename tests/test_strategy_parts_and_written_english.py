@@ -181,7 +181,7 @@ class IntegratedPlan(unittest.TestCase):
         text = {n: f'## {n}. قسم {n}\n\nنص {n}' for n in range(1, 6)}
 
         def fake(prompt, lang, kind, user_id=None, rounds=3):
-            want = re.search('الأقسام الخمسة (?:القسم|القسمين) ([\\d و]+) فقط', prompt)
+            want = re.search('أقسام الوثيقة (?:القسم|القسمين) ([\\d و]+) فقط', prompt)
             nums = [int(x) for x in re.findall(r'\d', want.group(1))]
             # a part that also repeats section 1 does not duplicate it
             return '\n[SECTION]\n'.join([text[1]] * (1 not in nums)
@@ -190,6 +190,26 @@ class IntegratedPlan(unittest.TestCase):
             out, complete = A._generate_master_text('طلب', 'ar', 1)
         self.assertTrue(complete)
         self.assertEqual(re.findall(r'(?m)^## (\d)', out), list('12345'))
+
+
+class GlossaryAndGate(unittest.TestCase):
+    def test_glossary_names_only_the_selected_standard(self):
+        rows = A._build_appendices_block(['ISO 22301'], 'ar', {'vision': 'نص'},
+                                         'global')
+        labels = ' '.join(r[0] for r in rows)
+        self.assertIn('ISO 22301', labels)
+        self.assertNotIn('27001', labels)
+
+    def test_a_standard_the_text_cites_stays(self):
+        rows = A._build_appendices_block(
+            ['ISO 22301'], 'ar', {'vision': 'يتوافق مع ISO 27001'}, 'global')
+        self.assertIn('ISO 27001', ' '.join(r[0] for r in rows))
+
+    def test_derived_report_is_not_held_by_the_strategy_mode(self):
+        def ok(kind):
+            return A._enforce_export_gate(kind, None, 'نص', 'consulting', 1)['allowed']
+        self.assertTrue(ok('derived_report'))
+        self.assertFalse(ok('strategy'))
 
 
 class ControlNames(unittest.TestCase):

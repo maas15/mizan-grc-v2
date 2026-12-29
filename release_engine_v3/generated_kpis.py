@@ -46,6 +46,28 @@ def _is_rule(line: str) -> bool:
     return bool(re.fullmatch(r'\s*\|?[\s:\-|]+\|?\s*', line)) and '-' in line
 
 
+# Roles the prompts name in English, for the owner cell of an Arabic table
+_ROLES_AR = {
+    'innovation lead': 'مسؤول الابتكار',
+    'chief digital officer': 'رئيس التحول الرقمي',
+    'digital transformation office': 'مكتب التحول الرقمي',
+    'head of ai governance': 'رئيس حوكمة الذكاء الاصطناعي',
+    'ai ethics officer': 'مسؤول أخلاقيات الذكاء الاصطناعي',
+    'model risk manager': 'مدير مخاطر النماذج',
+    'ai compliance lead': 'مسؤول امتثال الذكاء الاصطناعي',
+    'chief data officer': 'رئيس إدارة البيانات',
+    'data protection officer (dpo)': 'مسؤول حماية البيانات',
+    'data governance committee': 'لجنة حوكمة البيانات',
+    'data steward': 'أمين البيانات',
+    'chief risk officer (cro)': 'رئيس إدارة المخاطر',
+    'risk management committee': 'لجنة إدارة المخاطر',
+    'risk owner': 'مالك الخطر', 'risk analyst': 'محلل المخاطر',
+    'chief compliance officer (cco)': 'رئيس الالتزام',
+    'standards liaison': 'منسق المعايير',
+    'audit coordinator': 'منسق التدقيق',
+}
+
+
 def _usable(value: object) -> bool:
     return str(value or '').strip().lower() not in _EMPTY
 
@@ -295,6 +317,7 @@ def _own_rows(extras, by_family, registry, domain, default_owner):
             else 'ربع سنوي'
         owner = row.get('owner') if _usable(row.get('owner')) \
             and row.get('owner') != freq else default_owner
+        owner = _ROLES_AR.get(str(owner).strip().lower(), owner)
         name = _name_with_target_period(name, row['target'])
         out.append({'name': name,
                     'kpi_type': _kpi_type(name, row.get('kpi_type', '')),
