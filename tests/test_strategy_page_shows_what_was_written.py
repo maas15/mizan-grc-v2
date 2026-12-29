@@ -124,3 +124,50 @@ def test_the_notice_says_that_documents_are_saved():
         text = app.TRANSLATIONS[lang]['disclaimer'] if hasattr(
             app, 'TRANSLATIONS') else ''
         assert 'لا يحفظ' not in text and 'does not save' not in text
+
+
+@pytest.mark.parametrize('board', [True, False])
+def test_the_status_route_returns_the_written_document(board):
+    import uuid
+
+    import app as A
+    keys = ('vision', 'pillars', 'gaps', 'roadmap', 'kpis', 'confidence')
+    sections = {k: f'## {i}. قسم {k}\n\nنص القسم كما كتبه النموذج.'
+                for i, k in enumerate(keys, 1)}
+    if not board:
+        sections['environment'] = '## 3. البيئة\n\nنص.'
+        sections[ws.TRACE] = '## 8. مصفوفة تتبع الأطر المرجعية\n\n| أ | ب |\n|---|---|\n| 1 | 2 |'
+    name, task = 'st' + uuid.uuid4().hex[:8], uuid.uuid4().hex
+    with A.app.app_context():
+        conn = A.get_db()
+        conn.execute('INSERT INTO users(username,email,password_hash) VALUES(?,?,?)',
+                     (name, name + '@x', 'x'))
+        conn.commit()
+        uid = conn.execute('SELECT id FROM users WHERE username=?', (name,)).fetchone()[0]
+    with A.app.test_request_context('/'):
+        A.session['user_id'] = uid
+        saved = A._store_written_strategy(
+            sections, {'domain': 'Digital Transformation', 'org_name': 'x'},
+            'Digital Transformation', 'ar', 'عنوان', board=board).get_json()
+    A.create_background_task(task, uid, 'Digital Transformation')
+    A.complete_background_task(task, json.dumps(
+        {'success': True, 'strategy_id': saved['strategy_id']}))
+    client = A.app.test_client()
+    with client.session_transaction() as s:
+        s.update(user_id=uid, username=name, role='user', lang='ar')
+    got = client.get('/api/strategy-status/' + task).get_json()
+    assert got['status'] == 'done', got
+    assert set(got['result']['sections']) == set(sections)
+    assert len(got['result']['content_json']['sections']) == len(sections)
+
+
+def test_a_table_of_scored_risks_gives_the_level_of_the_worst():
+    from release_engine_v3.risk_level import concluded, likelihood_and_impact
+    text = ('| المعرّف | وصف الخطر | الاحتمالية | التأثير | الدرجة المتأصلة | الخطورة '
+            '| الدرجة المتبقية | الخطورة المتبقية |\n|---|---|---|---|---|---|---|---|\n'
+            '| R-2 | لا رؤية لأداء المورد | 4 | 3 | 12 | عالٍ | 4 | منخفض |\n'
+            '| R-1 | توقف بوابة الدفع | 5 | 5 | 25 | حرج | 8 | متوسط |\n')
+    assert concluded(text) == 'CRITICAL'
+    assert likelihood_and_impact(text) == (5, 5)
+    # a treatment plan has no scores
+    assert concluded('| الإجراء | الأثر |\n|---|---|\n| 1 | أقل |') == ''

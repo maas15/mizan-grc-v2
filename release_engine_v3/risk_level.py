@@ -45,6 +45,38 @@ def stated(data: Dict[str, Any]) -> str:
         return ''
 
 
+def _worst_row(body: str):
+    """``(likelihood, impact, score)`` of the highest inherent score in a
+    table with a column for each, or ``None``."""
+    worst, cols = None, None
+    for line in body.split('\n'):
+        s = line.strip()
+        if not s.startswith('|'):
+            cols = None
+            continue
+        cells = [c.strip() for c in s.strip('|').split('|')]
+        if cols is None:
+            def at(words):
+                return next((i for i, c in enumerate(cells) if re.search(
+                    words, c, re.I) and not re.search(
+                    r'متبق|مستهدف|residual|target', c, re.I)), None)
+            cols = (at(r'^(?:ال)?احتمالية|likelihood|probability'),
+                    at(r'^(?:ال)?(?:تأثير|أثر)|impact|severity'),
+                    at(r'درجة|score|rating'))
+            if cols[0] is None or cols[1] is None:
+                cols = ()
+            continue
+        if not cols or len(cells) <= max(c for c in cols if c is not None):
+            continue
+        pair = [re.match(r'([1-5])(?!\d)', cells[c]) for c in cols[:2]]
+        if not all(pair):
+            continue
+        a, b = (int(m.group(1)) for m in pair)
+        if worst is None or a * b > worst[2]:
+            worst = (a, b, a * b)
+    return worst
+
+
 def concluded(text: str) -> str:
     """The inherent level the analysis states, or ''."""
     body = str(text or '').replace('*', '')
@@ -60,6 +92,9 @@ def concluded(text: str) -> str:
                     and not re.search(r'متبق|أولي|مستهدف|residual|initial|target',
                                       between, re.I):
                 return hit.lastgroup or ''
+    row = _worst_row(body)
+    if row:
+        return of_score(row[2])
     m = _SCORE.search(body)
     return of_score(int(m.group(1))) if m else ''
 
@@ -79,5 +114,8 @@ def likelihood_and_impact(text: str) -> tuple:
     b = first(r'التأثير|الأثر|impact|severity')
     if a and b and (not level or of_score(a * b) == level):
         return a, b
+    row = _worst_row(body)
+    if row and of_score(row[2]) == level:
+        return row[:2]
     return {'CRITICAL': (5, 5), 'HIGH': (4, 4), 'MEDIUM': (3, 3),
             'LOW': (2, 2)}.get(level)

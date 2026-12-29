@@ -4441,3 +4441,12 @@ select option,
 .output-content.plain-doc tbody tr:nth-child(even) td { background: #f8fafc !important; }
 .document-page table.schema-gap-action th:nth-child(1),
 .document-page table.schema-gap-action td:nth-child(1) { width: 56px !important; min-width: 0 !important; text-align: center; }
+
+/* An Arabic word is never cut between two lines («الأسبو / ع»): a column is
+   at least as wide as its longest word. */
+html[lang="ar"] .output-content table :is(th, td),
+html[lang="ar"] .document-page table :is(th, td),
+html[lang="ar"] .grc-document-view table :is(th, td) {
+    overflow-wrap: break-word !important;
+    word-break: normal !important;
+}

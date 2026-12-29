@@ -19825,6 +19825,18 @@ def api_strategy_status(task_id):
                     # Prefer content_json (richest), then sections_json, then raw
                     _cj = (_json_ss.loads(_strat['content_json'])
                            if _strat['content_json'] else None)
+                    # Kept as the model wrote it: the checks below belong to
+                    # the compiled strategy. They refused a board summary for
+                    # having no environment section and dropped the matrix.
+                    _kept = _written_strategy_sections(_strat)
+                    if _kept:
+                        return jsonify(_with_progress({
+                            'status': 'done', 'result': {
+                                'success': True, 'sections': _kept,
+                                'content_json': _cj,
+                                'strategy_id': strategy_id,
+                                'document_title': _strat['document_title'],
+                                'pipe': compact.get('pipe')}}))
                     _sj = (_json_ss.loads(_strat['sections_json'])
                            if _strat['sections_json'] else None)
                     # Last-resort fallback: wrap raw content as a single section
