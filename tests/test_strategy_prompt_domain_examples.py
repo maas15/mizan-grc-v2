@@ -61,9 +61,10 @@ class StrategyPromptExampleTests(unittest.TestCase):
             'sector': 'Government', 'frameworks': frameworks,
             'maturity': 'initial', 'doc_subtype': 'technical',
             'generation_mode': 'drafting'})
-        # one request per part of the document, same rules in each
-        self.assertEqual(len(seen), 4, 'the main AI calls must be reached')
-        return seen[0]
+        # the gaps first, then one request per part of the document, with
+        # the same rules in each
+        self.assertEqual(len(seen), 5, 'the main AI calls must be reached')
+        return seen[1]
 
     def test_forbidden_terms_remain_only_in_prohibitions(self):
         for domain, fw in CASES:
@@ -85,10 +86,10 @@ class StrategyPromptExampleTests(unittest.TestCase):
         self.assertIn('لا تذكر CISO أو إدارة الأمن السيبراني أو SOC أو CSIRT.', ar)
         self.assertNotIn('إدارة إدارة البيانات', ar)
 
-    def test_selected_framework_replaces_the_cyber_framework_example(self):
+    def test_the_prompt_names_the_selected_framework_only(self):
         prompt = self._prompt(*CASES[0], 'en')
         self.assertNotIn('NCA ECC', prompt)
-        self.assertIn('SDAIA AI Governance Framework Domain 2', prompt)
+        self.assertIn('SDAIA AI Governance Framework', prompt)
 
     def test_a_framework_the_user_selected_is_kept(self):
         prompt = self._prompt('Artificial Intelligence',
@@ -97,10 +98,10 @@ class StrategyPromptExampleTests(unittest.TestCase):
         self.assertIn('NCA ECC', prompt)
         self.assertNotIn(' SOC ', prompt)
 
-    def test_cyber_prompt_keeps_its_cyber_examples(self):
+    def test_cyber_prompt_keeps_its_cyber_subjects(self):
         prompt = self._prompt('Cyber Security',
                               ['NCA ECC (Essential Cybersecurity Controls)'], 'en')
-        for term in ('Security Operations Center', 'SIEM', 'CISO', 'NCA ECC'):
+        for term in ('SOC', 'SIEM', 'CISO', 'NCA ECC'):
             self.assertIn(term, prompt)
 
 

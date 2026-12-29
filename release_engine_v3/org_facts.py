@@ -43,7 +43,8 @@ def build(*, challenges: Any = '', technologies: Any = (),
           additional_tech: Any = (), size: Any = '',
           budget: Any = '', frameworks: Any = (),
           maturity: Any = '', org_name: Any = '',
-          structure: Any = '') -> Dict[str, Any]:
+          structure: Any = '', topics: Iterable[str] = ()
+          ) -> Dict[str, Any]:
     return {'challenges': _text(challenges)[:_MAX_CHALLENGES],
             'technologies': _items(list(_items(technologies))
                                    + list(_items(additional_tech))),
@@ -51,6 +52,7 @@ def build(*, challenges: Any = '', technologies: Any = (),
             'maturity': _text(maturity),
             'org_name': _text(org_name),
             'structure': str(structure or '').strip(),
+            'topics': list(topics or ()),
             'size': _text(size), 'budget': _text(budget)}
 
 
@@ -67,6 +69,7 @@ def remember_draft(content: Any) -> None:
     if facts is not None:
         from release_engine_v3.org_sections import draft_vision_paragraphs
         facts['draft_vision'] = draft_vision_paragraphs(str(content or ''))
+        facts['draft'] = str(content or '')
 
 
 def current() -> Optional[Dict[str, Any]]:

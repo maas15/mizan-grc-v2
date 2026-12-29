@@ -108,7 +108,7 @@ def _cut(text: object, limit: int) -> str:
     s = bare
     head = s[:limit]
     at = max(head.rfind('، '), head.rfind('؛ '), head.rfind('. '))
-    if at <= limit // 2:
+    if at <= limit // 3:
         # no clause ends here: stop before the last connecting word, so the
         # text does not end on half a phrase
         joints = [m.start() for m in _JOINT.finditer(head)
@@ -195,6 +195,66 @@ def objective_rows(registry: Dict[str, Sequence[str]],
     return [(fam, cells) for _r, _p, fam, cells in rows]
 
 
+_OBJECTIVE = ('الهدف الاستراتيجي', 'الهدف')
+_TIMEFRAME = re.compile(r'\d+\s*(?:-\s*\d+\s*)?(?:شهر(?:اً|ًا|ا)?|أشهر|شهور|سنة|سنوات)')
+_ALIGNMENT = re.compile(r'^تحقيق المواءمة مع الأطر المختارة')
+OWN_OBJECTIVES_MIN = 5
+
+
+def with_alignment(rows: List[Tuple[str, Tuple[str, ...]]],
+                   frameworks: Sequence[str]) -> List[Tuple[str, Tuple[str, ...]]]:
+    """``rows`` with an objective for the selected frameworks, if none of
+    them is one."""
+    from release_engine_v3.framework_requirements import short_names
+    names = short_names(frameworks or [])
+    if not rows or not names or any(
+            re.search(r'امتثال|مواءمة|التزام', c[0]) for _f, c in rows):
+        return rows
+    return rows[:7] + [('selected_frameworks', (
+        'تحقيق المواءمة مع الأطر المختارة والامتثال لها: ' + ' و'.join(names),
+        'مستوى مواءمة لا يقل عن 90% مع الأطر المختارة',
+        'ربط الاستراتيجية بما اختارته الجهة من أطر ومعايير', '18 شهراً'))]
+
+
+def written_objectives(text: object, registry: Dict[str, Sequence[str]],
+                       domain: str) -> List[Tuple[str, Tuple[str, ...]]]:
+    """(family, cells) of the objectives written for this organisation in
+    ``text``; empty when there are fewer than five of them. The catalogue's
+    objectives («تبني الحوسبة السحابية», 70% of the workloads) stood in their
+    place whatever the user had asked for."""
+    from release_engine_v3 import org_facts
+    from release_engine_v3.strategy_task_rows import _TIME, _col, _get, _tables
+    if domain not in SUBJECTS:
+        return []
+    catalogue = {cat[0] for cat in registry.values()}
+    facts = org_facts.current() or {}
+    for _heading, header, table in _tables(str(text or '')):
+        i_name, i_time = _col(header, _OBJECTIVE), _col(header, _TIME)
+        if i_name < 0 or i_time < 0 or len(header) < 5:
+            continue
+        rows, seen = [], set()
+        for r in table:
+            cells = [_get(r, i) for i in range(len(header))
+                     if i not in (i_name, i_time) and header[i] not in ('#', 'م')]
+            name, when = _cut(_get(r, i_name), 120), _get(r, i_time)
+            if (len(cells) < 2 or len(name) < 12 or name in seen
+                    or name in catalogue or 'بدءاً بمعالجة «' in name
+                    or _ALIGNMENT.match(name)
+                    or not all(cells[:2]) or not _TIMEFRAME.search(when)
+                    or not re.search(r'[\u0600-\u06FF]{3}', name)
+                    or re.search(r'[<>\[\]]', name + cells[0] + cells[1])
+                    or (facts and _names_unselected(
+                        ' '.join([name, *cells[:2]]), facts))):
+                continue
+            seen.add(name)
+            rows.append((subject_of(name, domain)[2],
+                         (name, _cut(cells[0], 110), _cut(cells[1], 140),
+                          _TIMEFRAME.search(when).group(0))))
+        if len(rows) >= OWN_OBJECTIVES_MIN:
+            return rows[:8]
+    return []
+
+
 # --- pillars ---------------------------------------------------------------
 
 OWN_INITIATIVE = 'معالجة فجوة «'
@@ -240,6 +300,10 @@ def pillar_rows(catalogue: Sequence[Sequence[Sequence[str]]],
         covered = {g.family for g in own if g.family}
         rest = [r for r in catalogue_rows
                 if covers.get(r[0], '-') not in covered]
+        if domain == 'dt' and org and not any(
+                re.search('سحاب', f'{g.name} {g.description}') for g in org):
+            # no cloud migration for an organisation that did not raise it
+            rest = [r for r in rest if covers.get(r[0]) != 'cloud_adoption']
         spare = [r for r in catalogue_rows if r not in rest]
         # a subject the own gaps cover returns only to reach the minimum
         for r in rest + spare:

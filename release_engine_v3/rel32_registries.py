@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Tuple
 
 from cyber_board_ready_prcy88 import (
@@ -496,6 +497,44 @@ def resolve_roadmap_families(domain: str) -> Tuple[str, ...]:
     if d in DOMAIN_ROADMAP_FAMILIES:
         return DOMAIN_ROADMAP_FAMILIES[d]
     return ROADMAP_FAMILIES
+
+
+# Catalogue initiatives that belong in a roadmap only when the organisation
+# speaks of the subject, or selected the framework that asks for it: a hospital
+# with paper booking was given a cloud migration, and a document on NDMO alone
+# a programme for PDPL.
+_OPTIONAL_ROADMAP = {
+    'dt': {
+        'cloud_adoption': (r'سحاب|cloud', ''),
+        'automation': (r'أتمتة|يدوي|ورقي|automat|manual|paper', ''),
+    },
+    'data': {
+        'privacy_pdpl': (r'خصوصية|شخصية|privacy|PDPL', r'PDPL|GDPR|27701|personal\s+data'),
+        'consent_rights': (r'موافق|حقوق\s+أصحاب|consent', r'PDPL|GDPR|27701|personal\s+data'),
+        'data_breach_notification': (
+            r'تسرب|تسريب|خرق|انتهاك|breach|leak', r'PDPL|GDPR|27701|personal\s+data'),
+    },
+}
+
+
+def required_roadmap_families(domain: str) -> Tuple[str, ...]:
+    """The families every roadmap of the domain must show."""
+    optional = _OPTIONAL_ROADMAP.get(_require_roadmap_domain(domain), {})
+    return tuple(f for f in resolve_roadmap_families(domain)
+                 if f not in optional)
+
+
+def roadmap_families_wanted(domain: str, selected: Any, text: str
+                            ) -> Tuple[str, ...]:
+    """The required families and the optional ones that ``text`` (what the
+    organisation entered) or the selected frameworks call for."""
+    optional = _OPTIONAL_ROADMAP.get(_require_roadmap_domain(domain), {})
+    names = ' '.join(str(s) for s in selected or ())
+    return tuple(
+        f for f in resolve_roadmap_families(domain)
+        if f not in optional or not names
+        or re.search(optional[f][0], text or '', re.I)
+        or (optional[f][1] and re.search(optional[f][1], names, re.I)))
 
 
 def resolve_roadmap_family_registry(

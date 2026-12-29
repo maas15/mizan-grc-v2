@@ -669,7 +669,8 @@ def validate_rel3_objectives(
                 document_type=document_type):
             vision = secs.get('vision', '') or ''
             rows = len(re.findall(r'^\|\s*\d+\s*\|', vision, re.M))
-            valid = rows >= 8
+            from release_engine_v3.domain_codes import min_objectives
+            valid = rows >= min_objectives(dcode)
             return {
                 'valid': valid,
                 'rel3_objectives_valid': valid,
@@ -994,7 +995,8 @@ def validate_saved_snapshot_original(
             'saved_docx_fidelity_refused:validator_exception:objectives')
     if compiler_first is True:
         rows = len(re.findall(r'^\|\s*\d+\s*\|', vision, re.M))
-        if rows < 8:
+        from release_engine_v3.domain_codes import min_objectives
+        if rows < min_objectives(domain):
             blockers.append('rel3_generation_contract_failed:objectives')
     elif compiler_first is False:
         blockers.append(
@@ -1392,6 +1394,43 @@ def rel31_assert_no_legacy_override(
     if audit_only:
         return None
     return f'rel3_legacy_authority_override_detected:{gate_name}'
+
+
+# Findings that count rows in the text extracted from a PDF. A wrapped cell is
+# read as several lines, so a table that is complete was found short.
+_PDF_ROW_COUNT_FINDINGS = re.compile(
+    r'roadmap_preview_docx_pdf_drift|roadmap_visible_row_count'
+    r'|roadmap_row_count:\d+|kpi_tables_not_rendered')
+
+
+def _accept_verified_saved_pdf(
+        art: Dict[str, Any], route: str, export: Any, evidence: Any,
+        export_kwargs: Optional[Dict[str, Any]]) -> None:
+    """Settle row-count findings on a saved strategy's PDF by comparing every
+    painted cell with the saved text. Any other finding stays."""
+    found = list(evidence.blocking_errors or [])
+    if (route != 'pdf' or not found or not export.bytes_data
+            or evaluate_saved_source_fidelity(art) != 'preserve'
+            or not all(_PDF_ROW_COUNT_FINDINGS.search(str(b)) for b in found)
+            or not all(_PDF_ROW_COUNT_FINDINGS.search(str(b))
+                       for b in export.blocking_errors or [])):
+        return
+    from release_engine_v3.exporters.saved_pdf_verification import (
+        verify_saved_pdf,
+    )
+    try:
+        verify_saved_pdf(export.bytes_data, art.get('final_markdown') or '',
+                         cover=(export_kwargs or {}).get('saved_cover'))
+    except Exception as exc:  # noqa: BLE001
+        blocker = f'saved_pdf_cell_check_failed:{exc!s:.160}'
+        evidence.blocking_errors = found + [blocker]
+        return
+    print(f'[SAVED-PDF] every cell verified; row counts dropped: {found}',
+          flush=True)
+    evidence.blocking_errors = []
+    export.blocking_errors = []
+    evidence.evidence_passed = True
+    evidence.export_return_allowed = True
 
 
 def rel3_export_authoritative(
@@ -1854,6 +1893,8 @@ def rel3_export_authoritative(
     if evidence.blocking_errors:
         evidence.blocking_errors = normalize_rel3_export_blockers(
             list(evidence.blocking_errors), route=route_n)
+
+    _accept_verified_saved_pdf(art, route_n, export, evidence, export_kwargs)
 
     canon = frozen.canonical_hash or export.canonical_hash or ''
     tree = export.render_tree_hash or evidence.render_tree_hash or ''

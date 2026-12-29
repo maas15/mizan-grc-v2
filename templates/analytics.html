@@ -8,7 +8,7 @@
         <div class="header-content">
             <a href="{{ url_for('dashboard', lang=lang) }}" class="back-link">
                 <i class="fas fa-arrow-{% if is_rtl %}right{% else %}left{% endif %}"></i>
-                Dashboard
+                {{ 'لوحة التحكم' if is_rtl else 'Dashboard' }}
             </a>
             <h1><i class="fas fa-chart-line"></i> {{ txt.insights }}</h1>
         </div>
@@ -117,12 +117,12 @@
                                 {% endfor %}
                             </div>
                             {% endfor %}
-                        </div>
-                        <div class="heatmap-x-axis">
-                            <span>{{ txt.low }}</span>
-                            <span>{{ txt.medium }}</span>
-                            <span>{{ txt.high }}</span>
-                            <span>{{ txt.critical }}</span>
+                            <div class="heatmap-x-axis">
+                                <span>{{ txt.low }}</span>
+                                <span>{{ txt.medium }}</span>
+                                <span>{{ txt.high }}</span>
+                                <span>{{ txt.critical }}</span>
+                            </div>
                         </div>
                     </div>
                     <div class="heatmap-x-label">{{ txt.impact }}</div>
@@ -188,7 +188,7 @@
                 </div>
                 <div class="benchmark-table">
                     <div class="benchmark-row header">
-                        <span class="metric-name">Metric</span>
+                        <span class="metric-name">{{ 'المؤشر' if is_rtl else 'Metric' }}</span>
                         <span class="metric-yours">{{ txt.your_score }}</span>
                         <span class="metric-industry">{{ txt.industry_avg }}</span>
                         <span class="metric-gap">{{ txt.gap }}</span>
@@ -539,7 +539,8 @@
     display: flex;
     flex-direction: column;
     justify-content: space-around;
-    padding-right: 10px;
+    padding-inline-end: 10px;
+    padding-bottom: 28px;
     font-size: 0.7rem;
     color: var(--text-secondary);
 }
@@ -580,9 +581,11 @@
 .high-high, .critical-medium, .medium-critical { background: rgba(245, 87, 108, 0.6); color: #f5576c; }
 .critical-high, .high-critical, .critical-critical { background: rgba(245, 87, 108, 0.8); color: white; }
 
+.heatmap-x-axis span { width: 50px; text-align: center; }
+
 .heatmap-x-axis {
     display: flex;
-    justify-content: space-around;
+    gap: 3px;
     width: 100%;
     padding-top: 10px;
     font-size: 0.7rem;

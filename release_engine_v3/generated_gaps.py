@@ -299,6 +299,28 @@ def parse_generated_gaps(text: str) -> List[Dict[str, Any]]:
     return []
 
 
+ENOUGH_OWN_GAPS = 5
+
+
+def _catalogue_wanted(text: str, registry: Dict[str, Dict[str, str]],
+                      domain: str, own: int) -> Optional[set]:
+    """The catalogue families that may join the organisation's own gaps;
+    ``None`` for all of them.
+
+    With five gaps of its own, a hospital was still told that it lacked a
+    cloud migration and process automation. Only what its selected frameworks
+    ask for is added then, and what a saved document already lists."""
+    if domain not in SUBJECTS or own < ENOUGH_OWN_GAPS:
+        return None
+    from release_engine_v3 import org_facts
+    facts = org_facts.current()
+    if not facts:
+        return {f for f, spec in registry.items()
+                if spec['gap_label'] in (text or '')}
+    return {fam for topic in facts.get('topics') or ()
+            for fam in families_of(topic, domain)}
+
+
 def merge_generated_gaps(
         text: str,
         registry: Dict[str, Dict[str, str]],
@@ -356,8 +378,9 @@ def merge_generated_gaps(
                 or f'إعداد وتنفيذ خطة معالجة فجوة «{row["name"]}»',
                 row['name'], owner),
             'specific': True})
+    wanted = _catalogue_wanted(text, registry, domain, len(specific))
     for fam in order:
-        if fam in covered:
+        if fam in covered or (wanted is not None and fam not in wanted):
             continue
         spec = registry[fam]
         steps = _catalogue_steps(

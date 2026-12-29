@@ -303,6 +303,7 @@ def _build_vision_section(
         backend: Dict[str, Any],
         domain: str = 'cyber',
         org: Sequence[Any] = (),
+        source: str = '',
 ) -> Tuple[str, Tuple[StrategicObjectiveRow, ...]]:
     from release_engine_v3 import org_facts, org_sections
     rows: List[StrategicObjectiveRow] = []
@@ -327,6 +328,16 @@ def _build_vision_section(
     pairs = (org_sections.objective_rows(
         so_registry, org, normalize_domain_code(domain, default='')) if org
              else list(so_registry.items()))
+    if org:
+        # the objectives written for this organisation: in the section, or,
+        # when a later pass replaced them, in the first draft
+        code = normalize_domain_code(domain, default='')
+        own = (org_sections.written_objectives(source, so_registry, code)
+               or org_sections.written_objectives(
+                   (org_facts.current() or {}).get('draft'), so_registry, code))
+        own = org_sections.with_alignment(
+            own, backend.get('selected_frameworks') or ())
+        pairs = own if len(own) >= 6 else pairs
     for i, (fam, cat) in enumerate(pairs, 1):
         obj, tgt, rationale, tf = cat[0], cat[1], cat[2], cat[3]
         rows.append(StrategicObjectiveRow(
@@ -588,12 +599,20 @@ def _build_roadmap_section(
     from release_engine_v3.rel32_registries import (
         resolve_roadmap_families,
         resolve_roadmap_family_registry,
+        roadmap_families_wanted,
     )
     from release_engine_v3.generated_gaps import (
         ORG_INITIATIVE_PREFIX, org_initiative, repeats_catalogue,
     )
-    families = resolve_roadmap_families(domain)
     registry = resolve_roadmap_family_registry(domain)
+    facts = org_facts.current()
+    families = roadmap_families_wanted(
+        domain, backend.get('selected_frameworks') or (),
+        ' '.join([str((facts or {}).get('challenges') or ''),
+                  ' '.join((facts or {}).get('technologies') or ()),
+                  *(g['name'] for g in org_gaps),
+                  '' if facts else ai_roadmap or '']))
+    skipped = len(resolve_roadmap_families(domain)) - len(families)
     parts = [_heading_line('roadmap'), '']
     parts.append(
         '| المرحلة | الإطار الزمني | المبادرة | المالك | '
@@ -610,7 +629,6 @@ def _build_roadmap_section(
     first = {f: tuple(registry.get(f) or ()) for f in families}
     phases = {str(c[0])[:9]: c for c in reversed(list(first.values()))
               if len(c) >= 6}
-    facts = org_facts.current()
     # A saved document compiled again (no user input at hand) keeps the
     # initiatives it was saved with.
     saved = facts is None and ORG_INITIATIVE_PREFIX.strip() in (
@@ -622,7 +640,10 @@ def _build_roadmap_section(
         elif facts and repeats_catalogue(
                 gap['name'], str(facts.get('challenges') or ''),
                 normalize_domain_code(domain, default='')):
-            continue
+            # its place when a catalogue initiative was left out
+            if skipped <= 0:
+                continue
+            skipped -= 1
         urgent = gap['priority'] in ('حرجة', 'عالية')
         cat = phases.get('المرحلة 1' if urgent else 'المرحلة 2')
         if cat:
@@ -638,6 +659,14 @@ def _build_roadmap_section(
             parts.append(
                 f'| {cat[0]} | {cat[1]} | {row["name"]} | {row["owner"]} | '
                 f'{row["output"]} | {row["framework"]} |')
+    # the checks refuse a roadmap of fewer than ten rows: what was left out
+    # comes back when the organisation's own rows do not fill its place
+    for fam in resolve_roadmap_families(domain):
+        if len(set(parts[4:])) >= 10:
+            break
+        cat = tuple(registry.get(fam) or ())
+        if fam not in families and len(cat) >= 6:
+            parts.append('| ' + ' | '.join(cat[:6]) + ' |')
     text = '\n'.join(parts) + '\n'
     from release_engine.roadmap_model import finalize_roadmap
     sections, _ = finalize_roadmap(
@@ -985,7 +1014,8 @@ def _document_from_sections(
             normalize_domain_code(domain, default=''))
     vision_text, objectives = _build_vision_section(
         _extract_narrative_from_blob(sections.get('vision', '')),
-        lang=lang, backend=backend, domain=domain, org=org)
+        lang=lang, backend=backend, domain=domain, org=org,
+        source=sections.get('vision', ''))
     pillars_text, pillars, initiatives = _build_pillars_section(
         _extract_narrative_from_blob(sections.get('pillars', '')),
         lang=lang, domain=domain, org=org)

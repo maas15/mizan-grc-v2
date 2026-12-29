@@ -126,7 +126,6 @@ def matrix_from_document(matrix: Dict[str, Any], sections: Dict[str, str],
         output = cell(by_init.get(init), 4)
         kpi = _closest(kpi_names, gap, (spec or {}).get('metric', ''))
         risk = _closest(risk_names, gap, (spec or {}).get('risk', ''))
-        priority = cell(g, i_gap + 2)
         rows.append([
             _framework(cell(by_init.get(init), 5), selected)
             or (own[0] if own else '')
@@ -136,8 +135,7 @@ def matrix_from_document(matrix: Dict[str, Any], sections: Dict[str, str],
             gap,
             init or OWN_GAP,
             kpi or (f'إنجاز: {output}' if output else 'إغلاق الفجوة في موعدها'),
-            risk or (f'استمرار فجوة ذات أولوية {priority}' if priority
-                     else 'استمرار الفجوة'),
+            risk or f'استمرار فجوة «{gap}»',
         ])
     from release_engine_v3.framework_requirements import (
         is_requirement_initiative,
