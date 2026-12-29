@@ -4,8 +4,10 @@
 worker used to run it on every request, so an English Cyber Security risk
 analysis came back as an Arabic ERM document: the analysis's own risks were
 dropped, a KRI row was filed in the register under the wrong columns, and
-seven boilerplate ERM risks were added. Outside Arabic ERM the worker now keeps
-the analysis; the generation contract and domain isolation gate still apply.
+seven boilerplate ERM risks were added. The worker now keeps every sound
+analysis, Arabic ERM included; the compiler is the fallback for text that is
+not one. The generation contract and domain isolation gate still apply, except
+that a security scenario the user chose may be answered in security terms.
 """
 
 from __future__ import annotations
@@ -89,6 +91,49 @@ CYBER_AR = """## وصف السيناريو
 | 1 | تطبيق نسخ احتياطية غير قابلة للتعديل | مدير العمليات | 3 أشهر |
 """
 
+SUPPLY_AR = """# تحليل خطر الاعتماد على مورد واحد
+
+## 1. وصف السيناريو
+
+يعتمد المستشفى على مورد واحد لأدوية العناية المركزة.
+
+## 2. تقييم المخاطر
+
+| المعيار | الوصف | الدرجة | المبرر |
+|---|---|---|---|
+| الاحتمالية | احتمال الانقطاع خلال 12 شهراً | 4 | مورد وحيد |
+| التأثير | الأثر على سلامة المرضى | 5 | لا بديل |
+
+## 3. خطة المعالجة
+
+| # | الإجراء | المالك | الموعد |
+|---|---|---|---|
+| 1 | تأهيل موردَين بديلَين | مدير المشتريات | Q1-2027 |
+| 2 | رفع المخزون إلى 45 يوماً | مدير الصيدلية | Q1-2027 |
+
+## 4. مؤشرات المخاطر
+
+| المؤشر | الحد | التكرار |
+|---|---|---|
+| أيام المخزون المتبقي | أقل من 30 | أسبوعي |
+"""
+
+ATTACK_AR = """# تحليل خطر الهجمات السيبرانية
+
+## 1. تقييم المخاطر
+
+| # | الخطر | الاحتمالية | التأثير | الدرجة | المالك |
+|---|---|---|---|---|---|
+| 1 | تعطل نظام الفوترة بهجوم فدية | 4 | 5 | 20 | CISO |
+
+## 2. خطة المعالجة
+
+| # | المعالجة | المالك | المدة |
+|---|---|---|---|
+| 1 | بناء مركز العمليات الأمنية SOC | CISO | 6 أشهر |
+| 2 | نسخ احتياطية غير قابلة للتعديل | مدير التقنية | 3 أشهر |
+"""
+
 STRATEGY_SHAPED_AR = (
     '## الرؤية والأهداف الاستراتيجية\n\nحوكمة الأمن السيبراني.\n\n'
     '## الركائز الاستراتيجية\n\n| # | الركيزة |\n|---|---|\n| 1 | الحوكمة |\n')
@@ -115,8 +160,15 @@ class CompilerScopePredicateTests(unittest.TestCase):
 
 class RiskWorkerTests(unittest.TestCase):
 
-    def _run(self, content, domain, lang, tid):
+    def _run(self, content, domain, lang, tid, **chosen):
         calls = {'compiler': 0}
+        answers = list(content) if isinstance(content, tuple) else [content]
+        self.prompts = []
+
+        def _answer(prompt, *a, **k):
+            self.prompts.append(prompt)
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+
         from release_engine_v3 import rel33_risk_native_compiler as rc_mod
         orig_gen = app_mod.generate_ai_content
         orig_compile = rc_mod.compile_risk_native_artifact
@@ -125,7 +177,7 @@ class RiskWorkerTests(unittest.TestCase):
             calls['compiler'] += 1
             return orig_compile(*a, **k)
 
-        app_mod.generate_ai_content = lambda *a, **k: content
+        app_mod.generate_ai_content = _answer
         rc_mod.compile_risk_native_artifact = _spy
         app_mod.create_background_task(tid, 1, domain)
         try:
@@ -133,7 +185,7 @@ class RiskWorkerTests(unittest.TestCase):
                 '_prompt': 'x', 'language': lang, 'domain': domain,
                 'asset': 'Core Banking Database', 'threat': 'Ransomware',
                 '_risk_level': 'HIGH', 'org_name': 'Test Org',
-                'sector': 'Banking'})
+                'sector': 'Banking', **chosen})
         finally:
             app_mod.generate_ai_content = orig_gen
             rc_mod.compile_risk_native_artifact = orig_compile
@@ -182,14 +234,60 @@ class RiskWorkerTests(unittest.TestCase):
         self.assertIn('رئيس الأمن السيبراني', saved)
         self.assertNotIn('بمنهجية إدارة المخاطر المؤسسية', saved)
 
-    def test_arabic_erm_still_uses_the_compiler(self):
+    def test_sound_arabic_erm_analysis_is_kept(self):
         task, result, compiler_calls = self._run(
-            CYBER_AR.replace('رئيس الأمن السيبراني', 'مالك المخاطر'),
-            'Enterprise Risk Management', 'ar', 'scope-ar-erm')
-        self.assertEqual(compiler_calls, 1)
+            SUPPLY_AR, 'إدارة المخاطر المؤسسية', 'ar', 'scope-ar-erm',
+            asset='سلسلة توريد الأدوية', threat='اعتماد على مورد واحد',
+            category='المخاطر التشغيلية')
         self.assertEqual(task['status'], 'done', dict(task))
+        self.assertEqual(compiler_calls, 0)
+        self.assertEqual(len(self.prompts), 1)
         saved = result.get('analysis') or result.get('content') or ''
-        self.assertIn('إدارة المخاطر المؤسسية', saved)
+        flat = ' '.join(saved.split())
+        for line in SUPPLY_AR.split('\n'):
+            if line.startswith('|') and '---' not in line:
+                self.assertIn(line, flat)
+        self.assertNotIn('الإضرار بالسمعة المؤسسية', saved)
+        self.assertNotIn('قطاع الحكومي', saved)
+
+    def test_arabic_erm_falls_back_to_the_compiler(self):
+        # Strategy sections instead of an analysis: the template is better.
+        _task, _result, compiler_calls = self._run(
+            STRATEGY_SHAPED_AR, 'إدارة المخاطر المؤسسية', 'ar', 'scope-erm-fb',
+            asset='سلسلة التوريد', threat='مورد واحد')
+        self.assertEqual(compiler_calls, 1)
+
+    def test_chosen_security_scenario_is_answered(self):
+        for i, domain in enumerate(('إدارة المخاطر المؤسسية', 'المعايير العالمية')):
+            with self.subTest(domain=domain):
+                task, result, compiler_calls = self._run(
+                    ATTACK_AR, domain, 'ar', f'scope-attack-{i}',
+                    asset='نظام الفوترة', threat='الهجمات السيبرانية',
+                    category='مخاطر التقنية والسيبرانية')
+                self.assertEqual(task['status'], 'done', dict(task))
+                self.assertEqual((compiler_calls, len(self.prompts)), (0, 1))
+                saved = result.get('analysis') or result.get('content') or ''
+                self.assertIn('بناء مركز العمليات الأمنية SOC', saved)
+
+    def test_stray_security_programme_is_rewritten_once(self):
+        task, result, compiler_calls = self._run(
+            (ATTACK_AR, SUPPLY_AR), 'إدارة المخاطر المؤسسية', 'ar',
+            'scope-stray', asset='سلسلة التوريد', threat='مورد واحد',
+            category='المخاطر التشغيلية')
+        self.assertEqual(task['status'], 'done', dict(task))
+        self.assertEqual((compiler_calls, len(self.prompts)), (0, 2))
+        self.assertIn('مركز العمليات الأمنية', self.prompts[1])
+        saved = result.get('analysis') or result.get('content') or ''
+        self.assertIn('تأهيل موردَين بديلَين', saved)
+
+    def test_security_choice_predicate(self):
+        f = app_mod._risk_request_is_about_security
+        for yes in ('خرق البيانات', 'الهجمات العدائية', 'Data breach',
+                    'أسطح هجوم جديدة', 'Information Security'):
+            self.assertTrue(f('', yes, ''), yes)
+        for no in ('خرق تنظيمي', 'Regulatory breach', 'توقف الأنظمة',
+                   'مورد واحد', 'SLA breaches', ''):
+            self.assertFalse(f('', no, ''), no)
 
     def test_gates_still_fail_closed_without_the_compiler(self):
         # Strategy-shaped output for a non-ERM request is refused, not saved.
@@ -253,7 +351,8 @@ class RiskWorkerTests(unittest.TestCase):
 
     def test_cyber_content_in_non_cyber_domain_is_still_refused(self):
         task, result, compiler_calls = self._run(
-            CYBER_EN, 'Data Management', 'en', 'scope-contam')
+            CYBER_EN, 'Data Management', 'en', 'scope-contam',
+            asset='Customer records', threat='Poor data quality')
         self.assertEqual(task['status'], 'error', dict(task))
 
 

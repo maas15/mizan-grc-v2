@@ -4366,3 +4366,22 @@ select option,
 }
 
 .summary-chip-kri     { background: rgba(139,92,246,.1);color: #7c3aed; border: 1px solid rgba(139,92,246,.2); }
+
+/* Every generated document is shown on a white page in both themes. The dark
+   theme's text and panel colours made table cells, list items, bold words and
+   some headings unreadable on it. */
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content { background: #fff; color: #334155; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content :is(p, li, blockquote) { color: #334155 !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content strong { color: #1f2a44 !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content h1 { color: #fff !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content h2 { color: #fff !important; background: #1f2f57 !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content :is(h1, h2) strong { color: inherit !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content :is(h3, h4) { color: #1f2a44 !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content table { background: #fff !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content tbody tr { background: #fff !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content tbody tr:nth-child(even) { background: #f5f7fb !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content tbody td { color: #334155 !important; border-bottom: 1px solid #d9e0ea !important; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content tbody td:first-child { color: #1f2a44 !important; width: auto; }
+:is(#policy-content, #audit-content, #risk-content, #procedure-content, #tr-result-content, #master-content, #handoff-content).output-content th.num { width: 3rem !important; min-width: 0 !important; white-space: nowrap; }
+/* Wide tables scroll inside their own box instead of widening the page. */
+.main-content { min-width: 0; }

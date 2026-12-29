@@ -2051,6 +2051,10 @@ def init_db():
                          ('selected_frameworks','TEXT')]:
         try: _c2.execute(f'ALTER TABLE strategies ADD COLUMN {_col} {_dflt}')
         except: pass
+    # The handoff pack reads key_gaps; without the column the query failed and
+    # the pack was written with no saved evidence at all.
+    try: _c2.execute('ALTER TABLE diagnostic_sessions ADD COLUMN key_gaps TEXT')
+    except sqlite3.OperationalError: pass
     _conn2.commit(); _conn2.close()
 
     # ── PHASE 3: EXECUTION QUALITY LAYER ─────────────────────────────────────
@@ -16047,10 +16051,11 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             return f"## ⚠️ Token Quota Exceeded\n\nYou have used {used:,} of {limit:,} tokens. Please contact your administrator to increase the limit.\n\n**User ID:** {user_id}"
     
     provider = get_ai_provider(task_type)
+    _AI_ANSWER.cut = False
     
     if not provider:
         print(f"[AI] No provider configured — content_type={content_type}", flush=True)
-        if content_type == 'strategy':
+        if content_type in ('strategy', 'master'):
             raise RuntimeError(
                 "No AI provider is configured. "
                 "Please add a valid API key in admin settings and select an active provider."
@@ -16198,7 +16203,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     # Detect domain from prompt content
     detected_domain = None
-    domain_keywords = {
+    domain_keywords = {} if content_type == 'master' else {
         'Cyber Security': ['cybersecurity', 'cyber security', 'الأمن السيبراني', 'siem', 'soc ', 'csirt'],
         'Data Management': ['data management', 'data governance', 'إدارة البيانات', 'حوكمة البيانات', 'ndmo', 'pdpl', 'data quality'],
         'Artificial Intelligence': ['artificial intelligence', 'ai governance', 'الذكاء الاصطناعي', 'sdaia', 'ai ethics'],
@@ -16447,7 +16452,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             _agg_to,
             f"all attempted providers exhausted; timeouts: {_to_summary}"
         )
-    if content_type == 'strategy':
+    if content_type in ('strategy', 'master'):
         raise RuntimeError(
             f"All AI providers failed. "
             f"Errors — {_error_detail}. "
@@ -16487,6 +16492,15 @@ def _estimate_prompt_tokens(system_prompt: str, user_prompt: str, language: str 
     return max(1, total_chars // chars_per_token)
 
 
+import threading as _threading_ai
+_AI_ANSWER = _threading_ai.local()
+
+
+def _note_answer_end(reason):
+    """Remember whether the last answer stopped at the output size limit."""
+    _AI_ANSWER.cut = str(reason or '').lower() in ('length', 'max_tokens')
+
+
 def _generate_openai(system_prompt, prompt, language='en'):
     """Generate using OpenAI API."""
     import openai
@@ -16521,6 +16535,7 @@ def _generate_openai(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('openai', _to, type(_te).__name__) from None
     result = response.choices[0].message.content
+    _note_answer_end(getattr(response.choices[0], 'finish_reason', ''))
     print(f"[AI] OpenAI success, length: {len(result)}", flush=True)
     return result
 
@@ -16555,6 +16570,7 @@ def _generate_anthropic(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('anthropic', _to, type(_te).__name__) from None
     result = response.content[0].text
+    _note_answer_end(getattr(response, 'stop_reason', ''))
     print(f"[AI] Anthropic success, length: {len(result)}", flush=True)
     return result
 
@@ -16593,6 +16609,10 @@ def _generate_google(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('google', _to, type(_te).__name__) from None
     result = response.text
+    try:
+        _note_answer_end(response.candidates[0].finish_reason.name)
+    except Exception:  # noqa: BLE001
+        pass
     print(f"DEBUG: Google Gemini success, length: {len(result)}", flush=True)
     return result
 
@@ -16667,6 +16687,7 @@ def _generate_groq(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('groq', _to, type(_te).__name__) from None
     result = response.choices[0].message.content
+    _note_answer_end(getattr(response.choices[0], 'finish_reason', ''))
     print(f"[AI] Groq success — length: {len(result)}", flush=True)
     return result
 
@@ -16714,6 +16735,7 @@ def _generate_deepseek(system_prompt, prompt, language='en'):
     except _timeout_excs as _te:  # type: ignore[misc]
         raise ProviderTimeoutError('deepseek', _to, type(_te).__name__) from None
     result = response.choices[0].message.content
+    _note_answer_end(getattr(response.choices[0], 'finish_reason', ''))
     print(f"DEBUG: DeepSeek success, length: {len(result)}", flush=True)
     return result
 
@@ -18322,34 +18344,9 @@ def api_procedures_list():
         
         lang = 'ar' if language == 'ar' else 'en'
         
-        if lang == 'ar':
-            prompt = f"""أنت خبير في الحوكمة والمخاطر والامتثال (GRC). قم بتحليل "{framework}" وأدرج جميع الإجراءات التشغيلية الإلزامية المطلوبة للامتثال الكامل.
-
-لكل إجراء، قدم:
-- العنوان: اسم الإجراء واضح ومحدد
-- الوصف: جملة واحدة تصف الغرض والنطاق
-
-يجب أن تغطي الإجراءات جميع الضوابط والمتطلبات الإلزامية في "{framework}".
-
-أجب بتنسيق JSON فقط بدون أي نص إضافي:
-[
-  {{"title": "عنوان الإجراء", "description": "وصف موجز"}},
-  ...
-]"""
-        else:
-            prompt = f"""You are a GRC (Governance, Risk, and Compliance) expert. Analyze "{framework}" and list ALL mandatory operational procedures required for full compliance.
-
-For each procedure, provide:
-- title: Clear, specific procedure name
-- description: One sentence describing purpose and scope
-
-The procedures must cover EVERY mandatory control and requirement in "{framework}". Include procedures for governance, technical implementation, monitoring, incident response, audit, training, and any other areas mandated by the framework.
-
-Respond ONLY with a JSON array, no additional text:
-[
-  {{"title": "Procedure Name", "description": "Brief description"}},
-  ...
-]"""
+        from release_engine_v3 import document_prompts as _dp
+        prompt = _dp.procedures_list_prompt(
+            framework, _framework_label(framework, lang), domain, lang)
         
         # Generate using AI
         content = generate_ai_content(prompt, lang, content_type='policy')
@@ -18572,19 +18569,21 @@ def api_get_document(doc_type, doc_id):
     elif doc_type == 'policy':
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['content']) if doc['content'] else doc['content']
+            content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'],
                             'language': doc['language'], **_status_fields(doc)})
     elif doc_type == 'audit':
         doc = conn.execute('SELECT * FROM audits WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['content']) if doc['content'] else doc['content']
+            content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'],
                             'language': doc['language'], **_status_fields(doc)})
     elif doc_type == 'risk':
         doc = conn.execute('SELECT * FROM risks WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
-            content = ensure_markdown_formatting(doc['analysis']) if doc['analysis'] else doc['analysis']
+            content = _tidy_plain_document(
+                doc['analysis'], 'risk', doc['domain'],
+                doc['language'] if 'language' in doc.keys() else 'en') if doc['analysis'] else doc['analysis']
             return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en'})
     
     return jsonify({'success': False, 'error': 'Document not found'}), 404
@@ -20710,110 +20709,43 @@ def api_strategy_latest():
 _master_store: dict = {}
 
 
-def get_master_strategy_context(user_id):
-    """Pull gaps, KPIs, initiatives and risks from ALL six domains for master synthesis."""
-    DOMAINS = [
-        'Cyber Security', 'Data Management', 'Artificial Intelligence',
-        'Digital Transformation', 'Global Standards', 'Enterprise Risk Management'
-    ]
-    DOMAIN_LABELS = {
-        'Cyber Security':             'NCA Cybersecurity',
-        'Data Management':            'NDMO Data Management',
-        'Artificial Intelligence':    'SDAIA AI Governance',
-        'Digital Transformation':     'DGA Digital Transformation',
-        'Global Standards':           'Global Standards & Compliance',
-        'Enterprise Risk Management': 'COSO ERM',
-    }
-    FRAMEWORK_MAP = {
-        'Cyber Security':             'NCA ECC / NCA DCC / NCA TCC / NCA OSMACC / NCA CCC',
-        'Data Management':            'NDMO / PDPL',
-        'Artificial Intelligence':    'SDAIA AI Ethics / Saudi AI Strategy',
-        'Digital Transformation':     'DGA / Saudi Vision 2030 Digital Government',
-        'Global Standards':           'ISO 27001 / ISO 31000 / COBIT 2019 / GDPR / SOC 2',
-        'Enterprise Risk Management': 'COSO ERM 2017 / ISO 31000',
-    }
-    try:
-        conn = get_db()
-        ctx_parts = []
-        domain_summaries = {}
+def get_master_strategy_context(user_id, lang='en'):
+    """The user's latest strategy in each domain, with its own frameworks.
 
-        for domain in DOMAINS:
-            label = DOMAIN_LABELS[domain]
-            fw    = FRAMEWORK_MAP[domain]
-
-            gaps = conn.execute(
-                """SELECT title, description FROM project_tasks
-                   WHERE user_id=? AND domain=? AND category='gap_mitigation'
-                   AND source_type='ai_json_sync' ORDER BY id DESC LIMIT 6""",
-                (user_id, domain)
-            ).fetchall()
-            kpis = conn.execute(
-                """SELECT name, target_value, timeframe FROM kpis
-                   WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
-                   ORDER BY id DESC LIMIT 5""",
-                (user_id, domain)
-            ).fetchall()
-            inits = conn.execute(
-                """SELECT title FROM project_tasks
-                   WHERE user_id=? AND domain=? AND category='strategic_initiative'
-                   AND source_type='ai_json_sync' ORDER BY id DESC LIMIT 5""",
-                (user_id, domain)
-            ).fetchall()
-            risks = conn.execute(
-                """SELECT name FROM risk_register
-                   WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
-                   ORDER BY id DESC LIMIT 4""",
-                (user_id, domain)
-            ).fetchall()
-
-            if not gaps and not kpis and not inits and not risks:
-                # Try pulling from raw strategy content as fallback
-                raw = conn.execute(
-                    """SELECT content FROM strategies WHERE user_id=? AND domain=?
-                       ORDER BY created_at DESC LIMIT 1""",
-                    (user_id, domain)
-                ).fetchone()
-                if raw and raw['content']:
-                    domain_summaries[domain] = {
-                        'label': label, 'fw': fw,
-                        'has_data': True, 'raw_snippet': raw['content'][:2000],
-                        'gaps': [], 'kpis': [], 'inits': [], 'risks': []
-                    }
-                else:
-                    domain_summaries[domain] = {'label': label, 'fw': fw, 'has_data': False}
-                continue
-
-            domain_summaries[domain] = {
-                'label': label, 'fw': fw, 'has_data': True,
-                'gaps':  [r['title'] for r in gaps],
-                'kpis':  [(r['name'], r['target_value'], r['timeframe']) for r in kpis],
-                'inits': [r['title'] for r in inits],
-                'risks': [r['name']  for r in risks],
-            }
-
-        # Build structured context block
-        for domain, d in domain_summaries.items():
-            if not d['has_data']:
-                continue
-            block = [f"\n{'='*50}", f"DOMAIN: {d['label']} | Framework: {d['fw']}"]
-            if d.get('gaps'):
-                block.append("Key Gaps: " + " | ".join(d['gaps']))
-            if d.get('kpis'):
-                block.append("North Star KPIs: " + " | ".join(
-                    f"{k[0]} → target {k[1]} by {k[2]}" for k in d['kpis']))
-            if d.get('inits'):
-                block.append("Strategic Initiatives: " + " | ".join(d['inits']))
-            if d.get('risks'):
-                block.append("Top Risks: " + " | ".join(d['risks']))
-            if d.get('raw_snippet'):
-                block.append("Strategy Excerpt:\n" + d['raw_snippet'])
-            ctx_parts.append('\n'.join(block))
-
-        return '\n'.join(ctx_parts), domain_summaries
-
-    except Exception as e:
-        print(f"get_master_strategy_context error: {e}", flush=True)
-        return '', {}
+    Returns ``(domains, org_name, sector)``. Domains without a strategy are
+    left out: the plan covers what exists, not a fixed list of five.
+    """
+    domains, org_name, sector = [], '', ''
+    conn = get_db()
+    for name in ('Cyber Security', 'Data Management', 'Artificial Intelligence',
+                 'Digital Transformation', 'Global Standards',
+                 'Enterprise Risk Management'):
+        row = _latest_strategy_row(conn, user_id, name)
+        content = str((row['content'] if row else '') or '').strip()
+        if len(content) < 200:
+            continue
+        keys = row.keys()
+        try:
+            frameworks = json.loads(row['selected_frameworks'] or '[]')
+        except (TypeError, ValueError, IndexError, KeyError):
+            frameworks = []
+        domains.append({
+            'domain': name,
+            'label': domain_display_name(name, 'ar' if lang == 'ar' else 'en'),
+            'frameworks': [str(f) for f in frameworks or []],
+            'content': content,
+            'created': str(row['created_at'] or '') if 'created_at' in keys else '',
+            'org_name': str(row['org_name'] or '').strip(),
+            'sector': str(row['sector'] or '').strip(),
+        })
+    for d in sorted(domains, key=lambda d: d['created'], reverse=True):
+        if not org_name and d['org_name'] != 'The Organization':
+            org_name = d['org_name']
+        sector = sector or d['sector']
+    share = 60000 // max(1, len(domains))
+    for d in domains:
+        d['material'] = d.pop('content')[:share]
+    return domains, org_name, sector
 
 
 @app.route('/api/generate-master-strategy-async', methods=['POST'])
@@ -20886,195 +20818,44 @@ def api_master_strategy_status(task_id):
 @app.route('/api/generate-master-strategy', methods=['POST'])
 @login_required
 def api_generate_master_strategy():
-    """Generate the Master Integrated Resilience Plan across all 5 domains."""
-    import datetime
-    data     = request.json or {}
-    org_name = data.get('org_name', 'The Organization').strip() or 'The Organization'
-    sector   = data.get('sector', 'Government').strip()
-    lang     = data.get('language', 'en')
-    user_id  = session.get('user_id')
+    """Merge the user's strategies into one plan."""
+    from release_engine_v3 import supporting_prompts as _sp
+    data    = request.json or {}
+    lang    = data.get('language', 'en')
+    user_id = session.get('user_id')
 
-    domain_context, domain_summaries = get_master_strategy_context(user_id)
-
-    # Count how many domains have data
-    domains_with_data = [d for d, v in domain_summaries.items() if v.get('has_data')]
-    if len(domains_with_data) < 2:
-        return jsonify({
-            'success': False,
-            'error': (
-                'At least 2 domain strategies must be generated before creating the '
-                'Master Resilience Plan. Please generate strategies for Cyber Security, '
-                'Data Management, AI Governance, Digital Transformation, and/or ERM first.'
-            )
-        }), 400
-
-    today_str = datetime.date.today().strftime('%d %B %Y')
-
-    prompt = f"""You are a Senior Strategy Partner at Deloitte, finalizing a "Strategic Resilience & Governance Master Plan" for {org_name}, a {sector} entity in Saudi Arabia.
-
-You have domain-specific strategy data from {len(domains_with_data)} GRC domains below. Synthesize them into a single, board-ready executive deliverable aligned to Saudi Vision 2030 and the Qiyas National Digital Transformation Measurement framework.
-
-{domain_context}
-
-{'='*50}
-DOCUMENT TO PRODUCE: "Strategic Resilience & Governance Master Plan"
-Date: {today_str} | Organization: {org_name} | Sector: {sector}
-{'='*50}
-
-Write exactly 5 sections separated by [SECTION]. Follow this structure PRECISELY:
-
-## 1. Executive Synthesis
-
-Start with the document header table:
-| | |
-|---|---|
-| **Document Title** | Strategic Resilience & Governance Master Plan |
-| **Organization** | {org_name} |
-| **Sector** | {sector} |
-| **Frameworks** | NCA ECC · NDMO · SDAIA · DGA · COSO ERM |
-| **Classification** | Confidential |
-| **Version** | 1.0 |
-| **Date** | {today_str} |
-
-Then write three bold-labeled paragraphs:
-
-**Strategic Mandate**
-
-[2-3 sentences. The unified transformation story: how {org_name} moves from siloed domain compliance to integrated institutional resilience. Frame this as a national-level imperative under Saudi Vision 2030's digital sovereignty objectives. Use language like "Principled Performance" and "Resilience-by-Design."]
-
-**The Governance Imperative**
-
-[2 sentences. Explain why five frameworks (NCA, NDMO, SDAIA, DGA, COSO ERM) must be treated as one integrated governance system — not five separate compliance checklists. Name the specific failure mode that occurs when they are siloed: duplicated controls, conflicting policies, and unmanaged cross-domain risks.]
-
-**Vision 2030 Alignment**
-
-[2 sentences. Explicitly link this Master Plan to two specific Saudi Vision 2030 objectives and the Qiyas measurement framework. Use terms like "Sovereign Data Integrity," "Ethical AI Stewardship," and "Digital Government Readiness."]
-
-[SECTION]
-
-## 2. Integrated Performance Dashboard
-
-### Strategic Health Indicators
-
-For each of the five domains below, write ONE paragraph of 3-4 sentences. Do NOT use bullet lists or tables in this section. Each paragraph must contain:
-- The **North Star Metric** (bold, specific, measurable — e.g., "**North Star: 95% NCA ECC compliance coverage**")
-- The **Resilience Interdependency** — how this domain's maturity directly enables another domain (e.g., "NDMO data classification is the structural prerequisite for NCA asset protection controls")
-- The **Maturity Projection** — a 12-to-24 month growth narrative specific to the gaps identified in the data above
-- Link to a specific Vision 2030 or Qiyas objective
-
-Write one paragraph each for:
-1. Cybersecurity Resilience (NCA Framework)
-2. Data Sovereignty & Governance (NDMO/PDPL)
-3. Ethical AI Stewardship (SDAIA)
-4. Digital Government Velocity (DGA)
-5. Enterprise Risk Intelligence (COSO ERM / ISO 31000)
-
-[SECTION]
-
-## 3. Governance Accountability Map
-
-### The Five Pillars of Integrated Resilience
-
-Write one paragraph (3-4 sentences) for each pillar using authoritative consultative language. Each paragraph must name which domain gaps it addresses and which framework requirement it satisfies.
-
-**Pillar 1: Command & Control** — Establishing unified steering committees that govern all five domains simultaneously. Address the "No Dedicated Department" gaps. Link to NCA ECC governance mandates and COSO ERM oversight requirements.
-
-**Pillar 2: The Data Core** — Treating data as a national sovereign asset and the foundation for trusted AI. Link NDMO classification gaps to NCA data protection and SDAIA AI ethics requirements.
-
-**Pillar 3: The Defensive Shield** — Protecting the digital transformation journey through integrated cybersecurity architecture. Show how NCA technical controls protect DGA digital infrastructure.
-
-**Pillar 4: Innovation Velocity** — Safely accelerating digital service delivery for Saudi citizens. Link SDAIA AI governance to DGA digital transformation and Vision 2030 citizen service objectives.
-
-**Pillar 5: Culture & Capability** — Building a workforce capable of operating all five domains simultaneously. Address training gaps across NCA, NDMO, and SDAIA frameworks.
-
-Then provide the Strategic RACI Matrix:
-
-### Strategic RACI Matrix
-
-| Strategic Activity | Executive Sponsor | CISO | CDO | CAIO / AI Lead | Chief Risk Officer |
-|---|---|---|---|---|---|
-| Unified Policy Harmonization (NCA + NDMO + SDAIA) | | | | | |
-| Cross-Domain Risk Identification (ERM-led) | | | | | |
-| Digital Infrastructure Readiness (DGA-aligned) | | | | | |
-| Incident Resilience & Crisis Response (Cyber/AI/Data) | | | | | |
-| Regulatory Compliance Reporting (All Frameworks) | | | | | |
-| Data Sovereignty & AI Ethics Oversight | | | | | |
-
-Fill each cell with R, A, C, or I. Every row must have exactly one R and one A.
-
-[SECTION]
-
-## 4. Implementation Velocity Roadmap
-
-### Phase 1: Foundation & Command (Months 1-6)
-
-[One sentence: the "so what" — what {org_name} will be capable of doing at the end of this phase that it cannot do today.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. Each activity closes gaps from at least 2 domains simultaneously. # column is 1, 2, 3, 4 only.)
-
-### Phase 2: Integration & Build (Months 6-18)
-
-[One sentence: the "so what" business outcome of Phase 2.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. # column is 1, 2, 3, 4 only.)
-
-### Phase 3: Optimization & Sovereignty (Months 18-36)
-
-[One sentence: the "so what" business outcome of Phase 3.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. # column is 1, 2, 3, 4 only.)
-
-[SECTION]
-
-## 5. Strategic Risk & Critical Success Factors
-
-### Top Cross-Domain Risks
-
-For each of the 3 risks below, write ONE "Consultative Mitigation" paragraph (not a table row). Each paragraph must:
-- Name the risk and its cross-domain impact (e.g., how a cybersecurity incident triggers NDMO breach notification AND SDAIA AI model failure)
-- Provide a specific mitigation with a named owner role
-- Reference the specific NCA/NDMO/SDAIA/DGA/COSO requirement it violates if unmitigated
-
-Risk 1: Talent Shortage & Capability Gap (affects all 5 domains simultaneously)
-Risk 2: Integration Failure & Technology Fragmentation (NCA/DGA/SDAIA systems not interoperable)
-Risk 3: Regulatory Timeline Compression (multiple framework deadlines converging)
-
-### Critical Success Factors
-
-| # | Factor | Why It Matters for {org_name} | Owner | 90-Day Action |
-|---|--------|-------------------------------|-------|---------------|
-(5 rows. Each factor is specific to the cross-domain context. # column is 1-5 only.)
-
-TONE & LANGUAGE REQUIREMENTS:
-- Use "Principled Performance," "Sovereign Data Integrity," "Ethical AI Stewardship," "Resilience-by-Design"
-- Every recommendation links to a specific Vision 2030 objective or Qiyas metric
-- Write as a Deloitte Senior Partner — authoritative, precise, no filler
-- Start ALL sections directly with content — no preamble like "Here is" or "Below is"
-"""
+    domains, org_name, sector = get_master_strategy_context(user_id, lang)
+    _asked = str(data.get('org_name') or '').strip()
+    if _asked and _asked != 'The Organization':
+        org_name = _asked
+    if len(domains) < 2:
+        return jsonify({'success': False, 'error': (
+            'ولّد استراتيجيتين على الأقل في مجالين مختلفين أولاً، ثم أنشئ الخطة المتكاملة.'
+            if lang == 'ar' else
+            'Generate strategies in at least two domains first, then create '
+            'the integrated plan.')}), 400
 
     try:
-        content = generate_ai_content(prompt, lang, content_type='strategy')
+        content, _complete = _generate_document(
+            _sp.master_prompt(lang, org_name=org_name, sector=sector,
+                              domains=domains), lang, 'master')
     except Exception as _me:
         print(f"[MASTER-STRATEGY] AI generation failed: {_me}", flush=True)
         return jsonify({'success': False, 'error': str(_me)}), 503
-    if not content:
-        return jsonify({'success': False, 'error': 'AI generation failed'}), 500
+    _adv_err = _ai_fallback_advisory_error(content, lang)
+    if _adv_err or not content.strip():
+        return jsonify({'success': False,
+                        'error': _adv_err or 'AI generation failed'}), 502
 
-    # Split into sections
-    import re as _re_master
-    raw_parts = _re_master.split(r'\[SECTION\]', content)
-    section_keys = ['executive', 'dashboard', 'governance', 'roadmap', 'risks']
-    sections = {}
-    for i, key in enumerate(section_keys):
-        sections[key] = raw_parts[i].strip() if i < len(raw_parts) else ''
-
-    return jsonify({'success': True, 'sections': sections, 'domains_included': domains_with_data})
+    sections = {k: _tidy_plain_document(v, 'derived_report', '', lang)
+                for k, v in _sp.split_master(content).items()}
+    return jsonify({
+        'success': True, 'sections': sections,
+        'complete': bool(_complete and all(sections.values())),
+        'title': _sp.master_title(lang), 'org_name': org_name,
+        'sector': sector,
+        'domains_included': [d['label'] for d in domains],
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -52769,6 +52550,48 @@ def _is_generic_export_document_type(document_type):
             in _GENERIC_EXPORT_DOCUMENT_TYPES)
 
 
+def _tidy_plain_document(text, document_type='policy', domain='', lang=''):
+    """Clean generated text by document type (see ``plain_document``)."""
+    if _is_plain_document_export(domain, lang, document_type):
+        from release_engine_v3.plain_document import tidy
+        return tidy(text)
+    return ensure_markdown_formatting(text)
+
+
+def _is_plain_document_export(domain, lang, document_type):
+    """True for documents that are not strategies: their text is the document.
+
+    Policies, procedures, audits, risk analyses and derived reports. The
+    strategy path rebuilt risk analyses from keyword-grouped sections, which
+    moved "8. Risk summary" to the top and shifted table cells.
+    """
+    if _is_generic_export_document_type(document_type):
+        return True
+    if str(document_type or '').strip().lower() in ('risk', 'risk_assessment'):
+        return True
+    return False
+
+
+def _plain_cover_org(org_name, domain, lang):
+    """Organisation shown on a plain document's cover."""
+    name = str(org_name or '').strip()
+    if name and name != 'The Organization':
+        return name
+    try:
+        _uid = session.get('user_id')
+        if _uid:
+            row = get_db().execute(
+                "SELECT org_name FROM org_memory WHERE user_id = ? "
+                "AND COALESCE(org_name, '') <> '' "
+                'ORDER BY (domain = ?) DESC LIMIT 1',
+                (_uid, domain or '')).fetchone()
+            if row and str(row['org_name'] or '').strip():
+                return str(row['org_name']).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return 'المنظمة' if str(lang or '').startswith('ar') else 'The Organization'
+
+
 def _leading_title_is_redundant(markdown_text, doc_type):
     """True when the document's leading H1 only repeats the cover label.
 
@@ -52813,7 +52636,7 @@ def _generic_toc_entries(markdown_text):
 
 def _rel36_export_authoritative(domain, lang, document_type='strategy'):
     """REL36 — bilingual strategy export uses the same REL3 path as Arabic."""
-    if _is_generic_export_document_type(document_type):
+    if _is_plain_document_export(domain, lang, document_type):
         return False
     if _rel31_is_authoritative(domain, lang):
         return True
@@ -56954,9 +56777,9 @@ def validate_strategy_fail_closed(sections, lang, diag_model=None):
             'General', 'general', 'حكومي', 'Government',
             'Not specified', 'غير محدد',
         }
+        from release_engine_v3.org_facts import sector_is_named
         if (sector_val and sector_val not in _generic_sectors
-                and sector_val.lower() not in env_txt.lower()
-                and sector_val not in env_txt):
+                and not sector_is_named(env_txt, sector_val)):
             defects.append((
                 'environment_missing_sector_reference',
                 f'environment section does not mention sector '
@@ -75055,6 +74878,13 @@ The confidence score is based on a comprehensive assessment of the organization'
                     #   G. Placeholder mitigation in confidence risks
                     try:
                         _p7_diag_model = locals().get('_diag_model') or None
+                        # The sector is the user's own input: say it, rather
+                        # than refuse a finished strategy that left it out.
+                        if doc_subtype != 'board' and _p7_diag_model:
+                            from release_engine_v3.org_facts import name_sector
+                            sections['environment'] = name_sector(
+                                sections.get('environment', ''),
+                                _p7_diag_model.get('sector'), lang, org_name)
                         _p7_defects = validate_strategy_fail_closed(
                             sections, lang, diag_model=_p7_diag_model)
                         print(
@@ -78360,134 +78190,20 @@ def api_review_policy():
         data = request.json
         policy_content = data.get('content', '')
         review_type = data.get('review_type', 'comprehensive')  # comprehensive, compliance, gaps
-        framework = data.get('framework', 'ISO 27001')
+        framework = data.get('framework', '')
         lang = data.get('language', 'en')
         
         if not policy_content:
             return jsonify({'success': False, 'error': 'No policy content provided'}), 400
         
-        # Truncate if too long
-        max_length = 10000
-        if len(policy_content) > max_length:
-            policy_content = policy_content[:max_length] + "..."
-        
-        if lang == 'ar':
-            if review_type == 'compliance':
-                prompt = f"""راجع السياسة التالية من حيث الامتثال لإطار {framework}:
-
-{policy_content}
-
-قدم تقرير مراجعة يتضمن:
-## نتيجة المراجعة
-### نقاط الامتثال ✅
-- (قائمة بالنقاط المتوافقة)
-
-### نقاط عدم الامتثال ❌
-- (قائمة بالنقاط غير المتوافقة)
-
-### التوصيات
-| # | التوصية | الأولوية |
-|---|---------|----------|
-| 1 | ... | عالية/متوسطة/منخفضة |
-
-### درجة الامتثال: X%"""
-            elif review_type == 'gaps':
-                prompt = f"""حلل الفجوات في السياسة التالية:
-
-{policy_content}
-
-قدم تقرير تحليل الفجوات:
-## تحليل الفجوات
-### الفجوات المحددة
-| # | الفجوة | الوصف | الأثر |
-|---|--------|-------|-------|
-| 1 | ... | ... | عالي/متوسط/منخفض |
-
-### خطة المعالجة
-| # | الفجوة | الإجراء المطلوب | الجدول الزمني |
-|---|--------|----------------|--------------|"""
-            else:
-                prompt = f"""قدم مراجعة شاملة للسياسة التالية:
-
-{policy_content}
-
-## تقرير المراجعة الشاملة
-
-### ملخص تنفيذي
-(ملخص موجز للسياسة ونتائج المراجعة)
-
-### نقاط القوة ✅
-- ...
-
-### نقاط الضعف ❌
-- ...
-
-### التوصيات للتحسين
-| # | التوصية | الأولوية | الجدول الزمني |
-|---|---------|----------|--------------|
-
-### التقييم العام: X/10"""
-        else:
-            if review_type == 'compliance':
-                prompt = f"""Review the following policy for compliance with {framework}:
-
-{policy_content}
-
-Provide a compliance review report:
-## Review Results
-### Compliant Points ✅
-- (list of compliant items)
-
-### Non-Compliant Points ❌
-- (list of non-compliant items)
-
-### Recommendations
-| # | Recommendation | Priority |
-|---|----------------|----------|
-| 1 | ... | High/Medium/Low |
-
-### Compliance Score: X%"""
-            elif review_type == 'gaps':
-                prompt = f"""Analyze gaps in the following policy:
-
-{policy_content}
-
-Provide a gap analysis report:
-## Gap Analysis
-### Identified Gaps
-| # | Gap | Description | Impact |
-|---|-----|-------------|--------|
-| 1 | ... | ... | High/Medium/Low |
-
-### Remediation Plan
-| # | Gap | Required Action | Timeline |
-|---|-----|-----------------|----------|"""
-            else:
-                prompt = f"""Provide a comprehensive review of the following policy:
-
-{policy_content}
-
-IMPORTANT: Do NOT use specific dates or years (like Q1 2024, 2025). Use relative timeframes like "Within 30 days", "Within 3 months", "Short-term", "Medium-term".
-
-## Comprehensive Review Report
-
-### Executive Summary
-(brief summary of policy and review findings)
-
-### Strengths ✅
-- ...
-
-### Weaknesses ❌
-- ...
-
-### Improvement Recommendations
-| # | Recommendation | Priority | Timeline |
-|---|----------------|----------|----------|
-| 1 | ... | High/Medium/Low | Within X days/months |
-
-### Overall Rating: X/10"""
-        
-        review_result = generate_ai_content(prompt, lang, task_type='review')
+        from release_engine_v3 import document_prompts as _dp
+        prompt = _dp.review_prompt(
+            policy_content, review_type, framework,
+            _framework_label(framework, lang), lang)
+        review_result, _ = _generate_document(
+            prompt, lang, None, task_type='review')
+        review_result = _dp.fix_control_numbers(
+            _tidy_plain_document(review_result), framework)
         
         # Return resolved provider names so frontend can display them
         gen_provider = get_ai_provider('generate')
@@ -78518,62 +78234,26 @@ def api_modify_policy():
         data = request.json
         policy_content = data.get('policy_content', '')
         review_content = data.get('review_content', '')
-        framework = data.get('framework', 'ISO 27001')
+        framework = data.get('framework', '')
         domain = data.get('domain', 'Cyber Security')
         lang = data.get('language', 'en')
         
         if not policy_content or not review_content:
             return jsonify({'success': False, 'error': 'Missing policy or review content'}), 400
         
-        # Truncate to keep prompt manageable
-        if len(policy_content) > 6000:
-            policy_content = policy_content[:6000] + "\n..."
-        if len(review_content) > 3000:
-            review_content = review_content[:3000] + "\n..."
-        
-        if lang == 'ar':
-            prompt = f"""أنت خبير في الحوكمة والمخاطر والامتثال. لديك سياسة وتقرير مراجعة لها.
-
-## السياسة الحالية:
-{policy_content}
-
-## نتائج المراجعة:
-{review_content}
-
-المطلوب: أعد كتابة السياسة الكاملة مع تطبيق جميع التوصيات والتحسينات المذكورة في تقرير المراجعة. يجب أن:
-- تحافظ على الهيكل العام للسياسة
-- تضيف الأقسام المفقودة التي ذكرتها المراجعة
-- تصحح نقاط عدم الامتثال
-- تعزز نقاط الضعف المحددة
-- تضيف التفاصيل والضوابط المطلوبة
-- تتوافق مع إطار {framework}
-
-اكتب السياسة المعدلة بالكامل (وليس فقط التغييرات):"""
-        else:
-            prompt = f"""You are a GRC expert. You have a policy and its review report.
-
-## Current Policy:
-{policy_content}
-
-## Review Findings:
-{review_content}
-
-Task: Rewrite the COMPLETE policy incorporating all recommendations and improvements from the review. You must:
-- Maintain the overall policy structure
-- Add missing sections identified in the review
-- Fix non-compliance points
-- Strengthen identified weaknesses
-- Add required details and controls
-- Ensure alignment with {framework}
-
-Write the complete modified policy (not just the changes):"""
+        from release_engine_v3 import document_prompts as _dp
+        prompt = _dp.revise_prompt(
+            policy_content, review_content, framework,
+            _framework_label(framework, lang), lang)
         
         # Create background task in database
         task_id = str(uuid.uuid4())
         create_background_task(task_id, session['user_id'], domain)
         
         # Submit to bounded thread pool (max 5 concurrent AI tasks)
-        ai_executor.submit(run_ai_task, task_id, prompt, lang, 'modify_policy')
+        ai_executor.submit(
+            _run_policy_revision_task, task_id, session['user_id'], prompt,
+            lang, framework, data.get('policy_id'))
         
         # Return immediately with task_id — client will poll
         return jsonify({
@@ -78585,6 +78265,48 @@ Write the complete modified policy (not just the changes):"""
     except Exception as e:
         print(f"Policy modification error: {e}", flush=True)
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+def _run_policy_revision_task(task_id, user_id, prompt, lang, framework, policy_id):
+    """Rewrite a policy after its review and save it on the same policy.
+
+    The result used to be written over whatever policy or procedure of the
+    domain was newest, and a rewrite cut at the size limit replaced the whole
+    document. An unfinished rewrite is now refused and the policy kept.
+    """
+    try:
+        from release_engine_v3.document_prompts import fix_control_numbers
+        content, complete = _generate_document(
+            prompt, lang, 'policy', user_id=user_id)
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err:
+            fail_background_task(task_id, _adv_err)
+            return
+        if not complete:
+            fail_background_task(task_id, (
+                'لم تكتمل إعادة الكتابة، فبقيت السياسة كما هي. حاول مرة أخرى.'
+                if lang == 'ar' else
+                'The rewrite was not completed, so the policy was left as it '
+                'was. Please try again.'))
+            return
+        content = fix_control_numbers(_tidy_plain_document(content), framework)
+        content, val = _repair_and_revalidate(content, 'policy', lang)
+        try:
+            pid = int(policy_id or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid:
+            with closing(get_db_direct()) as conn:
+                conn.execute(
+                    'UPDATE policies SET content = ?, artifact_status = ?, '
+                    'publishability_score = ? WHERE id = ? AND user_id = ?',
+                    (content, 'reviewed' if val['valid'] else 'draft',
+                     val['score'], pid, user_id))
+                conn.commit()
+        complete_background_task(task_id, content)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[POLICY-REVISION] {task_id[:8]} failed: {exc}', flush=True)
+        fail_background_task(task_id, str(exc))
 
 
 @app.route('/api/task-status/<task_id>')
@@ -78603,23 +78325,6 @@ def api_task_status(task_id):
     
     elif status == 'done':
         result = task['result']
-        
-        # Save modified policy to policies table
-        try:
-            user_id = task['user_id']
-            domain = task['callback_domain']
-            if user_id and domain:
-                conn = get_db()
-                latest_policy = conn.execute(
-                    'SELECT id FROM policies WHERE user_id = ? AND domain = ? ORDER BY created_at DESC LIMIT 1',
-                    (user_id, domain)
-                ).fetchone()
-                if latest_policy:
-                    conn.execute('UPDATE policies SET content = ? WHERE id = ?',
-                                (result, latest_policy['id']))
-                    conn.commit()
-        except Exception as db_err:
-            print(f"DB update after modify: {db_err}", flush=True)
         
         # Cleanup
         delete_background_task(task_id)
@@ -78776,90 +78481,13 @@ def api_risk_appetite():
         if not risks:
             return jsonify({'success': False, 'error': 'No risks provided'}), 400
         
-        # Summarize risk register
-        total = len(risks)
-        critical = sum(1 for r in risks if r['likelihood'] * r['impact'] >= 20)
-        high = sum(1 for r in risks if 12 <= r['likelihood'] * r['impact'] < 20)
-        medium = sum(1 for r in risks if 6 <= r['likelihood'] * r['impact'] < 12)
-        low = sum(1 for r in risks if r['likelihood'] * r['impact'] < 6)
-        categories = list(set(r.get('category', '') for r in risks))
-        
-        risk_summary = f"Total: {total}, Critical: {critical}, High: {high}, Medium: {medium}, Low: {low}. Categories: {', '.join(categories)}"
-        
-        if lang == 'ar':
-            prompt = f"""أنت خبير في إدارة المخاطر المؤسسية ومتخصص في إطار COSO ERM وISO 31000.
-
-بناءً على سجل المخاطر التالي:
-- إجمالي المخاطر: {total}
-- حرجة: {critical}، عالية: {high}، متوسطة: {medium}، منخفضة: {low}
-- الفئات: {', '.join(categories)}
-
-أنشئ بيان شهية المخاطر المؤسسية الشامل الذي يتضمن:
-
-## 1. بيان شهية المخاطر العام
-[فقرة تحدد المستوى العام لشهية المخاطر للمنظمة]
-
-## 2. شهية المخاطر حسب الفئة
-[لكل فئة من الفئات المذكورة، حدد مستوى الشهية: عالية، متوسطة، منخفضة، صفر]
-
-### جدول شهية المخاطر:
-| الفئة | مستوى الشهية | الحد الأقصى المقبول | المبرر |
-|-------|-------------|-------------------|--------|
-
-## 3. حدود التحمل ومعايير التصعيد
-[جدول يوضح حدود التحمل لكل مستوى من المخاطر ومتى يتم التصعيد]
-
-### مصفوفة التصعيد:
-| مستوى الخطر | الإجراء المطلوب | الجهة المسؤولة | الإطار الزمني |
-|------------|----------------|---------------|--------------|
-
-## 4. أدوار ومسؤوليات إدارة المخاطر
-[وفق نموذج الخطوط الثلاثة]
-
-## 5. آلية المراجعة والتحديث
-[كيفية مراجعة وتحديث بيان شهية المخاطر]
-
-اكتب بيان شهية المخاطر بشكل احترافي ومتوافق مع COSO ERM وISO 31000:"""
-        else:
-            prompt = f"""You are an ERM expert specializing in COSO ERM Framework and ISO 31000.
-
-Based on this risk register summary:
-- Total risks: {total}
-- Critical: {critical}, High: {high}, Medium: {medium}, Low: {low}
-- Categories: {', '.join(categories)}
-
-Generate a comprehensive Risk Appetite Statement that includes:
-
-## 1. Overall Risk Appetite Statement
-[Paragraph defining the organization's general risk appetite level]
-
-## 2. Risk Appetite by Category
-[For each category, specify appetite level: High, Moderate, Low, Zero]
-
-### Risk Appetite Table:
-| Category | Appetite Level | Maximum Acceptable Threshold | Justification |
-|----------|---------------|------------------------------|---------------|
-
-## 3. Tolerance Thresholds & Escalation Criteria
-[Table showing tolerance limits for each risk level and escalation triggers]
-
-### Escalation Matrix:
-| Risk Level | Required Action | Responsible Party | Timeframe |
-|-----------|----------------|-------------------|-----------|
-
-## 4. Risk Management Roles & Responsibilities
-[Based on Three Lines Model]
-
-## 5. Review & Update Mechanism
-[How the risk appetite statement is reviewed and updated]
-
-Write a professional risk appetite statement aligned with COSO ERM and ISO 31000:"""
-        
-        content = generate_ai_content(prompt, lang, content_type='risk_appetite')
+        from release_engine_v3 import document_prompts as _dp
+        prompt = _dp.appetite_prompt(risks, lang)
+        content, _ = _generate_document(prompt, lang, 'risk_appetite')
         
         # Ensure consistent table formatting
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'derived_report')
         except Exception:
             pass
         
@@ -78884,95 +78512,19 @@ def api_gap_remediation():
         data = request.json
         gaps = data.get('gaps', [])  # List of gap descriptions
         domain = data.get('domain', 'Cyber Security')
-        framework = data.get('framework', 'ISO 27001')
-        priority = data.get('priority', 'all')  # all, high, medium, low
+        framework = data.get('framework', '')
         lang = data.get('language', 'en')
         
         if not gaps:
             return jsonify({'success': False, 'error': 'No gaps provided'}), 400
         
-        gaps_text = '\n'.join([f"- {gap}" for gap in gaps])
-        
-        if lang == 'ar':
-            prompt = f"""أنت مستشار خبير في الحوكمة والمخاطر والامتثال.
-
-الفجوات المحددة في مجال {domain} وفقاً لإطار {framework}:
-{gaps_text}
-
-أنشئ خطة معالجة شاملة:
-
-## خطة المعالجة
-
-### ملخص تنفيذي
-(ملخص موجز للفجوات وخطة المعالجة)
-
-### خطة العمل التفصيلية
-| # | الفجوة | الإجراء | المسؤول | الموارد | الجدول الزمني | مؤشر النجاح |
-|---|--------|---------|---------|---------|--------------|-------------|
-| 1 | ... | ... | ... | ... | ... | ... |
-
-### الأولويات
-#### عالية (فورية)
-- ...
-
-#### متوسطة (3-6 أشهر)
-- ...
-
-#### منخفضة (6-12 شهر)
-- ...
-
-### الميزانية التقديرية
-| البند | التكلفة التقديرية |
-|-------|------------------|
-
-### مؤشرات الأداء
-| المؤشر | القيمة الحالية | القيمة المستهدفة |
-|--------|---------------|-----------------|
-
-### المخاطر والتحديات
-| المخاطرة | الأثر | خطة التخفيف |
-|----------|-------|------------|"""
-        else:
-            prompt = f"""You are an expert GRC consultant.
-
-Identified gaps in {domain} according to {framework}:
-{gaps_text}
-
-Create a comprehensive remediation plan:
-
-## Remediation Plan
-
-### Executive Summary
-(brief summary of gaps and remediation approach)
-
-### Detailed Action Plan
-| # | Gap | Action | Owner | Resources | Timeline | Success Metric |
-|---|-----|--------|-------|-----------|----------|----------------|
-| 1 | ... | ... | ... | ... | ... | ... |
-
-### Priorities
-#### High (Immediate)
-- ...
-
-#### Medium (3-6 months)
-- ...
-
-#### Low (6-12 months)
-- ...
-
-### Estimated Budget
-| Item | Estimated Cost |
-|------|----------------|
-
-### KPIs
-| KPI | Current Value | Target Value |
-|-----|---------------|--------------|
-
-### Risks & Challenges
-| Risk | Impact | Mitigation Plan |
-|------|--------|-----------------|"""
-        
-        remediation_plan = generate_ai_content(prompt, lang, content_type='gap_remediation')
+        from release_engine_v3 import document_prompts as _dp
+        prompt = _dp.remediation_prompt(
+            gaps, framework, _framework_label(framework, lang), domain, lang)
+        remediation_plan, _ = _generate_document(
+            prompt, lang, 'gap_remediation')
+        remediation_plan = _dp.fix_control_numbers(
+            _tidy_plain_document(remediation_plan), framework)
         
         return jsonify({
             'success': True,
@@ -79005,677 +78557,13 @@ def api_generate_policy():
         
         lang = data.get('language', 'en')
         
-        if lang == 'ar':
-            policy_name = data.get('policy_name', 'أمن المعلومات')
-            framework = data.get('framework', 'NCA ECC')
-            framework_ar = translate_frameworks_list_ar(framework) if framework else framework
-            prompt = f"""أنت شريك GRC من شركات المحاسبة الكبرى (ديلويت / PwC / EY / KPMG). أنشئ وثيقة سياسة **{policy_name}** شاملة وجاهزة لمجلس الإدارة بتنسيق Markdown.
-
-═══════════════════════════════════════════════
-قيود مطلقة (مخالفة أي منها = مخرج غير صالح)
-═══════════════════════════════════════════════
-1. عنوان السياسة EXACTLY "{policy_name}" — لا تغيّره أو تجعله عاماً
-2. كل قسم يجب أن يكون مباشراً عن "{policy_name}" — لا محتوى عام
-3. المرجع التنظيمي فقط "{framework_ar}" — لا تستشهد بأي إطار آخر
-4. لا تواريخ محددة — استخدم "سنوياً" و"كل 90 يوماً" و"خلال 30 يوماً من المُحفّز"
-5. لا أسماء أشخاص — استخدم المسميات الوظيفية فقط
-6. حقول التاريخ → [سيتم إضافته عند الاعتماد]
-7. لا تضف "المهارات المطلوبة" أو "الشهادات" أو "المؤهلات" في أي قسم للأدوار
-8. استخدم صياغة جداول الأنابيب فقط — لا كود بلوك، لا نقاط متداخلة في الجداول
-
-# سياسة {policy_name}
-
-| | |
-|---|---|
-| **عنوان الوثيقة** | سياسة {policy_name} |
-| **مرجع السياسة** | POL-[DOMAIN]-[SEQ] |
-| **الإطار التنظيمي** | {framework_ar} |
-| **التصنيف** | سري — للاستخدام الداخلي |
-| **الإصدار** | 1.0 |
-| **الحالة** | مسودة — في انتظار الاعتماد |
-| **تاريخ الإصدار** | [سيتم إضافته عند الاعتماد] |
-| **المراجعة التالية** | [12 شهراً من تاريخ الإصدار] |
-| **مالك السياسة** | [القسم المسؤول] |
-
----
-
-## 1. الملخص التنفيذي
-
-(اكتب 2-3 فقرات — ملخص على مستوى مجلس الإدارة يغطي: لماذا توجد هذه السياسة، المخاطر التجارية والتنظيمية التي تخففها، والنتيجة الاستراتيجية التي تمكّنها. استشهد بالتزامات {framework_ar} المحددة. لا نقاط هنا — نثر تنفيذي متدفق فقط.)
-
----
-
-## 2. الغرض والأهداف
-
-(خاص بـ {policy_name} — اذكر الأهداف القابلة للقياس التي تحققها هذه السياسة.)
-
-**أهداف السياسة:**
-| # | الهدف | مقياس النجاح | التوافق مع {framework_ar} |
-|---|-------|-------------|--------------------------|
-| 1 | (هدف) | (مستهدف قابل للقياس) | (رقم الضابط/البند) |
-| 2 | (هدف) | (مستهدف) | (رقم الضابط) |
-| 3 | (هدف) | (مستهدف) | (رقم الضابط) |
-
----
-
-## 3. النطاق
-
-**ضمن النطاق:**
-- (جميع الأطراف والأنظمة والأصول الخاضعة لهذه السياسة — خاص بـ {policy_name})
-
-**خارج النطاق صراحةً:**
-- (أي استثناءات صريحة مع المبرر)
-
----
-
-## 4. تقييم النضج
-
-| البُعد | النضج الحالي | النضج المستهدف | وصف الفجوة | الأولوية |
-|--------|-------------|---------------|-----------|---------|
-| الحوكمة والمساءلة | (1-5: أولي/ناشئ/محدد/مُدار/مُحسَّن) | (1-5) | (وصف) | (عالية/متوسطة/منخفضة) |
-| تطبيق السياسة | (1-5) | (1-5) | (وصف) | (ع/م/ن) |
-| الضوابط التقنية | (1-5) | (1-5) | (وصف) | (ع/م/ن) |
-| المراقبة والإبلاغ | (1-5) | (1-5) | (وصف) | (ع/م/ن) |
-| التدريب والتوعية | (1-5) | (1-5) | (وصف) | (ع/م/ن) |
-
----
-
-## 5. بنود السياسة
-
-### 5.1 (مجال التطبيق الأول — خاص بـ {policy_name})
-- **[اسم_السياسة]-01:** (بند سياسة كامل وقابل للتطبيق مع مرجع ضابط {framework_ar})
-- **[اسم_السياسة]-02:** (بند)
-- **[اسم_السياسة]-03:** (بند)
-
-### 5.2 (مجال التطبيق الثاني)
-- **[اسم_السياسة]-04:** (بند + مرجع {framework_ar})
-- **[اسم_السياسة]-05:** (بند)
-
-### 5.3 (مجال التطبيق الثالث)
-- **[اسم_السياسة]-06:** (بند + مرجع {framework_ar})
-- **[اسم_السياسة]-07:** (بند)
-
-### 5.4 (مجال التطبيق الرابع)
-- **[اسم_السياسة]-08:** (بند + مرجع {framework_ar})
-- **[اسم_السياسة]-09:** (بند)
-
-### 5.5 (مجال التطبيق الخامس)
-- **[اسم_السياسة]-10:** (بند + مرجع {framework_ar})
-- **[اسم_السياسة]-11:** (بند)
-
----
-
-## 6. الأدوار والسلطة والمساءلة
-
-تنبيه حاسم: لا تضف "المهارات المطلوبة" أو "الشهادات" أو "المؤهلات". الأعمدة فقط: السلطة، الواجبات، المساءلات.
-
-| الدور | السلطة | الواجبات الأساسية | المساءلات |
-|-------|-------|-----------------|-----------|
-| (المسمى الوظيفي) | (صلاحيات القرار) | (ما يفعله) | (ما يُحاسب عليه) |
-| (المسمى الوظيفي) | (الصلاحيات) | (الواجبات) | (المساءلات) |
-| (المسمى الوظيفي) | (الصلاحيات) | (الواجبات) | (المساءلات) |
-| (المسمى الوظيفي) | (الصلاحيات) | (الواجبات) | (المساءلات) |
-
----
-
-## 7. مصفوفة RACI
-
-| النشاط / مجال التحكم | مالك السياسة | تقنية المعلومات / الأمن | وحدات الأعمال | التدقيق والامتثال | الإدارة العليا |
-|----------------------|-------------|------------------------|--------------|------------------|----------------|
-| تطوير السياسة وصيانتها | A/R | C | C | C | I |
-| (نشاط خاص بـ {policy_name}) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) |
-| (نشاط) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| (نشاط) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| (نشاط) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| المراجعة السنوية للسياسة | A/R | C | I | C | I |
-| اعتماد الاستثناءات والتنازلات | A | R | R | C | I |
-
-*(R = مسؤول التنفيذ، A = المحاسب، C = يُستشار، I = يُبلَّغ)*
-
----
-
-## 8. دليل التطبيق (سد الفجوات)
-
-### 8.1 الفجوات التنظيمية المحددة
-
-| # | الفجوة | الوصف | مرجع {framework_ar} | الأولوية | الحالة |
-|---|-------|-------|---------------------|---------|-------|
-| 1 | (اسم الفجوة الخاصة بـ {policy_name}) | (الوصف) | (رقم الضابط) | عالية/متوسطة/منخفضة | مفتوحة |
-| 2 | (الفجوة) | (الوصف) | (رقم الضابط) | (الأولوية) | مفتوحة |
-| 3 | (الفجوة) | (الوصف) | (رقم الضابط) | (الأولوية) | مفتوحة |
-
-### 8.2 دليل المعالجة خطوة بخطوة
-
-لكل فجوة أعلاه، قدم دليلاً تنفيذياً تفصيلياً:
-
----
-#### معالجة الفجوة #1: [اسم الفجوة من الجدول]
-| المرحلة | الخطوة | الإجراء | المسؤول | المخرج | الإطار الزمني |
-|---------|-------|--------|--------|-------|--------------|
-| التخطيط | 1.1 | (إجراء محدد) | (الدور) | (المخرج) | الأسبوع 1-2 |
-| التخطيط | 1.2 | (إجراء) | (الدور) | (المخرج) | الأسبوع 2-4 |
-| التنفيذ | 2.1 | (إجراء) | (الدور) | (المخرج) | الشهر 1-2 |
-| التنفيذ | 2.2 | (إجراء) | (الدور) | (المخرج) | الشهر 2-3 |
-| التحقق | 3.1 | (إجراء التدقيق/الاختبار) | (الدور) | (الدليل) | الشهر 3 |
-
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-(استمر للفجوة #2، الفجوة #3 — دليل كامل لكل فجوة)
-
----
-
-## 9. مؤشرات الأداء الرئيسية (KPIs)
-
-| # | المؤشر | الأساس الحالي | الهدف | التوافق مع {framework_ar} | طريقة القياس | تكرار الإبلاغ |
-|---|-------|-------------|------|--------------------------|------------|--------------|
-| 1 | (KPI يقيس فعالية {policy_name}) | يُحدَّد لاحقاً | (الهدف %) | (مرجع الضابط) | (كيف يُقاس) | (التكرار) |
-| 2 | (KPI) | يُحدَّد لاحقاً | (الهدف) | (المرجع) | (الطريقة) | (التكرار) |
-| 3 | (KPI) | يُحدَّد لاحقاً | (الهدف) | (المرجع) | (الطريقة) | (التكرار) |
-| 4 | (KPI) | يُحدَّد لاحقاً | (الهدف) | (المرجع) | (الطريقة) | (التكرار) |
-
-### إرشادات تطبيق KPI
-
-#### دليل تطبيق KPI #1: [اسم المؤشر]
-| الخطوة | الإجراء | الأداة/النظام | المسؤول | المخرج |
-|-------|--------|--------------|--------|-------|
-| 1 | (خطوة جمع البيانات) | (الأداة) | (الدور) | (المخرج) |
-| 2 | (خطوة التحليل) | (الأداة) | (الدور) | (المخرج) |
-| 3 | (خطوة الإبلاغ) | (الأداة) | (الدور) | (التقرير) |
-
-**الصيغة:** [الحساب الدقيق: البسط / المقام × 100]
-
-(استمر للـ KPI #2، #3، #4)
-
----
-
-## 10. الامتثال والاستثناءات والإنفاذ
-
-### 10.1 متطلبات الامتثال وفق {framework_ar}
-| ضابط {framework_ar} | المتطلب | طريقة التحقق | مسؤول الامتثال |
-|--------------------|--------|-------------|--------------|
-| (رقم الضابط) | (المتطلب المحدد) | (كيف يُتحقق) | (الدور) |
-| (رقم الضابط) | (المتطلب) | (الطريقة) | (الدور) |
-
-### 10.2 إدارة الاستثناءات
-| نوع الاستثناء | سلطة الاعتماد | المدة القصوى | تكرار المراجعة |
-|--------------|-------------|------------|--------------|
-| استثناء تقني مؤقت | (الدور) | 90 يوماً | شهرياً |
-| استثناء تشغيلي | (الدور) | 180 يوماً | ربع سنوياً |
-| تنازل دائم | الإدارة العليا | مراجعة سنوية | سنوياً |
-
-### 10.3 الإنفاذ والعواقب
-| شدة المخالفة | الوصف | العاقبة | مسار التصعيد |
-|-------------|-------|--------|-------------|
-| بسيطة | (الوصف) | (العاقبة) | (المسار) |
-| متوسطة | (الوصف) | (العاقبة) | (المسار) |
-| خطيرة | (الوصف) | (العاقبة) | (المسار) |
-| حرجة | (الوصف) | (العاقبة) | (المسار) |
-
-### 10.4 جدول المراجعة
-| نوع المراجعة | التكرار | أحداث مُحفِّزة | المسؤول |
-|-------------|--------|--------------|--------|
-| مراجعة مجدولة | سنوياً | قائمة على التقويم | مالك السياسة |
-| مراجعة مُحفَّزة | حسب الحاجة | تغيير تنظيمي / حادثة / نتيجة تدقيق | مالك السياسة + الامتثال |
-| مراجعة طارئة | فورية | خرق حرج أو توجيه تنظيمي | الراعي التنفيذي |
-
----
-**اعتمده:** [سيتم إضافته عند الاعتماد]
-**تاريخ الإصدار:** [سيتم إضافته عند الاعتماد]
-**الإصدار:** 1.0
-**المالك:** [القسم المسؤول]"""
-        else:
-            policy_name = data.get('policy_name', 'Information Security')
-            framework = data.get('framework', 'NCA ECC')
-            prompt = f"""You are a Big-4 GRC Partner (Deloitte / PwC / EY / KPMG level). Generate a comprehensive, board-ready **{policy_name}** Policy document in Markdown format.
-
-═══════════════════════════════════════════════
-ABSOLUTE CONSTRAINTS (violating any = invalid output)
-═══════════════════════════════════════════════
-1. Policy title is EXACTLY "{policy_name}" — never rename it or make it generic
-2. Every section must be DIRECTLY about "{policy_name}" — no generic InfoSec filler
-3. Regulatory reference is ONLY "{framework}" — do NOT cite any other framework
-4. No specific calendar dates — use "Annually", "Every 90 days", "Within 30 days of trigger"
-5. No person names — use role titles only
-6. Date fields → [To be added upon approval]
-7. Do NOT include "Required Skills", "Certifications", or "Qualifications" in any roles section
-8. Use ONLY pipe-table syntax — NO code blocks, NO nested bullets inside tables
-9. CRITICAL: Always place TWO blank lines before every table and ONE blank line after it — prevents text merging with table headers
-
-DOCUMENT STYLE:
-- Formal, executive-register English (board-room quality)
-- "The Organization shall" / "All Personnel must" / "Systems and processes are required to"
-- Cite specific {framework} control IDs/clause references wherever possible
-- Each policy statement must be a complete, enforceable obligation
-
-═══════════════════════════════════════════════
-DOCUMENT STRUCTURE (follow exactly — 10 sections)
-═══════════════════════════════════════════════
-
-# {policy_name} Policy
-
-| | |
-|---|---|
-| **Document Title** | {policy_name} Policy |
-| **Policy Reference** | POL-[DOMAIN]-[SEQ] |
-| **Regulatory Framework** | {framework} |
-| **Classification** | Confidential — Internal Use |
-| **Version** | 1.0 |
-| **Status** | Draft — Pending Approval |
-| **Issue Date** | [To be added upon approval] |
-| **Next Review** | [12 months from issue date] |
-| **Policy Owner** | [Responsible Department] |
-
----
-
-## 1. Executive Summary
-
-(Write 2-3 paragraphs — board-level summary covering: WHY this policy exists, the business and regulatory risk it mitigates, and the strategic outcome it enables. Reference specific {framework} obligations. NO bullet points here — flowing executive prose only.)
-
----
-
-## 2. Purpose & Objectives
-
-(Specific to {policy_name} — state the measurable objectives this policy achieves. NOT a generic "to protect information" statement.)
-
-**Policy Objectives:**
-| # | Objective | Success Metric | {framework} Alignment |
-|---|-----------|----------------|----------------------|
-| 1 | (Objective) | (Measurable target) | (Control ID/clause) |
-| 2 | (Objective) | (Measurable target) | (Control ID/clause) |
-| 3 | (Objective) | (Measurable target) | (Control ID/clause) |
-
----
-
-## 3. Scope
-
-**In Scope:**
-- (All parties, systems, and assets governed by this policy — specific to {policy_name})
-
-**Explicitly Out of Scope:**
-- (Any explicit exclusions with justification)
-
----
-
-## 4. Maturity Assessment
-
-(Assess the organization's current and target maturity for {policy_name} across 5 dimensions)
-
-| Dimension | Current Maturity | Target Maturity | Gap Description | Priority |
-|-----------|-----------------|-----------------|-----------------|----------|
-| Governance & Accountability | (1-5: Initial/Developing/Defined/Managed/Optimized) | (1-5) | (Description) | (High/Med/Low) |
-| Policy Enforcement | (1-5) | (1-5) | (Description) | (H/M/L) |
-| Technical Controls | (1-5) | (1-5) | (Description) | (H/M/L) |
-| Monitoring & Reporting | (1-5) | (1-5) | (Description) | (H/M/L) |
-| Training & Awareness | (1-5) | (1-5) | (Description) | (H/M/L) |
-
----
-
-## 5. Policy Statements
-
-(Write at least 5 substantive subsections — each a distinct enforcement domain of {policy_name})
-
-### 5.1 (First Enforcement Domain — specific to {policy_name})
-- **[Policy_Name]-01:** (Complete, enforceable policy statement with {framework} clause reference)
-- **[Policy_Name]-02:** (Statement)
-- **[Policy_Name]-03:** (Statement)
-
-### 5.2 (Second Enforcement Domain)
-- **[Policy_Name]-04:** (Statement + {framework} ref)
-- **[Policy_Name]-05:** (Statement)
-
-### 5.3 (Third Enforcement Domain)
-- **[Policy_Name]-06:** (Statement + {framework} ref)
-- **[Policy_Name]-07:** (Statement)
-
-### 5.4 (Fourth Enforcement Domain)
-- **[Policy_Name]-08:** (Statement + {framework} ref)
-- **[Policy_Name]-09:** (Statement)
-
-### 5.5 (Fifth Enforcement Domain)
-- **[Policy_Name]-10:** (Statement + {framework} ref)
-- **[Policy_Name]-11:** (Statement)
-
----
-
-## 6. Roles, Authority & Accountability
-
-CRITICAL: Do NOT include "Required Skills", "Certifications", or "Qualifications". Only Authority, Duties, and Accountabilities.
-
-| Role | Authority | Core Duties | Accountabilities |
-|------|-----------|-------------|-----------------|
-| (Role Title) | (Decision rights) | (What they do) | (What they are held responsible for) |
-| (Role Title) | (Decision rights) | (Duties) | (Accountabilities) |
-| (Role Title) | (Decision rights) | (Duties) | (Accountabilities) |
-| (Role Title) | (Decision rights) | (Duties) | (Accountabilities) |
-
----
-
-## 7. RACI Matrix
-
-| Activity / Control Area | Policy Owner | IT / Security | Business Units | Audit & Compliance | Executive / Board |
-|--------------------------|-------------|---------------|----------------|-------------------|-------------------|
-| Policy Development & Maintenance | A/R | C | C | C | I |
-| (Activity specific to {policy_name}) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) | (R/A/C/I) |
-| (Activity) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| (Activity) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| (Activity) | (RACI) | (RACI) | (RACI) | (RACI) | (RACI) |
-| Annual Policy Review | A/R | C | I | C | I |
-| Exception & Waiver Approval | A | R | R | C | I |
-
-*(R = Responsible, A = Accountable, C = Consulted, I = Informed)*
-
----
-
-## 8. Implementation Playbook (Gap Mitigation)
-
-### 8.1 Identified Compliance Gaps
-
-| # | Gap | Description | {framework} Ref | Priority | Status |
-|---|-----|-------------|----------------|----------|--------|
-| 1 | (Gap name specific to {policy_name}) | (Description) | (Control ID) | High/Med/Low | Open |
-| 2 | (Gap name) | (Description) | (Control ID) | (Priority) | Open |
-| 3 | (Gap name) | (Description) | (Control ID) | (Priority) | Open |
-
-### 8.2 Step-by-Step Remediation Playbook
-
-For EACH gap above, provide a detailed implementation guide:
-
----
-#### Gap #1 Remediation: [Gap Name from table]
-| Phase | Step | Action | Owner | Deliverable | Timeframe |
-|-------|------|--------|-------|-------------|-----------|
-| Planning | 1.1 | (Specific action) | (Role) | (Deliverable) | Week 1-2 |
-| Planning | 1.2 | (Action) | (Role) | (Deliverable) | Week 2-4 |
-| Execution | 2.1 | (Action) | (Role) | (Deliverable) | Month 1-2 |
-| Execution | 2.2 | (Action) | (Role) | (Deliverable) | Month 2-3 |
-| Verification | 3.1 | (Audit/Test action) | (Role) | (Evidence) | Month 3 |
-
-**Evidence Required:** ☐ (Evidence item 1) ☐ (Evidence item 2) ☐ (Evidence item 3)
-
-(Continue for Gap #2, Gap #3 — one complete playbook per gap)
-
----
-
-## 9. Key Performance Indicators (KPIs)
-
-| # | KPI | Current Baseline | Target | {framework} Alignment | Measurement Method | Reporting Frequency |
-|---|-----|-----------------|--------|----------------------|-------------------|---------------------|
-| 1 | (KPI measuring {policy_name} effectiveness) | To be assessed | (Target %) | (Control ref) | (How measured) | (Frequency) |
-| 2 | (KPI) | To be assessed | (Target) | (Ref) | (Method) | (Frequency) |
-| 3 | (KPI) | To be assessed | (Target) | (Ref) | (Method) | (Frequency) |
-| 4 | (KPI) | To be assessed | (Target) | (Ref) | (Method) | (Frequency) |
-
-### KPI Implementation Guidelines
-
-For EACH KPI, provide a specific measurement guide:
-
-#### KPI #1 Implementation Guide: [KPI Name]
-| Step | Action | Tool/System | Owner | Output |
-|------|--------|-------------|-------|--------|
-| 1 | (Data collection step) | (Tool) | (Role) | (Output) |
-| 2 | (Analysis step) | (Tool) | (Role) | (Output) |
-| 3 | (Reporting step) | (Tool) | (Role) | (Report) |
-
-**Formula:** [Exact calculation: Numerator / Denominator × 100]
-
-(Continue for KPI #2, #3, #4)
-
----
-
-## 10. Compliance, Exceptions & Enforcement
-
-### 10.1 Compliance Requirements per {framework}
-| {framework} Control | Requirement | Verification Method | Compliance Owner |
-|--------------------|-------------|---------------------|-----------------|
-| (Control ID) | (Specific requirement) | (How verified) | (Role) |
-| (Control ID) | (Requirement) | (Method) | (Role) |
-
-### 10.2 Exception Management
-| Exception Type | Approval Authority | Maximum Duration | Review Frequency |
-|---------------|-------------------|-----------------|-----------------|
-| Temporary Technical Exception | (Role) | 90 days | Monthly |
-| Business Operational Exception | (Role) | 180 days | Quarterly |
-| Permanent Waiver | Executive / Board | Annual review | Annually |
-
-### 10.3 Enforcement & Consequences
-| Violation Severity | Description | Consequence | Escalation Path |
-|-------------------|-------------|-------------|-----------------|
-| Minor | (Description) | (Consequence) | (Path) |
-| Moderate | (Description) | (Consequence) | (Path) |
-| Severe | (Description) | (Consequence) | (Path) |
-| Critical | (Description) | (Consequence) | (Path) |
-
-### 10.4 Review Schedule
-| Review Type | Frequency | Trigger Events | Responsible |
-|-------------|-----------|----------------|-------------|
-| Scheduled Review | Annually | Calendar-based | Policy Owner |
-| Triggered Review | As needed | Regulatory change / incident / audit finding | Policy Owner + Compliance |
-| Emergency Review | Immediate | Critical breach or regulatory directive | Executive Sponsor |
-
----
-**Approved by:** [To be added upon approval]
-**Issue Date:** [To be added upon approval]
-**Version:** 1.0
-**Policy Owner:** [Responsible Department]
-- Penalties for non-compliance
-
----
-**Issue Date:** [To be added upon approval]
-**Version:** 1.0
-**Owner:** [Responsible Department]"""
-
-        if is_procedure:
-            fw_name = data.get('framework', '')
-            proc_name = data.get('policy_name', '')
-            if lang == 'ar':
-                framework_ar = translate_frameworks_list_ar(fw_name) if fw_name else fw_name
-                prompt = f"""أنشئ وثيقة إجراء تشغيلي احترافية ومفصلة بعنوان "{proc_name}" بتنسيق Markdown.
-
-تحذير حاسم: هذا إجراء تشغيلي وليس سياسة. لا تكتب بنود سياسة أو عبارات مثل "يجب على المنظمة". اكتب خطوات تنفيذية عملية يومية.
-
-الإطار التنظيمي: {framework_ar}
-لا تذكر أي إطار آخر غير {framework_ar}.
-
-# إجراء {proc_name}
-
-## 1. الغرض والنطاق
-(وصف الغرض التشغيلي من هذا الإجراء وعلاقته بمتطلبات {framework_ar})
-
-## 2. الضوابط المطبقة من {framework_ar}
-| رقم الضابط | وصف الضابط | متطلب الامتثال |
-|------------|-----------|---------------|
-| (رقم) | (وصف) | (متطلب) |
-
-## 3. الأدوار والمسؤوليات (مصفوفة RACI)
-| النشاط | المسؤول (R) | المحاسب (A) | المستشار (C) | المُبلَّغ (I) |
-|--------|------------|------------|-------------|-------------|
-| (نشاط) | (دور) | (دور) | (دور) | (دور) |
-
-## 4. المتطلبات المسبقة والأدوات
-| المتطلب | الوصف | الحالة |
-|---------|-------|-------|
-| (أداة/نظام) | (وصف) | (مطلوب/اختياري) |
-
-## 5. خطوات التنفيذ التفصيلية
-### 5.1 (عنوان المرحلة الأولى)
-**الخطوة 1:** (وصف تفصيلي مع إشارة لرقم ضابط {framework_ar})
-**الخطوة 2:** (وصف)
-...
-
-### 5.2 (عنوان المرحلة الثانية)
-...
-
-## 6. نقاط القرار
-لكل نقطة قرار في الإجراء، استخدم جدول قرارات بهذا التنسيق:
-
-| نقطة القرار | الشرط | إذا نعم → الإجراء | إذا لا → الإجراء |
-|-------------|-------|-------------------|------------------|
-| (وصف نقطة القرار) | (الشرط المطلوب التحقق منه) | (الخطوات عند التحقق) | (الخطوات البديلة أو التصعيد) |
-
-أضف عدة جداول قرار حسب الحاجة لتغطية جميع المسارات التشغيلية.
-
-## 7. التحقق والمراجعة
-(خطوات التحقق من صحة التنفيذ)
-
-## 8. معالجة الاستثناءات
-(إجراءات التعامل مع الحالات غير المعتادة)
-
-## 9. متطلبات الأدلة والتوثيق
-| نوع الدليل | الوصف | طريقة الحفظ | مدة الاحتفاظ |
-|-----------|-------|------------|-------------|
-| (دليل) | (وصف) | (طريقة) | (مدة) |
-
-## 10. النماذج والقوالب
-لكل نموذج أو قالب مطلوب، استخدم جدول بهذا التنسيق:
-
-**نموذج: (عنوان النموذج)**
-
-| الحقل | القيمة |
-|-------|--------|
-| معرف النموذج | [AUTO-GENERATED] |
-| التاريخ | [DATE] |
-| (اسم الحقل) | [VALUE] |
-| (اسم الحقل) | [VALUE] |
-| التوقيع | [SIGNATURE] |
-| تاريخ المراجعة القادمة | [REVIEW_DATE] |
-
-## 11. متطلبات حفظ السجلات
-(متطلبات الأرشفة والتوثيق)
-
-## 12. جدول المراجعة والتحديث
-| التكرار | النوع | المسؤول |
-|---------|-------|--------|
-| (فترة) | (نوع المراجعة) | (الدور) |
-
----
-**تاريخ الإصدار:** [سيتم إضافته عند الاعتماد]
-**رقم الإصدار:** 1.0
-**المالك:** [القسم المسؤول]
-
-تعليمات إضافية:
-- كل خطوة يجب أن تشير إلى رقم ضابط محدد من {framework_ar}
-- استخدم أفعال إجرائية: "نفذ"، "تحقق"، "وثّق"، "أرسل"، "راجع"
-- لا تستخدم تواريخ محددة
-- لا تستخدم أسماء أشخاص
-- اكتب بأسلوب تشغيلي عملي وليس سياسي
-- تحذير حاسم: لا تستخدم أبداً أقواس الكود الثلاثية - استخدم الجداول فقط لعرض مخططات القرار والنماذج والقوالب"""
-            else:
-                prompt = f"""Generate a professional operational PROCEDURE document titled "{proc_name}" in Markdown format.
-
-CRITICAL WARNING: This is an OPERATIONAL PROCEDURE, NOT a policy. Do NOT write policy statements like "The Organization shall". Write practical, day-to-day executable steps.
-
-Reference Framework: {fw_name}
-Do NOT mention any other framework.
-
-# {proc_name} Procedure
-
-## 1. Purpose & Scope
-(Operational purpose of this procedure and its relation to {fw_name} requirements)
-
-## 2. Applicable {fw_name} Controls
-| Control ID | Control Description | Compliance Requirement |
-|-----------|-------------------|----------------------|
-| (ID) | (Description) | (Requirement) |
-
-## 3. Roles & Responsibilities (RACI Matrix)
-| Activity | Responsible (R) | Accountable (A) | Consulted (C) | Informed (I) |
-|----------|-----------------|-----------------|---------------|-------------|
-| (Activity) | (Role) | (Role) | (Role) | (Role) |
-
-## 4. Prerequisites & Tools
-| Requirement | Description | Status |
-|------------|-------------|--------|
-| (Tool/System) | (Description) | (Required/Optional) |
-
-## 5. Detailed Step-by-Step Instructions
-### 5.1 (Phase 1 Title)
-**Step 1:** (Detailed description referencing specific {fw_name} control ID)
-**Step 2:** (Description)
-...
-
-### 5.2 (Phase 2 Title)
-...
-
-## 6. Decision Points
-For each decision point in the procedure, use a decision table in this format:
-
-| Decision Point | Condition | If Yes → Action | If No → Action |
-|---------------|-----------|-----------------|----------------|
-| (Description of decision point) | (Condition to evaluate) | (Steps when condition is met) | (Alternative steps or escalation) |
-
-Add multiple decision tables as needed to cover all operational paths.
-
-## 7. Verification & Validation
-(Steps to verify correct execution)
-
-## 8. Exception Handling
-(Procedures for unusual cases)
-
-## 9. Evidence & Documentation Requirements
-| Evidence Type | Description | Storage Method | Retention Period |
-|--------------|-------------|----------------|-----------------|
-| (Evidence) | (Description) | (Method) | (Period) |
-
-## 10. Forms & Templates
-For each required form or template, use a table in this format:
-
-**Form: (Form Title)**
-
-| Field | Value |
-|-------|-------|
-| Form ID | [AUTO-GENERATED] |
-| Date | [DATE] |
-| (Field Name) | [VALUE] |
-| (Field Name) | [VALUE] |
-| Signature | [SIGNATURE] |
-| Next Review Date | [REVIEW_DATE] |
-
-## 11. Record Keeping Requirements
-(Archival and documentation requirements)
-
-## 12. Review & Update Schedule
-| Frequency | Review Type | Responsible |
-|-----------|------------|-------------|
-| (Period) | (Type) | (Role) |
-
----
-**Issue Date:** [To be added upon approval]
-**Version:** 1.0
-**Owner:** [Responsible Department]
-
-Additional Instructions:
-- Every step must reference a specific {fw_name} control ID
-- Use action verbs: "Execute", "Verify", "Document", "Submit", "Review"
-- Do NOT use specific dates
-- Do NOT use person names
-- Write in practical operational style, NOT policy style
-- CRITICAL: NEVER use code blocks (triple backticks) - use ONLY markdown tables for decision points, forms, and templates"""
+        prompt = _build_policy_prompt(data, session['user_id'])
         # ── Inject strategy context if available ──
         _strat_ctx = get_strategy_context(session.get('user_id'), domain)
         if _strat_ctx:
             prompt = _strat_ctx + "\n\nALIGNMENT RULE: This document must directly address the gaps and initiatives listed above. Do not invent new gaps that contradict the strategy.\n\n" + prompt
 
-        # ── Inject org memory for consulting-grade context ─────────────────────
-        try:
-            _pmem = get_db().execute(
-                'SELECT risk_appetite, key_constraints, governance_model, terminology_notes, '
-                'approved_roles, recurring_risks FROM org_memory WHERE user_id=? AND domain=?',
-                (session['user_id'], domain)
-            ).fetchone()
-            if _pmem:
-                _pmem_parts = []
-                if _pmem['risk_appetite']: _pmem_parts.append(f"Risk Appetite: {_pmem['risk_appetite']}")
-                if _pmem['governance_model']: _pmem_parts.append(f"Governance Model: {_pmem['governance_model']}")
-                if _pmem['approved_roles']: _pmem_parts.append(f"Approved Roles: {_pmem['approved_roles']}")
-                if _pmem['key_constraints']: _pmem_parts.append(f"Constraints: {_pmem['key_constraints']}")
-                if _pmem['terminology_notes']: _pmem_parts.append(f"Terminology: {_pmem['terminology_notes']}")
-                if _pmem_parts:
-                    _pmem_block = '\n\nORGANISATION CONTEXT FROM MEMORY:\n' + '\n'.join(_pmem_parts) + '\nUse these terms, roles, and constraints throughout the policy.\n'
-                    prompt = _pmem_block + prompt
-        except Exception as _pme:
-            print(f"[POLICY] org memory inject (non-fatal): {_pme}", flush=True)
-
-        content = generate_ai_content(prompt, lang, content_type='policy')
+        content, _complete = _generate_document(prompt, lang, 'policy')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[POLICY] save_decision=BLOCKED '
@@ -79684,12 +78572,16 @@ Additional Instructions:
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'policy')
         except Exception:
             pass
 
         # ── Repair + pre-save structural validation ──────────────────────────────
+        from release_engine_v3.document_prompts import fix_control_numbers
+        content = fix_control_numbers(content, data.get('framework', ''))
         content, _pol_val = _repair_and_revalidate(content, 'policy', lang)
+        if not _complete:
+            _pol_val = _incomplete_note(_pol_val, lang)
         if not _pol_val['valid']:
             print(f"[POLICY] Structural issues after repair: {_pol_val['issues']}", flush=True)
         
@@ -79767,336 +78659,13 @@ def api_analyze_risk():
         
         lang = data.get('language', 'en')
         
-        if lang == 'ar':
-            # Determine expected controls for Arabic
-            threat_text_ar = data.get('threat', '').lower()
-            scenario_hint_ar = ''
-            if any(k in threat_text_ar for k in ['insider', 'داخلي', 'موظف', 'تهديد داخلي']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (تهديد داخلي يستهدف {data.get('asset', 'الأصل')}):
-1. تحليلات سلوك المستخدم والكيان (UEBA) - للكشف عن السلوك غير الطبيعي
-2. مراقبة نشاط قاعدة البيانات (DAM) - لمراقبة الاستعلامات المشبوهة
-3. منع تسريب البيانات (DLP) - خاصة لمسارات تصدير البيانات
-لا تقترح "تفعيل MFA" أو "تدريب التوعية" كضوابط أساسية للتهديدات الداخلية."""
-            elif any(k in threat_text_ar for k in ['فدية', 'ransomware', 'تشفير.*خبيث']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (فدية تستهدف {data.get('asset', 'الأصل')}):
-1. EDR مع كشف سلوكي وعزل تلقائي
-2. نسخ احتياطية معزولة وغير قابلة للتعديل مع إجراءات استعادة مختبرة
-3. بوابة بريد مع حماية رمل للمرفقات وتفجير URL"""
-            elif any(k in threat_text_ar for k in ['تصيد', 'phishing', 'هندسة اجتماعية']):
-                scenario_hint_ar = f"""
-لهذا السيناريو (تصيد/هندسة اجتماعية):
-1. بوابة أمن بريد مع تطبيق DMARC/DKIM/SPF
-2. برنامج محاكاة تصيد دوري مع تتبع المقاييس
-3. قواعد كشف اختراق البريد التجاري (BEC)"""
-
-            prompt = f"""حلل سيناريو الخطر التالي بتنسيق Markdown احترافي:
-الفئة: {data.get('category', 'عام')}
-الأصل: {data.get('asset', 'النظام')}
-التهديد: {data.get('threat', 'وصول غير مصرح')}
-
-⚠⚠⚠ أهم قاعدة — ضوابط خاصة بالسيناريو فقط:
-أنت تحلل سيناريو محدد: "{data.get('threat', '')}" يستهدف "{data.get('asset', '')}".
-الضوابط الموصى بها يجب أن تكون مخصصة لهذا التهديد والأصل بالتحديد.
-
-ضوابط محظورة (لا تستخدمها):
-❌ "تفعيل المصادقة متعددة العوامل" — عامة جداً لتحليل تهديد محدد
-❌ "تحديث أنظمة الكشف عن التهديدات" — غامضة وغير مستهدفة
-❌ "تدريب التوعية الأمنية للموظفين" — ممارسة عامة وليست ضابطاً خاصاً بالتهديد
-
-{scenario_hint_ar}
-
-كل ضابط يجب أن يسمي تقنية أو أداة أو تقنية محددة تعالج مباشرة "{data.get('threat', '')}".
-الضوابط يجب أن تعالج مباشرة التهديد "{data.get('threat', '')}" الذي يستهدف الأصل "{data.get('asset', '')}".
-
-تعليمات صارمة ومهمة جداً:
-1. لا تستخدم أي تواريخ محددة مطلقاً (مثل 2024، 2025، يناير، فبراير، إلخ)
-2. لا تستخدم أي أسماء أشخاص
-3. استخدم فقط عبارات نسبية مثل: "خلال 30 يوم"، "خلال 60 يوم"، "خلال 90 يوم"
-4. للتواريخ استخدم: [سيتم إضافته]
-
-استخدم التنسيق التالي:
-
-# تحليل المخاطر
-
-## ملخص تقييم الخطر
-| العنصر | القيمة |
-|--------|-------|
-| فئة الخطر | {data.get('category', 'عام')} |
-| الأصل المتأثر | {data.get('asset', 'النظام')} |
-| مستوى الخطر | [عالي/متوسط/منخفض] |
-| درجة الخطر | [X/10] |
-
-## تحليل التهديد
-وصف التهديد ومصادره المحتملة
-
-## تحليل الأثر
-| نوع الأثر | الوصف | المستوى |
-|----------|-------|---------|
-| مالي | الوصف | المستوى |
-| تشغيلي | الوصف | المستوى |
-
-## تقييم الاحتمالية
-| العامل | التقييم |
-|--------|---------|
-| العامل | القيمة |
-
-## الضوابط الموصى بها
-
-### جدول ملخص الضوابط:
-| # | الضابط | الأولوية | الجدول الزمني | التكلفة المقدرة | الحالة |
-|---|--------|----------|---------------|-----------------|--------|
-| 1 | [اسم الضابط] | عالية | فوري | يحتاج تقييم |
-| 2 | [اسم الضابط] | عالية | خلال 30 يوم | يحتاج تقييم |
-| 3 | [اسم الضابط] | متوسطة | خلال 60 يوم | يحتاج تقييم |
-
-### دليل تنفيذ الضوابط:
-
-يجب كتابة دليل تنفيذ منفصل لكل ضابط موصى به (3 أدلة على الأقل)
-
----
-#### دليل تنفيذ الضابط رقم 1: [اسم الضابط]
-
-**الخطوات التفصيلية:**
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التحضير | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحضير | 1.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-
-**الأدلة المطلوبة للإغلاق:**
-- [ ] (دليل 1)
-- [ ] (دليل 2)
-- [ ] (دليل 3)
-
----
-#### دليل تنفيذ الضابط رقم 2: [اسم الضابط]
-
-**الخطوات التفصيلية:**
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التحضير | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحضير | 1.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-
-**الأدلة المطلوبة للإغلاق:**
-- [ ] (دليل 1)
-- [ ] (دليل 2)
-- [ ] (دليل 3)
-
----
-#### دليل تنفيذ الضابط رقم 3: [اسم الضابط]
-
-**الخطوات التفصيلية:**
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التحضير | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-
-**الأدلة المطلوبة للإغلاق:**
-- [ ] (دليل 1)
-- [ ] (دليل 2)
-- [ ] (دليل 3)
-
----
-
-### ضوابط كاشفة
-- القائمة
-
-### ضوابط تصحيحية
-- القائمة
-
-## الخطر المتبقي
-| السيناريو | قبل الضوابط | بعد الضوابط |
-|----------|------------|------------|
-
----
-**تاريخ التقييم:** [سيتم إضافته]
-**المراجعة القادمة:** خلال 6 أشهر"""
-        else:
-            # Determine expected controls based on threat keywords
-            threat_text = data.get('threat', '').lower()
-            asset_text = data.get('asset', '').lower()
-            scenario_hint = ''
-            if any(k in threat_text for k in ['insider', 'internal', 'employee', 'disgruntled']):
-                scenario_hint = f"""
-For this INSIDER THREAT scenario targeting {data.get('asset', 'the asset')}, the controls MUST include:
-1. User and Entity Behavior Analytics (UEBA) - to detect anomalous user behavior
-2. Database Activity Monitoring (DAM) - to monitor and alert on suspicious database queries
-3. Data Loss Prevention (DLP) - specifically for database export paths and bulk data transfers
-Do NOT suggest "Enable MFA" or "Security awareness training" as primary controls for insider threats."""
-            elif any(k in threat_text for k in ['ransomware', 'ransom', 'encrypt']):
-                scenario_hint = f"""
-For this RANSOMWARE scenario targeting {data.get('asset', 'the asset')}, the controls MUST include:
-1. EDR with behavioral detection and automated isolation
-2. Immutable air-gapped backup strategy with tested restore procedures
-3. Email gateway with attachment sandboxing and URL detonation"""
-            elif any(k in threat_text for k in ['phishing', 'spear', 'social engineer', 'bec']):
-                scenario_hint = f"""
-For this PHISHING/SOCIAL ENGINEERING scenario, the controls MUST include:
-1. Email security gateway with DMARC/DKIM/SPF enforcement
-2. Phishing simulation campaign program with metrics tracking
-3. Business Email Compromise (BEC) detection rules"""
-            elif any(k in threat_text for k in ['ddos', 'denial', 'flood']):
-                scenario_hint = f"""
-For this DDoS scenario, the controls MUST include:
-1. WAF with rate limiting and bot detection
-2. CDN-based DDoS mitigation service
-3. Traffic scrubbing and clean-pipe service"""
-            elif any(k in threat_text for k in ['breach', 'exfiltrat', 'leak', 'exposure']):
-                scenario_hint = f"""
-For this DATA BREACH scenario, the controls MUST include:
-1. Data classification system with automated labeling
-2. DLP across all channels (email, web, USB, cloud)
-3. Database activity monitoring with access anomaly detection"""
-            elif any(k in threat_text for k in ['cloud', 'misconfig', 'saas']):
-                scenario_hint = f"""
-For this CLOUD SECURITY scenario, the controls MUST include:
-1. Cloud Security Posture Management (CSPM) with continuous scanning
-2. Cloud IAM hardening with least-privilege enforcement
-3. Cloud workload protection platform (CWPP)"""
-
-            prompt = f"""Analyze this risk scenario in professional Markdown format:
-Category: {data.get('category', 'General')}
-Asset: {data.get('asset', 'System')}
-Threat: {data.get('threat', 'Unauthorized Access')}
-
-⚠⚠⚠ MOST CRITICAL RULE — SCENARIO-SPECIFIC CONTROLS ONLY:
-You are analyzing a SPECIFIC scenario: "{data.get('threat', '')}" targeting "{data.get('asset', '')}".
-The recommended controls MUST be tailored to THIS EXACT threat and asset combination.
-
-BANNED GENERIC CONTROLS (do NOT use these):
-❌ "Enable Multi-Factor Authentication" — too generic for a specific threat analysis
-❌ "Update Threat Detection Systems" — vague and not targeted
-❌ "Employee Security Awareness Training" — this is a general practice, not a threat-specific control
-
-{scenario_hint}
-
-If you cannot identify threat-specific controls, you are doing this wrong. Every control must NAME a specific technology, tool, or technique that directly mitigates "{data.get('threat', '')}".
-
-The controls MUST directly address the specific threat "{data.get('threat', '')}" targeting the specific asset "{data.get('asset', '')}".
-Each control implementation guide must include tools/technologies specific to this threat scenario.
-
-STRICT AND IMPORTANT INSTRUCTIONS:
-1. Do NOT use any specific dates (like 2024, 2025, January, February, etc.)
-2. Do NOT use any person names
-3. Use ONLY relative timeframes like: "Within 30 days", "Within 60 days", "Within 90 days"
-4. For dates use: [To be added]
-
-Use the following format:
-
-# Risk Analysis
-
-## Risk Assessment Summary
-| Element | Value |
-|---------|-------|
-| Risk Category | {data.get('category', 'General')} |
-| Affected Asset | {data.get('asset', 'System')} |
-| Risk Level | [High/Medium/Low] |
-| Risk Score | [X/10] |
-
-## Threat Analysis
-Description of threat and potential sources
-
-## Impact Analysis
-| Impact Type | Description | Level |
-|-------------|-------------|-------|
-| Financial | Description | Level |
-| Operational | Description | Level |
-
-## Likelihood Assessment
-| Factor | Assessment |
-|--------|------------|
-| Factor | Value |
-
-## Recommended Controls
-
-### Control Summary Table:
-| # | Control | Priority | Timeline | Status |
-|---|---------|----------|----------|--------|
-| 1 | [Control name] | High | Within 30 days | To Be Assessed |
-| 2 | [Control name] | Medium | Within 60 days | To Be Assessed |
-| 3 | [Control name] | Low | Within 90 days | To Be Assessed |
-
-### Control Implementation Guidelines:
-
----
-#### Control #1 Implementation Guide: [Control Name]
-
-**Step-by-Step Implementation:**
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Preparation | 1.1 | [Step description] | [Team] | [Output] |
-| Preparation | 1.2 | [Step description] | [Team] | [Output] |
-| Implementation | 2.1 | [Step description] | [Team] | [Output] |
-| Implementation | 2.2 | [Step description] | [Team] | [Output] |
-| Verification | 3.1 | [Step description] | [Team] | [Output] |
-
-**Evidence Required:**
-- [ ] [Evidence item 1]
-- [ ] [Evidence item 2]
-- [ ] [Evidence item 3]
-
----
-#### Control #2 Implementation Guide: [Control Name]
-
-**Step-by-Step Implementation:**
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Preparation | 1.1 | [Step description] | [Team] | [Output] |
-| Preparation | 1.2 | [Step description] | [Team] | [Output] |
-| Implementation | 2.1 | [Step description] | [Team] | [Output] |
-| Implementation | 2.2 | [Step description] | [Team] | [Output] |
-| Verification | 3.1 | [Step description] | [Team] | [Output] |
-
-**Evidence Required:**
-- [ ] [Evidence item 1]
-- [ ] [Evidence item 2]
-- [ ] [Evidence item 3]
-
----
-#### Control #3 Implementation Guide: [Control Name]
-
-**Step-by-Step Implementation:**
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Preparation | 1.1 | [Step description] | [Team] | [Output] |
-| Implementation | 2.1 | [Step description] | [Team] | [Output] |
-| Verification | 3.1 | [Step description] | [Team] | [Output] |
-
-**Evidence Required:**
-- [ ] [Evidence item 1]
-- [ ] [Evidence item 2]
-- [ ] [Evidence item 3]
-
----
-
-### Detective Controls
-- List
-
-### Corrective Controls
-- List
-
-## Residual Risk
-| Scenario | Before Controls | After Controls |
-|----------|-----------------|----------------|
-
----
-**Assessment Date:** [To be added]
-**Next Review:** Within 6 months"""
-
+        prompt = _build_risk_prompt(data)
         # ── Inject strategy context if available ──
         _strat_ctx_risk = get_strategy_context(session.get('user_id'), domain)
         if _strat_ctx_risk:
             prompt = _strat_ctx_risk + "\n\nALIGNMENT RULE: This risk analysis must be consistent with the known risks and gaps from the strategy. Do not invent risks that contradict the strategy context.\n\n" + prompt
 
-        content = generate_ai_content(prompt, lang, content_type='risk')
+        content, _complete = _generate_document(prompt, lang, 'risk')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[RISK] save_decision=BLOCKED '
@@ -80189,7 +78758,8 @@ Description of threat and potential sources
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, 'risk', data.get('domain'), lang)
         except Exception:
             pass
         
@@ -80218,6 +78788,8 @@ Description of threat and potential sources
         risk_id = None
         # ── Repair + pre-save structural validation ──────────────────────────────
         content, _risk_val = _repair_and_revalidate(content, 'risk', lang)
+        if not _complete:
+            _risk_val = _incomplete_note(_risk_val, lang)
         if not _risk_val['valid']:
             print(f"[RISK] Structural issues after repair: {_risk_val['issues']}", flush=True)
         if not _risk_val['valid']:
@@ -80323,438 +78895,21 @@ def api_generate_audit():
         if policy_content and len(policy_content) > 10000:
             policy_content = policy_content[:10000] + "\n..."
         
-        # Handle file upload - read content for AI analysis
-        evidence_files = request.files.getlist('evidence')
-        evidence_info = []
-        uploaded_content = ''
-        for f in evidence_files:
-            if f and f.filename:
-                evidence_info.append(f.filename)
-                # Read file content for AI analysis
-                try:
-                    if f.filename.lower().endswith('.pdf'):
-                        # Try to extract text from PDF
-                        import io
-                        pdf_bytes = f.read()
-                        try:
-                            import fitz  # PyMuPDF
-                            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-                            pdf_text = ''
-                            for page in doc:
-                                pdf_text += page.get_text()
-                            doc.close()
-                            if pdf_text.strip():
-                                uploaded_content += f"\n\n--- Content of {f.filename} ---\n{pdf_text[:8000]}\n--- End of {f.filename} ---\n"
-                        except (ImportError, Exception):
-                            try:
-                                from PyPDF2 import PdfReader
-                                reader = PdfReader(io.BytesIO(pdf_bytes))
-                                pdf_text = ''
-                                for page in reader.pages:
-                                    pdf_text += (page.extract_text() or '')
-                                if pdf_text.strip():
-                                    uploaded_content += f"\n\n--- Content of {f.filename} ---\n{pdf_text[:8000]}\n--- End of {f.filename} ---\n"
-                            except:
-                                print(f"DEBUG: No PDF library available for {f.filename}", flush=True)
-                    elif f.filename.lower().endswith(('.txt', '.md', '.csv')):
-                        text_content = f.read().decode('utf-8', errors='ignore')
-                        if text_content.strip():
-                            uploaded_content += f"\n\n--- Content of {f.filename} ---\n{text_content[:8000]}\n--- End of {f.filename} ---\n"
-                    elif f.filename.lower().endswith(('.docx',)):
-                        try:
-                            import docx
-                            doc = docx.Document(io.BytesIO(f.read()))
-                            doc_text = '\n'.join([p.text for p in doc.paragraphs if p.text.strip()])
-                            if doc_text.strip():
-                                uploaded_content += f"\n\n--- Content of {f.filename} ---\n{doc_text[:8000]}\n--- End of {f.filename} ---\n"
-                        except:
-                            pass
-                except Exception as e:
-                    print(f"DEBUG: Could not read file {f.filename}: {e}", flush=True)
-        
-        # Build topic-specific instruction for AI
-        topic_instruction = ''
-        if audit_topic:
-            topic_instruction = f"""
-AUDIT TOPIC: {audit_topic}
-This audit focuses specifically on "{audit_topic}". ALL findings must be operationally specific to this topic.
-Generate findings that reflect real-world gaps an auditor would find in a "{audit_topic}" context — not generic boilerplate."""
-        
-        # Combine all document sources
-        document_to_audit = policy_content or uploaded_content or ''
-        
-        if document_to_audit and lang != 'ar':
-            # ======================================================================
-            # DOCUMENT-CENTRIC AUDIT: AI reads and audits the actual document
-            # ======================================================================
-            prompt = f"""You are a professional GRC auditor. You have an actual policy document to audit against {framework}.
-
-## DOCUMENT UNDER AUDIT:
-{document_to_audit}
-
-## TASK:
-Read the document above carefully. Analyze its actual content and produce an audit report identifying:
-1. What the document covers well
-2. What is MISSING or needs improvement against {framework} requirements
-3. Specific recommendations for each finding with detailed implementation steps
-
-⚠ CRITICAL RULES:
-- ALL findings must be based on what you ACTUALLY found (or did NOT find) in the document above
-- Do NOT generate generic boilerplate findings — each finding must reference a specific missing or weak area in the document
-- Reference ONLY {framework} and its specific controls
-- Do NOT use specific dates — use "Within 30 days", "Within 60 days"
-- Do NOT use person names or auditor names
-- Do NOT echo any instruction text from this prompt
-- Provide a detailed implementation guide for EVERY finding (high, medium, AND low-risk)
-
-Use the following format:
-
-# Audit Report - {audit_topic or 'Policy'} vs {framework}
-
-## Executive Summary
-Brief overview. **Overall Result:** [Compliant / Partially Compliant / Non-Compliant] with count of findings by severity based on your analysis of the document.
-
-## Findings & Observations
-
-### High-Risk Findings
-| # | Observation | Affected Control ({framework}) | Recommendation | Status |
-|---|-------------|------------------------|----------------|--------|
-(2 findings about critical gaps you found in the document)
-
-### Medium-Risk Findings
-| # | Observation | Affected Control | Recommendation | Status |
-|---|-------------|-----------------|----------------|--------|
-(2 findings about moderate gaps)
-
-### Low-Risk Findings
-| # | Observation | Affected Control | Recommendation | Status |
-|---|-------------|-----------------|----------------|--------|
-(1-2 findings about minor gaps)
-
-## Detailed Implementation Guidelines
-
-Provide a SEPARATE implementation guide for EVERY finding — high, medium, AND low-risk:
-
-### Finding #1: [Title]
-**Affected Control:** [Control] ({framework})
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-(5-6 specific implementation steps)
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
-(Repeat for ALL findings — #2, #3, #4, #5 including low-risk findings. Every finding MUST have its own implementation guide.)
-
-## Action Plan
-| # | Action | Owner | Deadline | Priority |
-|---|--------|-------|----------|----------|
-(Each row must contain the actual recommendation, not "Address Finding #N")
-
----
-**Report Date:** [To be added]
-**Next Audit:** Within 6 months"""
-
-        elif not document_to_audit and lang != 'ar':
-            # ==================================================================
-            # TOPIC-BASED AUDIT: No document content available
-            # ==================================================================
-            prompt = f"""Generate a comprehensive audit report in professional Markdown format.
-
-Audit Parameters:
-- Framework: {framework}
-- Scope: {audit_scope}
-- Domain: {domain}
-{"- Audit Topic: " + audit_topic if audit_topic else ""}
-- Evidence Files: {', '.join(evidence_info) if evidence_info else 'No evidence provided'}
-{uploaded_content if uploaded_content else ""}
-{"DOCUMENT UNDER AUDIT: The content above from the uploaded document(s) is the actual document being audited. Analyze it against " + framework + " requirements and produce specific findings based on what IS and IS NOT covered in the document." if uploaded_content else ""}
-
-⚠ FRAMEWORK RULES:
-- Reference ONLY {framework} and its specific control IDs
-- Do NOT mention any other framework (ISO, NIST, COBIT, etc.) unless it IS {framework}
-{topic_instruction}
-
-⚠ OUTPUT RULES:
-1. Do NOT use any specific dates — use relative timeframes like "Within 30 days", "Within 60 days"
-2. Do NOT use any person names or auditor names
-3. For dates use: [To be added] | For audit period use: [Audit Period]
-4. Every finding (high, medium, AND low-risk) must include detailed implementation guidelines
-5. Do NOT include "Audit Scope" or "Audit Methodology" sections — jump directly to findings
-6. Do NOT echo any instruction text from this prompt into the output
-7. Write in professional Big-4 consulting audit style (formal, authoritative, evidence-based)
-8. CRITICAL: Always place TWO blank lines before every table and ONE blank line after it — prevents text merging with table headers
-9. Use # for the main report title, ## N. Section Name for major sections, ### for finding sub-sections
-
-Use the following format:
-
-# Audit Report - {framework}{" - " + audit_topic if audit_topic else ""}
-
-## Executive Summary
-Brief overview including: **Overall Result:** [Compliant / Partially Compliant / Non-Compliant] with count of findings by severity. Do NOT write "To be determined" — provide an actual compliance assessment {"of " + audit_topic + " " if audit_topic else ""}against {framework} requirements.
-
-## Findings & Observations
-
-### High-Risk Findings
-| # | Observation | Affected Control | Recommendation | Status |
-|---|-------------|-----------------|----------------|--------|
-| 1 | [First high-risk finding{"  related to " + audit_topic if audit_topic else ""}] | [Control ID] | [Action] | To Be Assessed |
-| 2 | [Second high-risk finding{"  related to " + audit_topic if audit_topic else ""}] | [Control ID] | [Action] | To Be Assessed |
-
-### Medium-Risk Findings
-| # | Observation | Affected Control | Recommendation | Status |
-|---|-------------|-----------------|----------------|--------|
-| 1 | [First medium-risk finding{"  related to " + audit_topic if audit_topic else ""}] | [Control ID] | [Action] | To Be Assessed |
-| 2 | [Second medium-risk finding{"  related to " + audit_topic if audit_topic else ""}] | [Control ID] | [Action] | To Be Assessed |
-
-### Low-Risk Findings
-| # | Observation | Affected Control | Recommendation | Status |
-|---|-------------|-----------------|----------------|--------|
-
-## Detailed Implementation Guidelines
-
-You MUST provide SEPARATE implementation guides for EVERY finding — high, medium, AND low-risk. Do NOT write "repeat" - write actual steps for each.
-
----
-### High-Risk Finding #1 Implementation Guide: [First Finding Title]
-**Affected Control:** [Control ID]
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Planning | 1.1 | [Specific step for this finding] | [Team] | [Output] |
-| Planning | 1.2 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.1 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.2 | [Specific step for this finding] | [Team] | [Output] |
-| Verification | 3.1 | [Specific step for this finding] | [Team] | [Output] |
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
----
-### High-Risk Finding #2 Implementation Guide: [Second Finding Title]
-**Affected Control:** [Control ID]
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Planning | 1.1 | [Specific step for this finding] | [Team] | [Output] |
-| Planning | 1.2 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.1 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.2 | [Specific step for this finding] | [Team] | [Output] |
-| Verification | 3.1 | [Specific step for this finding] | [Team] | [Output] |
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
----
-### Medium-Risk Finding #1 Implementation Guide: [First Medium Finding]
-**Affected Control:** [Control ID]
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Planning | 1.1 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.1 | [Specific step for this finding] | [Team] | [Output] |
-| Verification | 3.1 | [Specific step for this finding] | [Team] | [Output] |
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
----
-### Medium-Risk Finding #2 Implementation Guide: [Second Medium Finding]
-**Affected Control:** [Control ID]
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Planning | 1.1 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.1 | [Specific step for this finding] | [Team] | [Output] |
-| Verification | 3.1 | [Specific step for this finding] | [Team] | [Output] |
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
----
-### Low-Risk Finding #1 Implementation Guide: [Low Finding Title]
-**Affected Control:** [Control ID]
-| Phase | Step | Description | Owner | Deliverable |
-|-------|------|-------------|-------|-------------|
-| Planning | 1.1 | [Specific step for this finding] | [Team] | [Output] |
-| Implementation | 2.1 | [Specific step for this finding] | [Team] | [Output] |
-| Verification | 3.1 | [Specific step for this finding] | [Team] | [Output] |
-**Evidence Required:** ☐ [Evidence 1] ☐ [Evidence 2] ☐ [Evidence 3]
-
-## Action Plan
-| # | Action | Owner | Deadline | Priority |
-|---|--------|-------|----------|----------|
-| 1 | Address high-risk findings | Security Team | Within 30 days | High |
-| 2 | Address medium-risk findings | Compliance Team | Within 60 days | Medium |
-| 3 | Address low-risk findings | Operations Team | Within 90 days | Low |
-
----
-**Report Date:** [To be added]
-**Next Audit:** Within 6 months"""
-
-        if lang == 'ar' and document_to_audit:
-            # ======================================================================
-            # ARABIC DOCUMENT-CENTRIC AUDIT
-            # ======================================================================
-            prompt = f"""أنت مدقق GRC محترف. لديك وثيقة سياسة فعلية يجب تدقيقها مقابل إطار {framework}.
-
-## الوثيقة الخاضعة للتدقيق:
-{document_to_audit}
-
-## المطلوب:
-اقرأ الوثيقة أعلاه بعناية. حلل محتواها الفعلي وأنشئ تقرير تدقيق يحدد:
-1. ما تغطيه الوثيقة بشكل جيد
-2. ما ينقصها أو يحتاج تحسين مقابل متطلبات {framework}
-3. توصيات محددة لكل ملاحظة مع خطوات تنفيذ مفصلة
-
-⚠ قواعد حرجة:
-- يجب أن تكون جميع الملاحظات مبنية على ما وجدته فعلياً في الوثيقة (أو ما لم تجده)
-- لا تولّد ملاحظات عامة — كل ملاحظة يجب أن تشير إلى قسم محدد مفقود أو ضعيف
-- ارجع فقط إلى {framework} وضوابطه
-- لا تستخدم تواريخ محددة — استخدم "خلال 30 يوم" و"خلال 60 يوم"
-- لا تكتب أي تعليمات من هذا النص في المخرجات
-- قدم دليل تنفيذ مفصل لكل ملاحظة (عالية ومتوسطة ومنخفضة الخطورة)
-
-# تقرير تدقيق سياسة {audit_topic or 'السياسة'} - وفق {framework}
-
-## الملخص التنفيذي
-**النتيجة العامة:** [ممتثل / ممتثل جزئياً / غير ممتثل] — مع ذكر عدد الملاحظات حسب الخطورة بناءً على تحليلك للوثيقة.
-
-## النتائج والملاحظات
-
-### نتائج عالية الخطورة
-| # | الملاحظة | الضابط المتأثر ({framework}) | التوصية | الحالة |
-|---|----------|--------------------------|---------|--------|
-
-### نتائج متوسطة الخطورة
-| # | الملاحظة | الضابط المتأثر | التوصية | الحالة |
-|---|----------|---------------|---------|--------|
-
-### نتائج منخفضة الخطورة
-| # | الملاحظة | الضابط المتأثر | التوصية | الحالة |
-|---|----------|---------------|---------|--------|
-
-## أدلة التنفيذ التفصيلية
-يجب كتابة دليل تنفيذ منفصل لكل ملاحظة (عالية ومتوسطة ومنخفضة الخطورة) مع جدول خطوات وأدلة مطلوبة. لا تترك أي ملاحظة بدون دليل تنفيذ.
-
-## خطة العمل
-| # | الإجراء | المسؤول | الموعد النهائي | الأولوية |
-|---|--------|---------|---------------|----------|
-(كل صف يحتوي التوصية الفعلية وليس "معالجة الملاحظة رقم X")
-
----
-**تاريخ التقرير:** يُحدد لاحقاً
-**التدقيق القادم:** خلال 6 أشهر"""
-
-        elif lang == 'ar':
-            topic_ar = ''
-            if audit_topic:
-                topic_ar = f"""
-⚠ قاعدة حاسمة ضد النتائج العامة:
-لا تكرر نفس الملاحظات الخمس العامة لكل سياسة. الملاحظات التالية ممنوعة إلا إذا كانت مرتبطة مباشرة بـ "{audit_topic}":
-- "عدم تفعيل MFA" (فقط لتدقيق التحكم بالوصول أو المصادقة)
-- "سياسات كلمات المرور ضعيفة" (فقط لتدقيق المصادقة)
-- "نقص في التوثيق" (عامة جداً — حدد أي توثيق مفقود)
-- "تأخر برامج التوعية" (عامة جداً — حدد أي فجوة تدريبية)
-- "عدم المراجعة الدورية" (عامة جداً — كل تدقيق يقول هذا)
-
-جميع الملاحظات يجب أن تكون تشغيلية ومحددة لموضوع "{audit_topic}".
-لا تكتب ملاحظات عامة لا علاقة لها بـ "{audit_topic}"."""
-            
-            prompt = f"""أنشئ تقرير تدقيق احترافي {"لموضوع " + audit_topic + " وفق " if audit_topic else "لـ"}إطار {framework} في مجال {domain}.
-{"الملفات المرفقة: " + ", ".join(evidence_info) if evidence_info else ""}
-{uploaded_content if uploaded_content else ""}
-{"الوثيقة محل التدقيق: المحتوى أعلاه من الملف المرفق هو الوثيقة التي يتم تدقيقها. حلل محتواها مقابل متطلبات " + framework + " واكتب ملاحظات محددة عما هو موجود وما هو مفقود في الوثيقة." if uploaded_content else ""}
-
-قواعد صارمة:
-- لا تكتب أي تعليمات في المخرجات
-- لا تستخدم أي نسب مئوية محددة (لا 75% ولا 80%)
-- استخدم "يُحدد بعد التقييم" للقيم الحالية
-- استخدم شرطة (-) للقوائم
-- لا تذكر أي إطار أو معيار غير {framework}
-- لا تكتب قسم "نطاق التدقيق" أو "منهجية التدقيق" - هذا التدقيق يقيّم الامتثال لضوابط {framework} مباشرة، انتقل فوراً إلى النتائج والملاحظات
-{topic_ar}
-
-# تقرير التدقيق - {framework}{" - " + audit_topic if audit_topic else ""}
-
-## الملخص التنفيذي
-**النتيجة العامة:** [ممتثل / ممتثل جزئياً / غير ممتثل] — مع ذكر عدد الملاحظات حسب الخطورة. لا تكتب "سيتم تحديد" — قدم تقييم امتثال فعلي {"لموضوع " + audit_topic + " وفق " if audit_topic else "لـ"}إطار {framework}.
-
-## النتائج والملاحظات
-
-### نتائج عالية الخطورة
-| # | الملاحظة | الضابط المتأثر | التوصية | الحالة |
-|---|----------|---------------|---------|--------|
-| 1 | (ملاحظة عالية الخطورة {"متعلقة بـ" + audit_topic if audit_topic else ""}) | (رمز من {framework}) | (التوصية) | يحتاج تقييم |
-| 2 | (ملاحظة عالية الخطورة {"متعلقة بـ" + audit_topic if audit_topic else ""}) | (رمز من {framework}) | (التوصية) | يحتاج تقييم |
-
-### نتائج متوسطة الخطورة
-| # | الملاحظة | الضابط المتأثر | التوصية | الحالة |
-|---|----------|---------------|---------|--------|
-| 1 | (ملاحظة متوسطة الخطورة {"متعلقة بـ" + audit_topic if audit_topic else ""}) | (رمز من {framework}) | (التوصية) | يحتاج تقييم |
-| 2 | (ملاحظة متوسطة الخطورة {"متعلقة بـ" + audit_topic if audit_topic else ""}) | (رمز من {framework}) | (التوصية) | يحتاج تقييم |
-
-### نتائج منخفضة الخطورة
-| # | الملاحظة | الضابط المتأثر | التوصية | الحالة |
-|---|----------|---------------|---------|--------|
-| 1 | (ملاحظة منخفضة الخطورة {"متعلقة بـ" + audit_topic if audit_topic else ""}) | (رمز من {framework}) | (التوصية) | يحتاج تقييم |
-
-## أدلة التنفيذ التفصيلية
-
-يجب كتابة دليل تنفيذ منفصل لكل ملاحظة (عالية ومتوسطة ومنخفضة الخطورة). لا تترك أي ملاحظة بدون دليل تنفيذ.
-
-### دليل تنفيذ الملاحظة عالية الخطورة رقم 1: (عنوان الملاحظة)
-**الضابط المتأثر:** (رمز الضابط من {framework})
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التخطيط | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التخطيط | 1.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-### دليل تنفيذ الملاحظة عالية الخطورة رقم 2: (عنوان الملاحظة)
-**الضابط المتأثر:** (رمز الضابط من {framework})
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التخطيط | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التخطيط | 1.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.2 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-### دليل تنفيذ الملاحظة متوسطة الخطورة رقم 1: (عنوان الملاحظة)
-**الضابط المتأثر:** (رمز الضابط من {framework})
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التخطيط | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-### دليل تنفيذ الملاحظة متوسطة الخطورة رقم 2: (عنوان الملاحظة)
-**الضابط المتأثر:** (رمز الضابط من {framework})
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التخطيط | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-### دليل تنفيذ الملاحظة منخفضة الخطورة رقم 1: (عنوان الملاحظة)
-**الضابط المتأثر:** (رمز الضابط من {framework})
-| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |
-|---------|--------|-------|---------|----------|
-| التخطيط | 1.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التنفيذ | 2.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-| التحقق | 3.1 | (خطوة محددة) | (الفريق) | (المخرج) |
-**الأدلة المطلوبة:** ☐ (دليل 1) ☐ (دليل 2) ☐ (دليل 3)
-
-## خطة العمل
-| # | الإجراء | المسؤول | الموعد النهائي | الأولوية |
-|---|--------|---------|---------------|----------|
-| 1 | معالجة الملاحظات عالية الخطورة | فريق الأمن | خلال 30 يوم | عالية |
-| 2 | معالجة الملاحظات متوسطة الخطورة | فريق الامتثال | خلال 60 يوم | متوسطة |
-| 3 | معالجة الملاحظات منخفضة الخطورة | فريق التوثيق | خلال 90 يوم | منخفضة |
-
----
-**تاريخ التقرير:** يُحدد لاحقاً
-**التدقيق القادم:** خلال 6 أشهر"""
-
+        uploaded_content, _unreadable = _read_evidence_files(
+            request.files.getlist('evidence'))
+        if _unreadable:
+            return _unreadable_evidence_response(_unreadable, lang)
+        prompt = _build_audit_prompt({
+            'domain': domain, 'language': lang, 'framework': framework,
+            'audit_scope': audit_scope, 'audit_topic': audit_topic,
+            'policy_content': policy_content, '_file_text': uploaded_content,
+        }, session['user_id'])
         # ── Inject strategy context if available ──
         _strat_ctx_audit = get_strategy_context(session.get('user_id'), domain)
         if _strat_ctx_audit:
             prompt = _strat_ctx_audit + "\n\nALIGNMENT RULE: Audit findings must verify whether the gaps and risks identified in the strategy above have been addressed. Do not invent findings that contradict or ignore the strategy context.\n\n" + prompt
 
-        content = generate_ai_content(prompt, lang, content_type='audit')
+        content, _complete = _generate_document(prompt, lang, 'audit')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[AUDIT] save_decision=BLOCKED '
@@ -80763,12 +78918,16 @@ You MUST provide SEPARATE implementation guides for EVERY finding — high, medi
         
         # Ensure consistent table formatting across all document types
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'audit')
         except Exception:
             pass
 
         # ── Repair + pre-save structural validation ──────────────────────────────
+        from release_engine_v3.document_prompts import fix_control_numbers
+        content = fix_control_numbers(content, framework)
         content, _aud_val = _repair_and_revalidate(content, 'audit', lang)
+        if not _complete:
+            _aud_val = _incomplete_note(_aud_val, lang)
         if not _aud_val['valid']:
             print(f"[AUDIT] Structural issues after repair: {_aud_val['issues']}", flush=True)
         
@@ -81030,7 +79189,8 @@ def api_generate_pdf_async():
         content = _db_canonical
     elif _art_id_a:
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, _art_type_a, domain, lang)
         except Exception as _nf_e:
             print(f'[ASYNC-NORM] PDF client-content normalize failed: {_nf_e}', flush=True)
 
@@ -82052,7 +80212,8 @@ def api_generate_docx_async():
             content = _db_canonical
         elif _art_id_a:
             try:
-                content = ensure_markdown_formatting(content)
+                content = _tidy_plain_document(
+                    content, _art_type_a, domain, lang)
             except Exception as _nf_e:
                 print(f'[ASYNC-NORM] DOCX client-content normalize failed: {_nf_e}', flush=True)
 
@@ -83187,6 +81348,16 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     if governance_headings is not None:
         _docx_is_strategy_early = False
 
+    _docx_plain = (
+        governance_headings is None and not _docx_is_strategy_early
+        and export_document_type is not None
+        and _is_plain_document_export(domain, lang, export_document_type))
+    _docx_plain_title = ''
+    if _docx_plain:
+        from release_engine_v3 import plain_document as _plain
+        content = _plain.tidy(content)
+        _docx_plain_title = _plain.document_title(content)
+
     def _docx_render_toc_page(doc_model=None):
         """PR-CY55 — TOC page; uses full model entries when available."""
         if _saved_cover_active:
@@ -83234,6 +81405,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             _th = doc.add_heading(_toc_title, level=1)
             _th.alignment = (
                 WD_ALIGN_PARAGRAPH.RIGHT if is_arabic else WD_ALIGN_PARAGRAPH.LEFT)
+            if _docx_plain:
+                set_rtl_paragraph(_th)
             for _run in _th.runs:
                 _run.font.color.rgb = RGBColor(0x1D, 0x2B, 0x4F)
                 _run.font.name = 'Arial'
@@ -83258,7 +81431,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 _tr = _ep.add_run(_st)
                 _tr.font.name = 'Arial'
                 _tr.font.size = Pt(10)
-                if is_arabic and governance_headings is not None:
+                if is_arabic and (governance_headings is not None or _docx_plain):
                     set_rtl_paragraph(_ep)
                     _ep._p.get_or_add_pPr().get_or_add_jc().set(qn('w:val'), 'start')
                     _nr.font.cs_bold = True
@@ -83368,6 +81541,24 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         """Set full RTL properties on a paragraph."""
         if not is_arabic:
             return
+        if _docx_plain:
+            # In a right-to-left paragraph Word reads "right" as the far edge
+            # and drew the text on the left; "start" is the right-hand side.
+            pPr = paragraph._p.get_or_add_pPr()
+            for _old in pPr.findall(qn('w:bidi')):
+                pPr.remove(_old)
+            pPr.insert_element_before(
+                parse_xml(f'<w:bidi {nsdecls("w")} w:val="1"/>'),
+                'w:adjustRightInd', 'w:snapToGrid', 'w:spacing', 'w:ind',
+                'w:contextualSpacing', 'w:mirrorIndents',
+                'w:suppressOverlap', 'w:jc', 'w:textDirection',
+                'w:textAlignment', 'w:textboxTightWrap', 'w:outlineLvl',
+                'w:divId', 'w:cnfStyle', 'w:rPr', 'w:sectPr', 'w:pPrChange')
+            pPr.get_or_add_jc().set(qn('w:val'), 'start')
+            for run in paragraph.runs:
+                run.font.rtl = True
+                run.font.cs_bold = run.bold
+            return
         paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         # Set paragraph-level RTL
         pPr = paragraph._p.get_or_add_pPr()
@@ -83380,7 +81571,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             rPr.append(rtl_elem)
     
     def format_governance_front_matter(paragraph, run):
-        if governance_headings is None or not is_arabic:
+        if (governance_headings is None and not _docx_plain) or not is_arabic:
             return
         from unicodedata import bidirectional
 
@@ -83403,8 +81594,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     def set_rtl_run(run):
         """Set RTL on a single run."""
-        if not is_arabic:
-            return
+        if not is_arabic or _docx_plain:
+            return  # plain documents: set with the paragraph
         rPr = run._r.get_or_add_rPr()
         rtl_elem = parse_xml(f'<w:rtl {nsdecls("w")} w:val="1"/>')
         rPr.append(rtl_elem)
@@ -83670,6 +81861,15 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
             total_w = sum(weights) or 1
             col_twips = [int((w / total_w) * page_twips) for w in weights]
+            if _docx_plain:
+                # About 6.4pt a bold character at 10pt; 340 twips of side padding.
+                col_twips = [int(w) for w in _plain.column_widths(
+                    table_data, page_twips, lambda t: len(t) * 128, 380)]
+                for _row_i, _row_o in enumerate(table.rows):
+                    _trPr = _row_o._tr.get_or_add_trPr()
+                    _trPr.append(parse_xml(f'<w:cantSplit {nsdecls("w")}/>'))
+                    if _row_i == 0:
+                        _trPr.append(parse_xml(f'<w:tblHeader {nsdecls("w")}/>'))
             
             # Apply to each column via tblGrid
             tbl = table._tbl
@@ -84000,6 +82200,9 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             _today_docx = _dt_docx.date.today().strftime('%d %B %Y')
             _org_display = org_name.strip() if org_name and org_name.strip() else 'The Organization'
             _sector_display = sector.strip() if sector and sector.strip() else '—'
+            if _docx_plain:
+                _today_docx = _plain.cover_date(_dt_docx.date.today(), lang)
+                _org_display = _plain_cover_org(org_name, domain, lang)
             _doc_type_display = doc_type if doc_type else ('وثيقة استراتيجية' if is_arabic else 'Strategy Document')
             if is_arabic:
                 # same wording as the PDF cover and the control card
@@ -84058,7 +82261,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             # ── Document type (large title) ───────────────────────────────────
             title_p = doc.add_paragraph()
             title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT if not is_arabic else WD_ALIGN_PARAGRAPH.RIGHT
-            title_run = title_p.add_run(_doc_type_display)
+            title_run = title_p.add_run(_docx_plain_title or _doc_type_display)
             title_run.bold = True
             title_run.font.name = 'Arial'
             title_run.font.size = Pt(22)
@@ -84109,6 +82312,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     ['Prepared',       _today_docx],
                     ['Prepared by',    'Mizan GRC Platform'],
                 ]
+            if _docx_plain:
+                _meta_rows.insert(1, [
+                    'المجال' if is_arabic else 'Domain', _domain_display])
+                if _sector_display == '—':
+                    _meta_rows = [
+                        _m for _m in _meta_rows
+                        if _m[0] not in ('القطاع', 'Sector')]
 
             meta_tbl = doc.add_table(rows=len(_meta_rows), cols=2)
             meta_tbl.style = 'Table Grid'
@@ -84120,6 +82330,11 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                     tPr.remove(_ex)
                 tPr.append(parse_xml(f'<w:tblW {nsdecls("w")} w:type="pct" w:w="5000"/>'))
                 tPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
+                if _docx_plain and is_arabic:
+                    tPr.insert_element_before(
+                        parse_xml(f'<w:bidiVisual {nsdecls("w")}/>'),
+                        'w:tblStyleRowBandSize', 'w:tblStyleColBandSize',
+                        'w:tblW', 'w:jc', 'w:tblLayout', 'w:tblLook')
                 # Light borders
                 tPr.append(parse_xml(
                     f'<w:tblBorders {nsdecls("w")}>'
@@ -85803,7 +84018,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
 
     # ---- Process content line by line ----
     try:
-        content = ensure_markdown_formatting(content)
+        if not _docx_plain:
+            content = ensure_markdown_formatting(content)
     except Exception as fmt_err:
         print(f"DOCX WARNING: ensure_markdown_formatting failed: {fmt_err}", flush=True)
     # PR-5B.8R — apply Arabic heading punctuation normalization to DOCX
@@ -85814,6 +84030,7 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
     except Exception:
         pass
     
+    _docx_tidied = content
     # Strip AI-generated metadata table (download function adds proper header)
     import re as re_docx
     content = re_docx.sub(r'^\s*\|\s*\|\s*\|\s*\n\|---\|---\|\s*\n(?:\|[^\n]*\|\s*\n)*', '', content, flags=re.MULTILINE)
@@ -85875,6 +84092,13 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
         _docx_rep.append(_dl2)
     content = '\n'.join(_docx_rep)
     
+    if _docx_plain:
+        # The passes above rewrite strategy tables; a plain document was
+        # already tidied and keeps its own tables and labels.
+        content = _docx_tidied
+        if _leading_title_is_redundant(content, doc_type):
+            content = re_docx.sub(
+                r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
     last_table_spacer = None
     lines = [] if (_docx_is_strategy or _docx_professional) else content.split('\n')
     i = 0
@@ -85894,8 +84118,16 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             
             # Table
             if line.startswith('|') and '|' in line[1:]:
-                table_data, new_idx = parse_markdown_table(lines, i)
-                table_data = _normalize_export_table_rows(table_data)
+                if _docx_plain:
+                    table_data, new_idx = [], i
+                    while (new_idx < len(lines)
+                           and lines[new_idx].strip().startswith('|')):
+                        if not _plain.is_separator(lines[new_idx]):
+                            table_data.append(_plain.split_row(lines[new_idx]))
+                        new_idx += 1
+                else:
+                    table_data, new_idx = parse_markdown_table(lines, i)
+                    table_data = _normalize_export_table_rows(table_data)
                 if table_data and len(table_data) >= 2:  # Need header + at least 1 data row
                     last_table_spacer = add_table_to_doc(doc, table_data, lang)
                 elif table_data and len(table_data) == 1:
@@ -86004,7 +84236,16 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
                 m = re.match(r'^(\d+)\.\s+(.+)', line)
                 num = m.group(1)
                 raw_text = m.group(2)
-                if is_arabic:
+                if _docx_plain:
+                    # Keep the document's own number and its bold words.
+                    p = doc.add_paragraph()
+                    for _nk, _nt in enumerate(
+                            re.split(r'\*\*(.+?)\*\*', f'{num}. {raw_text}')):
+                        if _nt:
+                            p.add_run(_nt).bold = bool(_nk % 2)
+                    set_rtl_paragraph(p)
+                    p.paragraph_format.left_indent = Cm(1)
+                elif is_arabic:
                     p = doc.add_paragraph()
                     # Keep natural order - RTL will handle display
                     run = p.add_run(num + '. ' + raw_text)
@@ -86137,7 +84378,12 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             
             # Normal text
             else:
-                add_rtl_paragraph(line)
+                if _docx_plain and re.fullmatch(r'\*[^*].*[^*]\*', line):
+                    p = add_rtl_paragraph(line[1:-1])
+                    for run in p.runs:
+                        run.italic = True
+                else:
+                    add_rtl_paragraph(line)
             
             i += 1
         
@@ -86781,7 +85027,8 @@ def api_generate_docx():
                     # The REL2.6 byte-evidence gate checks strategy
                     # structure (roadmap rows, pillars). A policy or audit
                     # has none, so it blocked every Arabic cyber one.
-                    and not _is_generic_export_document_type(_docx_select_type)
+                    and not _is_plain_document_export(
+                        domain, lang, _docx_select_type)
                     and not (data.get('_rel26_internal')
                              or data.get('skip_rel26_gate'))
                 ):
@@ -87948,6 +86195,86 @@ def api_generate_pdf():
             except Exception:
                 return s
 
+        def _plain_pdf_markup(text, prefix, style, room=None):
+            """Paragraph markup for one line of a plain document.
+
+            Bold words keep their place in the sentence. Shaping each bold
+            part on its own and joining the parts left to right put the first
+            words of an Arabic line at its left end.
+            """
+            import re as _re_pp
+            text = _prepare_final_render_text(
+                str(text), 'ar' if is_arabic else 'en')
+            text = _re_pp.sub(
+                r'(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])', r'\1', text)
+            text = text.replace('`', '')
+            parts = _re_pp.split(r'\*\*(.+?)\*\*', text)
+            esc = lambda t: (t.replace('&', '&amp;').replace('<', '&lt;')
+                             .replace('>', '&gt;'))
+            if not is_arabic:
+                out = ''.join(
+                    f'<b>{esc(t)}</b>' if k % 2 else esc(t)
+                    for k, t in enumerate(parts))
+                return (prefix + ' ' + out) if prefix else out
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _sw_pp
+            words = [(prefix, False)] if prefix else []
+            for k, t in enumerate(parts):
+                glue = (k and t[:1].strip() and parts[k - 1][-1:].strip()
+                        and words)
+                for w in t.split():
+                    if glue:
+                        words.append((None, False))  # no space before the next
+                        glue = False
+                    words.append((w, bool(k % 2)))
+            size = style.fontSize
+            if room is None:
+                room = (arabic_wrap_width - getattr(style, 'leftIndent', 0)
+                        - getattr(style, 'rightIndent', 0))
+            lines_pp, cur, width, join = [], [], 0.0, False
+            for w, bold in words:
+                if w is None:
+                    join = True
+                    continue
+                shaped = arabic_reshaper.reshape(w)
+                fnt = arabic_font_bold if bold else arabic_font_name
+                ww = _sw_pp(shaped, fnt, size)
+                gap = 0 if (join or not cur) else _sw_pp(' ', fnt, size)
+                if cur and not join and width + gap + ww > room:
+                    lines_pp.append(cur)
+                    cur, width, gap = [], 0.0, 0
+                cur.append((shaped, bold, bool(gap)))
+                width += gap + ww
+                join = False
+            if cur:
+                lines_pp.append(cur)
+            rendered = []
+            for ln_pp in lines_pp:
+                full, flags = '', []
+                for shaped, bold, gap in ln_pp:
+                    if gap:
+                        full += ' '
+                        flags.append(bold and flags[-1])
+                    full += shaped
+                    flags += [bold] * len(shaped)
+                if not any(flags):
+                    rendered.append(esc(get_display(full, base_dir='R')))
+                    continue
+                # Draw run by run, right to left.
+                runs, start = [], 0
+                for pos in range(1, len(full) + 1):
+                    if pos == len(full) or flags[pos] != flags[start]:
+                        runs.append((full[start:pos], flags[start]))
+                        start = pos
+                visual = ''
+                for t, bold in reversed(runs):
+                    core = esc(get_display(t.strip(), base_dir='R'))
+                    core = (f'<font name="{arabic_font_bold}">{core}</font>'
+                            if bold else core)
+                    visual += ((' ' if t[-1:].isspace() else '') + core
+                               + (' ' if t[:1].isspace() else ''))
+                rendered.append(visual)
+            return '<br/>'.join(rendered)
+
         def process_arabic_table(text, col_width, font_size=9,
                                  font_name=None):
             """Process Arabic text for table cells with specific column width.
@@ -87968,7 +86295,8 @@ def api_generate_pdf():
                         return text
                     # PR-5B.8O: substitute display-only Arabic for the common
                     # English role labels so they wrap as whole words.
-                    text = _maybe_arabic_role_label(text)
+                    if not _pdf_plain:
+                        text = _maybe_arabic_role_label(text)
 
                     from reportlab.pdfbase.pdfmetrics import stringWidth
                     reshaped = arabic_reshaper.reshape(text)
@@ -88295,6 +86623,13 @@ def api_generate_pdf():
                 else:
                     _cy22_sections = (
                         _split_strategy_sections_by_h2(content) or {})
+            elif (str(data.get('artifact_type') or 'strategy') != 'strategy'
+                    and _is_plain_document_export(
+                        domain_pdf, lang, _art_type_p)):
+                # This contract completes strategy sections (vision, pillars,
+                # roadmap). On an enterprise risk analysis it found none and
+                # refused the PDF.
+                pass
             else:
                 if (_rel31_is_authoritative(domain_pdf, lang)
                         and not _rel2_evidence_collect
@@ -88539,6 +86874,15 @@ def api_generate_pdf():
         # ══════════════════════════════════════════════════════════════════
         import datetime
         _cover_today = datetime.date.today().strftime('%d %B %Y')
+        _pdf_plain = (
+            not _is_strategy_pdf_local
+            and _is_plain_document_export(domain_pdf, lang, _art_type_p))
+        _pdf_plain_title = ''
+        if _pdf_plain:
+            from release_engine_v3 import plain_document as _plain
+            content = _plain.tidy(content)
+            _pdf_plain_title = _plain.document_title(content)
+            _cover_today = _plain.cover_date(datetime.date.today(), lang)
 
         # Resolve org logo path once (used by cover canvas)
         _user_logo_path = None
@@ -88569,6 +86913,10 @@ def api_generate_pdf():
                 'The Organization', 'My Organization', 'Organization'):
             _cover_org = '—' if is_arabic else 'Organization'
         _cover_sector    = sector_pdf or '\u2014'
+        _cover_domain_label = _cover_domain
+        if _pdf_plain:
+            _cover_org = _plain_cover_org(org_name_pdf, domain_pdf, lang)
+            _cover_domain = _pdf_plain_title or _cover_domain
 
         def _draw_cover(canvas_obj, doc_obj):
             """Draw full-page Big4 cover on page 1 only."""
@@ -88720,6 +87068,9 @@ def api_generate_pdf():
                     ('Status',         'Draft'),
                     ('Prepared',       _cover_today),
                 ]
+            if _pdf_plain and _cover_sector == '\u2014':
+                _meta_pairs[1] = (
+                    'المجال' if is_arabic else 'Domain', _cover_domain_label)
 
             _col_w = (pw - 44) / 3
             for _mi, (_lbl, _val) in enumerate(_meta_pairs):
@@ -90702,11 +89053,13 @@ def api_generate_pdf():
                 else:
                     _sn_t, _st_t = _sn, _st
 
-                _toc_r = Table(
-                    [[Paragraph(f'<b>{_sn_t}</b>', _toc_num_sty),
-                      Paragraph(_st_t, _toc_entry_sty)]],
-                    colWidths=[_page_w * 0.08, _page_w * 0.92],
-                )
+                _toc_cells = [Paragraph(f'<b>{_sn_t}</b>', _toc_num_sty),
+                              Paragraph(_st_t, _toc_entry_sty)]
+                _toc_widths = [_page_w * 0.08, _page_w * 0.92]
+                if _pdf_plain and is_arabic:
+                    _toc_cells.reverse()
+                    _toc_widths.reverse()
+                _toc_r = Table([_toc_cells], colWidths=_toc_widths)
                 _toc_r.setStyle(TableStyle([
                     ('LINEBELOW',     (0, 0), (-1, -1), 0.4, _HC2('#D1D5DB')),
                     ('TOPPADDING',    (0, 0), (-1, -1), 7),
@@ -90729,6 +89082,8 @@ def api_generate_pdf():
                 'This document is confidential and prepared exclusively for internal use. '
                 'All recommendations are grounded in the diagnostic data provided.'
             ) if not is_arabic else process_arabic(
+                'هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي.',
+                arabic_font_name, 8) if _pdf_plain else process_arabic(
                 'هذه الوثيقة سرية ومعدة حصراً للاستخدام الداخلي. '
                 'جميع التوصيات مبنية على بيانات التشخيص المقدمة.',
                 arabic_font_name, 8)
@@ -90809,6 +89164,7 @@ def api_generate_pdf():
                 )
                 _use_prcy41_body = False
 
+        _pdf_tidied = content
         # Parse markdown content (skipped when PR-CY41 body rendered).
         # CRITICAL: Run same cleanup as DOCX path
         import re as re_pdf
@@ -91188,6 +89544,14 @@ def api_generate_pdf():
             _repair_lines.append(_rl)
         content = '\n'.join(_repair_lines)
 
+        if _pdf_plain:
+            # The passes above rewrite strategy tables; a plain document was
+            # already tidied and keeps its own tables and labels.
+            content = _pdf_tidied
+            if _leading_title_is_redundant(content, doc_type_pdf):
+                content = re_pdf.sub(
+                    r'^#\s+[^\n]{1,120}\n', '', content.lstrip(), count=1)
+
         # ══════════════════════════════════════════════════════════════════════
         # SMART COLUMN WIDTH ENGINE
         # Replaces all fragile elif/magic-number branches with one function that:
@@ -91385,7 +89749,12 @@ def api_generate_pdf():
             if line.startswith('|') and '|' in line[1:]:
                 table_data = []
                 expected_cols = 0
-                while i < len(lines):
+                while (_pdf_plain and i < len(lines)
+                       and lines[i].strip().startswith('|')):
+                    if not _plain.is_separator(lines[i]):
+                        table_data.append(_plain.split_row(lines[i]))
+                    i += 1
+                while not _pdf_plain and i < len(lines):
                     row_line = lines[i].strip()
                     if row_line.startswith('|') and row_line.endswith('|'):
                         if '---' not in row_line:  # Skip separator
@@ -91418,7 +89787,8 @@ def api_generate_pdf():
                     else:
                         break
                 
-                table_data = _normalize_export_table_rows(table_data)
+                if not _pdf_plain:
+                    table_data = _normalize_export_table_rows(table_data)
                 if table_data and len(table_data) >= 2:  # Need header + at least 1 data row
                     # ── Detect and inject missing table header (PDF path) ─────────────
                     # Uses same content-vs-label logic as _normalize_section so any
@@ -91595,7 +89965,7 @@ def api_generate_pdf():
 
                     _fr = [re_pdf.sub(r'\*+','',str(c)).strip() for c in table_data[0]]
                     _non_empty = [c for c in _fr if c]
-                    if _non_empty:
+                    if _non_empty and not _pdf_plain:
                         _label_n = sum(1 for c in _non_empty if _pdf_is_col_label(c))
                         _content_n = sum(1 for c in _non_empty if not _pdf_is_col_label(c) and len(c) > 8)
                         # Guard: if first row is ALREADY a column-label header (majority are labels),
@@ -91662,6 +90032,15 @@ def api_generate_pdf():
                     # ── Column widths: use smart engine — no more magic-number branches ──
                     available_width = doc.width
                     col_widths = smart_col_widths(table_data, available_width)
+                    if _pdf_plain:
+                        from reportlab.pdfbase.pdfmetrics import (
+                            stringWidth as _sw_cells)
+                        _cell_f = arabic_font_bold if is_arabic else 'Helvetica-Bold'
+                        col_widths = _plain.column_widths(
+                            table_data, available_width,
+                            lambda _t: _sw_cells(
+                                arabic_reshaper.reshape(_t) if is_arabic else _t,
+                                _cell_f, 10), _CELL_PADDING + 3)
                     # If table is empty / degenerate, fall back to equal distribution
                     if not col_widths:
                         col_widths = [available_width / max(col_count, 1)] * col_count
@@ -91794,6 +90173,16 @@ def api_generate_pdf():
                             # PR-5B.9M: insert ZWSP break-opportunities
                             # into long English tokens (Arabic content is
                             # preserved untouched by _pdf_safe_text).
+                            if _pdf_plain:
+                                _pl_cs = (header_cell_style if row_idx == 0
+                                          else cell_style)
+                                # 24pt side padding, 1pt safety.
+                                wrapped_row.append(Paragraph(
+                                    _plain_pdf_markup(
+                                        cell_text, '', _pl_cs,
+                                        room=col_widths[col_idx] - 25)
+                                    if cell_text else '', _pl_cs))
+                                continue
                             if cell_text:
                                 cell_text = _pdf_safe_text(cell_text)
                                 if not is_arabic:
@@ -91893,7 +90282,13 @@ def api_generate_pdf():
                         if _ri % 2 == 0:
                             _b4_cmds.append(
                                 ('BACKGROUND', (0, _ri), (-1, _ri), _B4_ALT))
-                    t = Table(wrapped_data, colWidths=col_widths, repeatRows=1)
+                    if _pdf_plain and is_arabic:
+                        # First column on the right, as on screen and in Word.
+                        t = _RTLTable([list(reversed(_wr)) for _wr in wrapped_data],
+                                      colWidths=list(reversed(col_widths)),
+                                      repeatRows=1)
+                    else:
+                        t = Table(wrapped_data, colWidths=col_widths, repeatRows=1)
                     t.setStyle(TableStyle(_b4_cmds))
                     story.append(t)
                     story.append(Spacer(1, 0.15*inch))
@@ -91918,6 +90313,28 @@ def api_generate_pdf():
             # normalise Arabic heading punctuation right before bidi shaping.
             def _norm_h(t):
                 return _arabic_pdf_heading_normalize(t) if is_arabic else t
+
+            if _pdf_plain and not line.startswith(('#', '> ', '```')):
+                _bm = re_pdf.match(r'^[-*•]\s+(.*)$', line)
+                _nm = re_pdf.match(r'^(\d+)[.)]\s+(.*)$', line)
+                if _bm:
+                    _pl_txt, _pl_pre, _pl_sty = _bm.group(1), '•', bullet_style
+                elif _nm:
+                    _pl_txt, _pl_pre, _pl_sty = (
+                        _nm.group(2), _nm.group(1) + '.', numbered_style)
+                else:
+                    _pl_txt, _pl_pre, _pl_sty = line, '', normal_style
+                    if re_pdf.fullmatch(r'\*\*[^*]+\*\*:?', line):
+                        _pl_sty = callout_style
+                story.append(Paragraph(
+                    _plain_pdf_markup(_pl_txt, _pl_pre, _pl_sty), _pl_sty))
+                i += 1
+                continue
+
+            if _pdf_plain and line.startswith('#'):
+                # A heading needs room for something under it.
+                from reportlab.platypus import CondPageBreak as _CondBreak
+                story.append(_CondBreak(1.7 * inch))
 
             if line.startswith('#### '):
                 raw_text = line[5:]
@@ -92130,6 +90547,9 @@ def api_generate_pdf():
         _today_footer = _dt.date.today().strftime('%d %B %Y')
         _doc_title_footer = (domain_pdf or filename.replace('_', ' ').title())
         _org_footer       = org_name_pdf if org_name_pdf != 'The Organization' else 'Mizan GRC'
+        if _pdf_plain:
+            _doc_title_footer = _pdf_plain_title or _cover_domain_label
+            _today_footer = _plain.cover_date(_dt.date.today(), lang)
 
         def _on_page(canvas_obj, doc_obj):
             """Big4-style running header and footer on every page after cover."""
@@ -92192,6 +90612,18 @@ def api_generate_pdf():
             canvas_obj.rect(_lm, _footer_rule_y, _rm - _lm, 1, fill=1, stroke=0)
             canvas_obj.setFillColor(_GRAY_C)
             canvas_obj.setFont('Helvetica', 7)
+            if is_arabic and _pdf_plain:
+                canvas_obj.setFont(_hdr_regular, 7)
+                canvas_obj.drawRightString(
+                    _rm, _footer_rule_y - 10,
+                    _shape_if_ar('سري — أُعد بواسطة منصة ميزان'))
+                canvas_obj.drawCentredString(
+                    _pw / 2, _footer_rule_y - 10,
+                    _shape_if_ar(f'صفحة {doc_obj.page}'))
+                canvas_obj.drawString(_lm, _footer_rule_y - 10,
+                                      _shape_if_ar(_today_footer))
+                canvas_obj.restoreState()
+                return
             canvas_obj.drawString(_lm, _footer_rule_y - 10,
                                   'CONFIDENTIAL  |  Prepared by Mizan GRC Platform')
             canvas_obj.drawCentredString(_pw / 2, _footer_rule_y - 10,
@@ -93025,6 +91457,37 @@ def set_language(lang):
 # EXCEL EXPORT
 # ============================================================================
 
+_EXCEL_AR = {
+    'Analytics Summary': 'ملخص التحليلات', 'Risk Register': 'سجل المخاطر',
+    'Document Inventory': 'قائمة الوثائق',
+    'COMPLIANCE SCORE SUMMARY': 'ملخص درجة الامتثال',
+    'MATURITY RADAR SCORES': 'درجات النضج',
+    'Metric': 'المقياس', 'Value': 'القيمة', 'Target': 'المستهدف',
+    'Status': 'الحالة', 'Overall Score': 'الدرجة الإجمالية',
+    'Good': 'جيد', 'Needs Improvement': 'يحتاج تحسيناً',
+    'Strategies': 'الاستراتيجيات', 'Policies': 'السياسات',
+    'Audits': 'التدقيق', 'Risk Assessments': 'تحليلات المخاطر',
+    'Domains Covered': 'المجالات المغطاة', 'Dimension': 'البعد',
+    'Score (1-5)': 'الدرجة (1-5)', 'Level': 'المستوى',
+    'Initial': 'مبدئي', 'Developing': 'قيد التطوير', 'Defined': 'محدد',
+    'Managed': 'مُدار', 'Optimized': 'محسّن', 'Governance': 'الحوكمة',
+    'Risk Management': 'إدارة المخاطر', 'Compliance': 'الامتثال',
+    'Technology': 'التقنية', 'Process': 'العمليات',
+    'Overall Average': 'المتوسط العام', 'Domain': 'المجال', 'Asset': 'الأصل',
+    'Threat': 'التهديد', 'Risk Level': 'مستوى الخطر', 'Date': 'التاريخ',
+    'Type': 'النوع', 'Title/Name': 'العنوان', 'Language': 'اللغة',
+    'Created': 'تاريخ الإنشاء', 'Strategy': 'استراتيجية', 'Policy': 'سياسة',
+    'Audit': 'تدقيق', 'ar': 'العربية', 'en': 'الإنجليزية',
+    'LOW': 'منخفض', 'MEDIUM': 'متوسط', 'HIGH': 'عالٍ', 'CRITICAL': 'حرج',
+}
+
+
+def _domain_name_ar(value):
+    """Arabic name of a domain, or the value itself."""
+    code = _DOMAIN_CODE_MAP.get(value)
+    return _DOMAIN_DISPLAY_AR.get(code, value) if code else value
+
+
 @app.route('/api/generate-excel', methods=['POST'])
 @login_required
 def api_generate_excel():
@@ -93161,7 +91624,7 @@ def api_generate_excel():
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
                     ws.cell(row=row, column=2, value=risk['domain']).border = thin_border
                     ws.cell(row=row, column=3, value=risk['asset_name']).border = thin_border
-                    ws.cell(row=row, column=4, value=risk['threat'][:100] if risk['threat'] else '').border = thin_border
+                    ws.cell(row=row, column=4, value=risk['threat'] or '').border = thin_border
                     ws.cell(row=row, column=5, value=risk['risk_level']).border = thin_border
                     ws.cell(row=row, column=6, value=risk['created_at'][:10] if risk['created_at'] else '').border = thin_border
             
@@ -93230,6 +91693,23 @@ def api_generate_excel():
                 ws.column_dimensions['E'].width = 10
                 ws.column_dimensions['F'].width = 12
     
+        # The page's language: labels translated, sheet right to left. Text
+        # the user entered is left as it is.
+        if session.get('lang') == 'ar' or data.get('language') == 'ar':
+            ws.title = _EXCEL_AR.get(ws.title, ws.title)
+            ws.sheet_view.rightToLeft = True
+            _user_cols = {'risks': (3, 4), 'documents': (4,)}.get(export_type, ())
+            for _r in ws.iter_rows():
+                for _c in _r:
+                    if (isinstance(_c.value, str)
+                            and (_c.row == 1 or _c.column not in _user_cols)):
+                        _c.value = (_EXCEL_AR.get(_c.value)
+                                    or _domain_name_ar(_c.value))
+                    if _c.value is not None and not _c.fill.fgColor.rgb.endswith('1D2B4F'):
+                        _c.alignment = Alignment(
+                            horizontal='right', vertical='center', wrap_text=True,
+                            readingOrder=2)
+
         # Save to BytesIO
         output = io.BytesIO()
         wb.save(output)
@@ -93653,31 +92133,21 @@ def api_task_stats():
 def api_strategy_readiness():
     """Return which domains have generated strategy data — used by Master Plan UI badges."""
     DOMAINS = [
-        ('Cyber Security',             'Cyber Security'),
-        ('Data Management',            'Data Management'),
-        ('Artificial Intelligence',    'AI Governance'),
-        ('Digital Transformation',     'Digital Transformation'),
-        ('Enterprise Risk Management', 'ERM'),
+        (d, domain_display_name(d, 'ar' if session.get('lang') == 'ar' else 'en'))
+        for d in ('Cyber Security', 'Data Management', 'Artificial Intelligence',
+                  'Digital Transformation', 'Global Standards',
+                  'Enterprise Risk Management')
     ]
     try:
         conn    = get_db()
         user_id = session['user_id']
         result  = []
         for db_domain, label in DOMAINS:
-            # Check strategies table for raw content
-            row = conn.execute(
-                'SELECT id FROM strategies WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
-                (user_id, db_domain)
-            ).fetchone()
-            # Also check project_tasks (populated by json_sync)
-            tasks = conn.execute(
-                "SELECT COUNT(*) FROM project_tasks WHERE user_id=? AND domain=? AND source_type='ai_json_sync'",
-                (user_id, db_domain)
-            ).fetchone()[0]
+            row = _latest_strategy_row(conn, user_id, db_domain)
             result.append({
                 'name':         label,
                 'domain':       db_domain,
-                'has_strategy': bool(row or tasks > 0),
+                'has_strategy': bool(row),
             })
         return jsonify({'domains': result})
     except Exception as e:
@@ -93943,7 +92413,7 @@ def api_podcast_generate():
 - م. نورة (المتحدث A): مديرة امتثال بخبرة عشر سنوات، تطرح الأسئلة وتناقش الجوانب العملية
 - د. خالد (المتحدث B): مستشار حوكمة ومخاطر وامتثال أول بخبرة خمس عشرة سنة، يشرح المفاهيم ويقدم الأمثلة
 
-مجال التخصص: {domain}
+مجال التخصص: {domain_display_name(domain, 'ar')}
 الأطر المرجعية: {fw_text_ar}
 
 {topic_outlines_ar.get(topic, topic_outlines_ar['strategy'])}
@@ -93958,11 +92428,11 @@ def api_podcast_generate():
 قواعد مهمة جداً:
 - هذا حوار تعليمي وليس محادثة عامة: يجب شرح كل مفهوم بوضوح مع أمثلة عملية
 - م. نورة تطرح أسئلة ذكية وتشارك تجاربها العملية وتطلب توضيحاً
-- د. خالد يشرح المفاهيم ويربطها بالأطر المرجعية ويعطي أمثلة من الواقع
+- د. خالد يشرح المفاهيم ويعطي أمثلة، ولا يذكر إطاراً مرجعياً إلا حيث يفيد الشرح
 - اكتب الحوار بالكامل باللغة العربية الفصحى الواضحة
 - اكتب أسماء الأطر والمعايير بالعربية وليس بالإنجليزية
 - لا تستخدم أي اختصارات إنجليزية مطلقاً
-- اذكر أمثلة حقيقية من بيئة العمل السعودية والخليجية
+- اذكر أمثلة من بيئة العمل السعودية والخليجية
 - كل سطر جملتان إلى أربع جمل مناسب للقراءة الصوتية الطبيعية
 - لا تستخدم رموز تعبيرية أو نجوم أو أقواس"""
         else:
@@ -94001,7 +92471,7 @@ Write a comprehensive educational dialogue between two experts:
 - Dr. Sarah (Speaker A): Senior GRC Strategist with 15 years experience — she explains concepts, provides frameworks, and gives examples. Female.
 - James (Speaker B): Compliance Director with 10 years experience — he asks smart questions, shares practical challenges, and discusses implementation. Male.
 
-Domain: {domain}
+Domain: {domain_display_name(domain, 'en')}
 Reference frameworks: {fw_text}
 
 {topic_outlines_en.get(topic, topic_outlines_en['strategy'])}
@@ -94014,48 +92484,23 @@ Respond with JSON ONLY, no extra text or backticks:
 ]}}
 
 Important rules:
-- This is EDUCATIONAL content for GRC professionals — thoroughly explain each concept with real examples
+- This is EDUCATIONAL content for GRC professionals — thoroughly explain each concept with examples
 - Dr. Sarah teaches and explains, James asks questions and shares practical experience
 - Cover ALL the numbered points above systematically — do not skip any
-- Reference specific frameworks and standards from the list
-- Include real-world examples and case studies
+- Name a framework from the list only where it helps explain the point; do not go through the list
+- Include practical examples
 - Each line should be 2-4 sentences — suitable for natural voice reading
 - Make it sound like a professional training session, not casual chat
 - No emojis, asterisks, or brackets in the text"""
         
-        ai_response = generate_ai_content(prompt, lang, content_type='podcast')
-        
-        if not ai_response:
-            return jsonify({'success': False, 'error': 'AI generation failed'}), 500
-        
-        import json as json_mod
-        clean = ai_response.strip()
-        if clean.startswith('```'):
-            clean = clean.split('\n', 1)[-1] if '\n' in clean else clean[3:]
-            if clean.endswith('```'):
-                clean = clean[:-3]
-            clean = clean.strip()
-        if clean.startswith('json'):
-            clean = clean[4:].strip()
-        
-        try:
-            result = json_mod.loads(clean)
-        except:
-            import re as re_mod
-            json_match = re_mod.search(r'\{[\s\S]*\}', clean)
-            if json_match:
-                try:
-                    result = json_mod.loads(json_match.group())
-                except:
-                    return jsonify({'success': False, 'error': 'Invalid response format'}), 500
-            else:
-                return jsonify({'success': False, 'error': 'Invalid response format'}), 500
-        
-        dialogue = result.get('dialogue', [])
-        if not dialogue or len(dialogue) < 5:
-            return jsonify({'success': False, 'error': 'Insufficient dialogue generated'}), 500
-        
-        return jsonify({'success': True, 'dialogue': dialogue})
+        from release_engine_v3 import supporting_prompts as _sp
+        result, _err = _ai_json(
+            prompt + _sp.education_rules(lang), lang, 'podcast',
+            _sp.clean_dialogue)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+
+        return jsonify({'success': True, 'dialogue': result['dialogue']})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -94092,7 +92537,7 @@ def api_awareness_generate_content():
 
 أجب بصيغة JSON فقط بدون أي نص إضافي أو backticks:
 {{"learning_points": [
-  "نقطة تعلم 1 مع تفاصيل عملية وأرقام محددة",
+  "نقطة تعلم 1 مع تفاصيل عملية",
   "نقطة تعلم 2 ...",
   ... (7-8 نقاط تعلم مفصلة وعملية)
 ],
@@ -94121,7 +92566,7 @@ Description: {module_desc}
 
 Respond with JSON ONLY, no extra text or backticks:
 {{"learning_points": [
-  "Learning point 1 with specific details, numbers, and practical examples",
+  "Learning point 1 with specific details and practical examples",
   "Learning point 2 ...",
   ... (7-8 detailed, actionable learning points)
 ],
@@ -94131,38 +92576,15 @@ Respond with JSON ONLY, no extra text or backticks:
   "correct_action": "Step-by-step correct action to take"
 }}}}
 
-Content must be different each time with real-world examples relevant to GRC professionals."""
+Content must be different each time with examples relevant to GRC professionals."""
         
-        ai_response = generate_ai_content(prompt, lang, content_type='training')
-        
-        if not ai_response:
-            return jsonify({'success': False, 'error': 'AI generation failed'}), 500
-        
-        # Parse JSON from AI response
-        import json as json_mod
-        clean = ai_response.strip()
-        if clean.startswith('```'):
-            clean = clean.split('\n', 1)[-1] if '\n' in clean else clean[3:]
-            if clean.endswith('```'):
-                clean = clean[:-3]
-            clean = clean.strip()
-        if clean.startswith('json'):
-            clean = clean[4:].strip()
-        
-        try:
-            result = json_mod.loads(clean)
-        except:
-            # Try to extract JSON from response
-            import re as re_mod
-            json_match = re_mod.search(r'\{[\s\S]*\}', clean)
-            if json_match:
-                try:
-                    result = json_mod.loads(json_match.group())
-                except:
-                    return jsonify({'success': False, 'error': 'Invalid AI response format'}), 500
-            else:
-                return jsonify({'success': False, 'error': 'Invalid AI response format'}), 500
-        
+        from release_engine_v3 import supporting_prompts as _sp
+        result, _err = _ai_json(
+            prompt + _sp.education_rules(lang), lang, 'training',
+            _sp.clean_quiz if content_type == 'quiz' else _sp.clean_lesson)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+
         return jsonify({'success': True, 'content': result})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -94747,7 +93169,7 @@ _DIAGNOSTIC_QUESTIONS = {
         "Is emerging risk identification (cyber, geopolitical, climate) integrated?",
     ],
     'Global Standards': [
-        "Which international standards is the organisation currently pursuing (ISO 27001, ISO 42001, etc.)?",
+        "Are the international standards to pursue decided and approved?",
         "Is a gap assessment against target standards completed?",
         "Is there a certification roadmap with target dates?",
         "Are internal audit cycles aligned to standard requirements?",
@@ -94779,7 +93201,55 @@ _DIAGNOSTIC_QUESTIONS_AR = {
         "هل اتفاقيات مشاركة البيانات مع أطراف ثالثة مراجعة لامتثال PDPL؟",
         "هل معالجة طلبات حقوق الأفراد (الوصول، التصحيح، الحذف) تعمل فعلياً؟",
     ],
+    'Artificial Intelligence': [
+        "هل يوجد إطار رسمي لحوكمة الذكاء الاصطناعي أو سياسة لأخلاقياته؟",
+        "هل نماذج الذكاء الاصطناعي موثقة (بطاقات النماذج، بيانات قابلية التفسير)؟",
+        "هل يُقيَّم الالتزام بمبادئ أخلاقيات الذكاء الاصطناعي الصادرة عن سدايا رسمياً؟",
+        "هل يوجد سجل لمخاطر الذكاء الاصطناعي يشمل التحيز والانحراف والهجمات العدائية؟",
+        "هل ضوابط التدخل البشري محددة للقرارات عالية المخاطر؟",
+        "هل تُراجع بيانات التدريب من حيث الجودة والتحيز والموافقة؟",
+        "هل يوجد إجراء للاستجابة لحوادث الذكاء الاصطناعي وإخفاقاته؟",
+        "هل تُراجع اتفاقيات موردي النماذج والأطراف الثالثة رسمياً؟",
+    ],
+    'Digital Transformation': [
+        "هل توجد استراتيجية تحول رقمي رسمية معتمدة من مجلس الإدارة؟",
+        "هل يوجد مدير أو مكتب للتحول الرقمي؟",
+        "هل خطط تحديث الأنظمة القديمة محددة؟",
+        "هل يجري تقييم المهارات الرقمية وتطويرها؟",
+        "هل تُطبَّق منهجيات العمل الرشيقة أو DevSecOps في التنفيذ؟",
+        "هل تُتابع مؤشرات الخدمات الرقمية وتُرفع إلى القيادة؟",
+        "هل إدارة التغيير جزء من مشاريع التحول؟",
+        "هل مخاطر التحول الرقمي مدرجة في سجل المخاطر المؤسسي؟",
+    ],
+    'Enterprise Risk Management': [
+        "هل يوجد بيان رسمي لشهية المخاطر معتمد من مجلس الإدارة؟",
+        "هل يوجد سجل مخاطر مؤسسي يُحدَّث بانتظام؟",
+        "هل توجد لجنة للمخاطر أو هيكل حوكمة رسمي لها؟",
+        "هل المنهجية المطبقة متوافقة مع COSO ERM أو ISO 31000؟",
+        "هل المخاطر الرئيسية مرتبطة بالأهداف الاستراتيجية؟",
+        "هل تُرفع تقارير المخاطر إلى مجلس الإدارة كل ربع سنة؟",
+        "هل تُتابع خطط معالجة المخاطر وتُوثق أدلتها؟",
+        "هل تُرصد المخاطر الناشئة (السيبرانية، الجيوسياسية، المناخية)؟",
+    ],
+    'Global Standards': [
+        "هل المعايير الدولية المستهدفة محددة ومعتمدة؟",
+        "هل اكتمل تقييم الفجوات مقابل المعايير المستهدفة؟",
+        "هل توجد خارطة طريق للشهادات بتواريخ مستهدفة؟",
+        "هل دورات التدقيق الداخلي متوافقة مع متطلبات المعايير؟",
+        "هل تُجرى مراجعة الإدارة وفق متطلبات المعايير؟",
+        "هل متابعة الإجراءات التصحيحية رسمية؟",
+        "هل جرى التعاقد مع جهات تقييم أو منح شهادات؟",
+        "هل توجد مصفوفة تربط الضوابط المشتركة بين المعايير لتجنب التكرار؟",
+    ],
 }
+
+
+def _diagnostic_questions(domain, lang):
+    """The questions of a domain, whichever name the page sends."""
+    name = domain_display_name(domain, 'en')
+    questions = (_DIAGNOSTIC_QUESTIONS_AR if lang == 'ar'
+                 else _DIAGNOSTIC_QUESTIONS)
+    return questions.get(name) or _DIAGNOSTIC_QUESTIONS.get(name, [])
 
 
 @app.route('/api/diagnostic/run', methods=['POST'])
@@ -94825,68 +93295,41 @@ def api_diagnostic_run():
         except Exception as _me:
             print(f"[DIAG] org memory load (non-fatal): {_me}", flush=True)
 
-        # Build answered questions summary for AI
-        q_list = (_DIAGNOSTIC_QUESTIONS_AR if lang == 'ar' else _DIAGNOSTIC_QUESTIONS).get(domain, _DIAGNOSTIC_QUESTIONS.get(domain, []))
-        answered_summary = ''
-        for idx, q in enumerate(q_list):
-            ans = answers.get(str(idx), 'unknown')
-            answered_summary += f"  Q{idx+1}: {q}\n  Answer: {ans}\n\n"
-
-        maturity_labels = {
-            'initial': 'Initial (1) — Ad-hoc, reactive',
-            'developing': 'Developing (2) — Some processes exist',
-            'defined': 'Defined (3) — Documented and standardised',
-            'managed': 'Managed (4) — Measured and controlled',
-            'optimized': 'Optimized (5) — Continuously improving',
+        from release_engine_v3 import supporting_prompts as _sp
+        q_list = _diagnostic_questions(domain, lang)
+        _maturity_names = {
+            'initial': ('مبدئي (1)', 'Initial (1)'),
+            'developing': ('قيد التطوير (2)', 'Developing (2)'),
+            'defined': ('محدد وموثق (3)', 'Defined (3)'),
+            'managed': ('مُدار ومُقاس (4)', 'Managed (4)'),
+            'optimized': ('محسّن باستمرار (5)', 'Optimized (5)'),
         }
-        maturity_desc = maturity_labels.get(maturity, maturity)
+        diag_prompt = _sp.diagnostic_prompt(
+            lang, domain=domain_display_name(domain, 'ar' if lang == 'ar' else 'en'),
+            org_name='' if org_name == 'The Organization' else (org_name or ''),
+            sector=sector or '',
+            maturity=_maturity_names.get(
+                maturity, (maturity, maturity))[0 if lang == 'ar' else 1],
+            frameworks=fw_str, challenges=challenges or '',
+            memory=_mem_enrichment.strip(), questions=q_list, answers=answers)
+        _coverage, _grade = _sp.score_answers(answers, len(q_list))
 
-        if lang == 'ar':
-            diag_prompt = (
-                f"أنت مستشار GRC كبير من Big4. أجرِ تشخيصاً هيكلياً لـ {org_name} في مجال {domain}.\n\n"
-                f"القطاع: {sector} | النضج: {maturity_desc} | الأطر: {fw_str}\n"
-                f"التحديات: {challenges}\n"
-                f"{_mem_enrichment}\n\n"
-                f"إجابات الأسئلة التشخيصية:\n{answered_summary}\n\n"
-                "أنتج النتائج بصيغة JSON فقط بدون markdown:\n"
-                '{"summary":"...","confidence_score":75,"key_gaps":["gap1","gap2"],'
-                '"key_assumptions":["assumption1"],"key_unknowns":["unknown1"],'
-                '"missing_evidence":["evidence1"],"recommended_next_questions":["q1"],'
-                '"diagnostic_grade":"B","urgency":"high"}'
-            )
-        else:
-            diag_prompt = (
-                f"You are a Big4 senior GRC partner. Conduct a structured diagnostic for {org_name} in {domain}.\n\n"
-                f"Sector: {sector} | Maturity: {maturity_desc} | Frameworks: {fw_str}\n"
-                f"Stated challenges: {challenges}\n"
-                f"{_mem_enrichment}\n\n"
-                f"Answered diagnostic questions:\n{answered_summary}\n\n"
-                "Return ONLY valid JSON, no markdown fences:\n"
-                '{"summary":"...","confidence_score":75,"key_gaps":["gap1","gap2"],'
-                '"key_assumptions":["assumption1"],"key_unknowns":["unknown1"],'
-                '"missing_evidence":["evidence1"],"recommended_next_questions":["q1"],'
-                '"diagnostic_grade":"B","urgency":"high"}'
-            )
+        def _diag_ok(value):
+            if not value or len(str(value.get('summary') or '')) < 40:
+                return None
+            for _k in ('key_gaps', 'key_assumptions', 'key_unknowns',
+                       'missing_evidence', 'recommended_next_questions'):
+                _v = value.get(_k)
+                value[_k] = [str(x).strip() for x in (
+                    _v if isinstance(_v, list) else []) if str(x or '').strip()]
+            return value
 
-        raw = generate_ai_content(diag_prompt, language=lang, task_type='generate', content_type='diagnostic')
-        # Strip markdown fences if present
-        import re as _re_diag
-        raw = _re_diag.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_diag.MULTILINE).strip()
-
-        try:
-            result = json.loads(raw)
-        except Exception:
-            result = {
-                'summary': raw[:500] if raw else 'Diagnostic could not be parsed.',
-                'confidence_score': 50,
-                'key_gaps': [],
-                'key_assumptions': [],
-                'key_unknowns': [],
-                'missing_evidence': [],
-                'recommended_next_questions': [],
-                'diagnostic_grade': 'C',
-                'urgency': 'medium',
-            }
+        result, _err = _ai_json(diag_prompt, lang, 'diagnostic', _diag_ok)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+        # Both come from the user's answers, not from the model.
+        result['confidence_score'] = _coverage
+        result['diagnostic_grade'] = _grade
 
         # Persist diagnostic session
         conn = get_db()
@@ -94894,15 +93337,16 @@ def api_diagnostic_run():
             '''INSERT INTO diagnostic_sessions
                (user_id, domain, sector, org_name, maturity_level, generation_mode,
                 diagnostic_data, summary, confidence_score,
-                key_assumptions, key_unknowns, missing_evidence)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+                key_assumptions, key_unknowns, missing_evidence, key_gaps)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
             (session['user_id'], domain, sector, org_name, maturity, generation_mode,
              json.dumps(answers, ensure_ascii=False),
              result.get('summary', ''),
              result.get('confidence_score', 50),
              json.dumps(result.get('key_assumptions', []), ensure_ascii=False),
              json.dumps(result.get('key_unknowns', []), ensure_ascii=False),
-             json.dumps(result.get('missing_evidence', []), ensure_ascii=False))
+             json.dumps(result.get('missing_evidence', []), ensure_ascii=False),
+             json.dumps(result.get('key_gaps', []), ensure_ascii=False))
         )
         diagnostic_id = cur.lastrowid
         conn.commit()
@@ -94920,8 +93364,7 @@ def api_diagnostic_questions():
     """Return domain-specific diagnostic questions."""
     domain = request.args.get('domain', 'Cyber Security')
     lang = request.args.get('language', 'en')
-    q_map = _DIAGNOSTIC_QUESTIONS_AR if lang == 'ar' else _DIAGNOSTIC_QUESTIONS
-    questions = q_map.get(domain, _DIAGNOSTIC_QUESTIONS.get(domain, []))
+    questions = _diagnostic_questions(domain, lang)
     return jsonify({'success': True, 'questions': questions, 'domain': domain})
 
 
@@ -95951,6 +94394,8 @@ def _load_risk_export_row(risk_id, user_id):
         'sections': {},
         'domain': _row['domain'] if 'domain' in _keys else '',
         'language': _row['language'] if 'language' in _keys else 'ar',
+        'asset_name': _row['asset_name'] if 'asset_name' in _keys else '',
+        'threat': _row['threat'] if 'threat' in _keys else '',
     }
 
 
@@ -96459,7 +94904,8 @@ def _canonical_content_from_db(artifact_type: str, artifact_id, user_id: int,
         except Exception:
             pass
         try:
-            _content_db_final = ensure_markdown_formatting(_content_db)
+            _content_db_final = _tidy_plain_document(
+                _content_db, artifact_type, _row_domain, _row_language)
         except Exception as _fmt_e:
             print(f'[CANON] ensure_markdown_formatting failed on content (non-fatal): {_fmt_e}', flush=True)
             _content_db_final = _content_db
@@ -97324,67 +95770,36 @@ def api_handoff_pack():
         review_ctx  = ctx['review_findings']
         eg_ctx      = ctx['evidence_gaps']
 
-        scope_note = (
-            '- Items marked ⚠️ REQUIRE HUMAN REVIEW — AI cannot finalize these without practitioner judgment.\n'
-            '- Items marked ✅ are AI-generated and reviewed but benefit from senior sign-off.\n'
-            '- Items marked ❓ are unresolved and need evidence collection before closing.\n\n'
-        )
-
-        if lang == 'ar':
-            prompt = (
-                f"أنتج حزمة تسليم استشارية كاملة بمستوى Big4 لـ {org_name} في مجال {domain}، قطاع {sector}.\n\n"
-                f"{diag_ctx}\n{org_mem_ctx}\n"
-                f"درجة قابلية النشر: {publishability}%\n"
-                f"القضايا غير المحلولة: {unresolved}\n"
-                f"ملخص الوثيقة: {doc_summary[:600]}\n\n"
-                "أنتج الحزمة التالية بالتفصيل الكامل:\n"
-                "## 1. ملخص التشخيص والوضع الراهن\n"
-                "## 2. لقطة مستوى النضج\n"
-                "## 3. مستوى الثقة والقيود\n"
-                "## 4. القضايا غير المحلولة (مع ❓)\n"
-                "## 5. الأدلة المفقودة (مع ❓)\n"
-                "## 6. محاور المخاطر التنظيمية\n"
-                "## 7. سجل القرارات\n"
-                "## 8. سجل الافتراضات\n"
-                "## 9. أسئلة ورشة العمل مع أصحاب المصلحة\n"
-                "## 10. المقابلات المطلوبة وأولويات الاستقصاء\n"
-                "## 11. خطة العمل الاستشاري المقترحة (مع ⚠️ للبنود التي تحتاج مراجعة بشرية)\n"
-                "## 12. تسلسل مسارات العمل والأولويات\n"
-                "## 13. تقدير النطاق الاستشاري\n"
-                "## 14. البنود التي لا يجب على الذكاء الاصطناعي إنهاؤها دون مراجعة بشرية (⚠️)\n"
-            )
-        else:
-            prompt = (
-                f"Generate a complete Big4-grade Consultant Handoff Pack 2.0 for {org_name} "
-                f"in {domain}, {sector} sector.\n\n"
-                f"{diag_ctx}\n{org_mem_ctx}\n"
-                f"{scope_note}"
-                f"Publishability Score: {publishability}%\n"
-                f"Unresolved Issues: {unresolved}\n"
-                f"Document Summary: {doc_summary[:600]}\n\n"
-                "Produce the following in full consulting-grade detail:\n"
-                "## 1. Diagnostic Summary & Current-State Snapshot\n"
-                "## 2. Maturity Assessment Snapshot\n"
-                "## 3. Confidence Level & Limitations\n"
-                "## 4. Unresolved Issues Log (❓ each item)\n"
-                "## 5. Missing Evidence Register (❓ each gap)\n"
-                "## 6. Regulatory Risk Themes\n"
-                "## 7. Decision Log\n"
-                "## 8. Assumptions Log\n"
-                "## 9. Stakeholder Workshop Questions (role-specific)\n"
-                "## 10. Required Interviews & Investigation Priorities\n"
-                "## 11. Recommended Consulting Workplan (⚠️ items needing human review)\n"
-                "## 12. Workstream Sequencing & Priorities\n"
-                "## 13. Consultant Scope Estimate\n"
-                "## 14. Items AI Must NOT Finalize Without Human Review (⚠️ list)\n"
-            )
-
-        content = generate_ai_content(prompt, language=lang, task_type='generate', content_type='handoff')
+        from release_engine_v3 import supporting_prompts as _sp
+        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        _document = str((_row['content'] if _row else '') or doc_summary or '')
+        if unresolved:
+            org_mem_ctx += '\n' + '; '.join(str(u) for u in unresolved[:10])
+        _evidence = '\n'.join(x for x in (
+            diag_ctx, org_mem_ctx, tr_ctx, review_ctx, eg_ctx) if x).strip()
+        if not _evidence and len(_document) < 200:
+            return jsonify({'success': False, 'error': (
+                'ولّد الاستراتيجية أو أجرِ التشخيص أولاً؛ حزمة التسليم تُبنى عليهما.'
+                if lang == 'ar' else
+                'Generate the strategy or run the diagnostic first: the '
+                'handoff pack is built from them.')}), 400
+        content, _complete = _generate_document(
+            _sp.handoff_prompt(
+                lang, domain=domain_display_name(
+                    domain, 'ar' if lang == 'ar' else 'en'),
+                org_name=('' if org_name == 'The Organization'
+                          else (org_name or '')),
+                sector=sector or '', evidence=_evidence,
+                document=_document[:24000]),
+            lang, 'handoff')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err or not content.strip():
+            return jsonify({'success': False,
+                            'error': _adv_err or 'AI generation failed'}), 502
+        content = _tidy_plain_document(content, 'derived_report', domain, lang)
         return jsonify({
-            'success': True, 'content': content,
+            'success': True, 'content': content, 'complete': _complete,
             'domain': domain, 'org_name': org_name,
-            'publishability_score': publishability,
-            'sections': 14
         })
 
     except Exception as e:
@@ -97944,6 +96359,96 @@ def _generate_ai_content_for_user(user_id, prompt, language='en',
             prompt, language, task_type=task_type, content_type=content_type)
 
 
+def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
+                       task_type='generate'):
+    """Generate one document to its end. Returns ``(text, complete)``.
+
+    A long answer stops at the provider's output limit, in the middle of a
+    table or a sentence, and used to be saved like that. The rest is asked for
+    and joined; if it still cannot be finished, the unfinished tail is removed
+    and ``complete`` is False so the caller can say so.
+    """
+    from release_engine_v3 import document_prompts as _dp
+
+    def _ask(text):
+        if user_id is not None:
+            return _generate_ai_content_for_user(
+                user_id, text, lang, content_type=content_type,
+                task_type=task_type)
+        return generate_ai_content(
+            text, lang, task_type=task_type, content_type=content_type)
+
+    content = str(_ask(prompt) or '')
+    for _round in range(rounds):
+        if not getattr(_AI_ANSWER, 'cut', False):
+            return content, True
+        written = _dp.cut_to_whole(content)
+        print(f'[DOC-GEN] answer reached the size limit (chars={len(content)}); '
+              f'asking for the rest, round {_round + 1}', flush=True)
+        try:
+            more = str(_ask(_dp.continuation_prompt(prompt, written, lang)) or '')
+        except Exception as _more_e:  # noqa: BLE001
+            print(f'[DOC-GEN] continuation failed: {_more_e}', flush=True)
+            return written, False
+        if not more.strip() or _ai_fallback_advisory_error(more, lang):
+            return written, False
+        content = _dp.join_continuation(written, more)
+    if not getattr(_AI_ANSWER, 'cut', False):
+        return content, True
+    return _dp.cut_to_whole(content), False
+
+
+def _domain_names(domain):
+    """Every name a domain is stored under: pages save the name in their URL,
+    English or Arabic."""
+    code = normalize_domain(domain)
+    return sorted({k for k, v in _DOMAIN_CODE_MAP.items() if v == code}
+                  | {str(domain or '')})
+
+
+def _latest_strategy_row(conn, user_id, domain):
+    names = _domain_names(domain)
+    return conn.execute(
+        'SELECT * FROM strategies WHERE user_id = ? AND domain IN ('
+        + ','.join('?' * len(names)) + ') ORDER BY created_at DESC, id DESC '
+        'LIMIT 1', (user_id, *names)).fetchone()
+
+
+def _ai_json(prompt, lang, content_type, check):
+    """An AI answer as checked JSON; asked for once more when it is not usable.
+
+    Returns ``(value, error)``.
+    """
+    from release_engine_v3.supporting_prompts import parse_json_answer
+    note = ''
+    for _attempt in range(2):
+        text = str(generate_ai_content(
+            prompt + note, lang, content_type=content_type) or '')
+        advisory = _ai_fallback_advisory_error(text, lang)
+        if advisory:
+            return None, advisory
+        value = check(parse_json_answer(text))
+        if value:
+            return value, ''
+        note = ('\n\nأجب بـ JSON صحيح ومكتمل فقط، بنصوص أقصر.'
+                if str(lang or '').startswith('ar') else
+                '\n\nAnswer with valid, complete JSON only, using shorter texts.')
+    return None, ('تعذّر إنشاء المحتوى كاملاً. أعد المحاولة.'
+                  if str(lang or '').startswith('ar')
+                  else 'The content could not be completed. Please try again.')
+
+
+def _incomplete_note(val, lang):
+    """Record on the validation result that the document was not finished."""
+    val = dict(val or {})
+    val['issues'] = list(val.get('issues') or []) + [
+        'الوثيقة غير مكتملة: توقف التوليد قبل آخر قسم' if lang == 'ar' else
+        'The document is incomplete: generation stopped before the last section']
+    val['valid'] = False
+    val['score'] = min(float(val.get('score') or 0), 50.0)
+    return val
+
+
 def _run_policy_generation_task(task_id, user_id, data):
     """Background worker: generate + repair + save policy, store artifact_id in task result."""
     try:
@@ -97959,8 +96464,8 @@ def _run_policy_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = _generate_ai_content_for_user(
-            user_id, prompt, lang, content_type='policy')
+        content, _complete = _generate_document(
+            prompt, lang, 'policy', user_id=user_id)
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[POLICY-ASYNC] save_decision=BLOCKED '
@@ -97968,10 +96473,14 @@ def _run_policy_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'policy')
         except Exception:
             pass
+        from release_engine_v3.document_prompts import fix_control_numbers
+        content = fix_control_numbers(content, framework)
         content, val = _repair_and_revalidate(content, 'policy', lang)
+        if not _complete:
+            val = _incomplete_note(val, lang)
 
         policy_id = None
         try:
@@ -98035,96 +96544,38 @@ def _run_policy_generation_task(task_id, user_id, data):
         fail_background_task(task_id, str(exc))
 
 
-def _build_policy_prompt(data, user_id):
-    """Build the full policy/procedure prompt (same logic as api_generate_policy).
-    Called synchronously in the request thread before the worker is spawned."""
-    import re as _re_pp
-    lang         = data.get('language', 'en')
-    domain       = data.get('domain', 'Cyber Security')
-    policy_name  = data.get('policy_name', 'Information Security Policy')
-    framework    = data.get('framework', 'NCA ECC')
-    is_procedure = data.get('is_procedure', False)
-
-    # ── Copy the full prompt logic from api_generate_policy (condensed) ──────
-    # We re-use the same prompt strings to guarantee identical output quality.
-    # The full AR and EN prompts are built here identically to the sync route.
-
-    if is_procedure:
-        fw_name   = framework
-        proc_name = policy_name
-        if lang == 'ar':
-            framework_ar = translate_frameworks_list_ar(fw_name) if fw_name else fw_name
-            prompt = (
-                f'أنشئ وثيقة إجراء تشغيلي احترافية ومفصلة بعنوان "{proc_name}" بتنسيق Markdown.\n\n'
-                f'الإطار التنظيمي: {framework_ar}\n'
-                f'اكتب خطوات تنفيذية عملية يومية بمستوى Big4. لا تكتب بنود سياسة.\n'
-                f'يجب أن يتضمن الإجراء: الغرض، النطاق، الخطوات التفصيلية، المسؤوليات، '
-                f'معايير القبول، السجلات والأدلة.'
-            )
-        else:
-            prompt = (
-                f'You are a Big4-grade GRC specialist. Create a detailed operational procedure '
-                f'titled "{proc_name}" in Markdown format.\n\n'
-                f'Regulatory Framework: {fw_name}\n'
-                f'Write practical daily operational steps — NOT policy statements.\n'
-                f'Must include: Purpose, Scope, Step-by-step instructions, Roles & Responsibilities, '
-                f'Acceptance criteria, Records & Evidence required.\n'
-                f'Minimum 1500 words. All tables must have real populated rows.'
-            )
-    elif lang == 'ar':
-        framework_ar = translate_frameworks_list_ar(framework) if framework else framework
-        prompt = (
-            f'أنت شريك GRC من شركات المحاسبة الكبرى (ديلويت / PwC / EY / KPMG).\n'
-            f'أنشئ وثيقة سياسة **{policy_name}** شاملة وجاهزة لمجلس الإدارة بتنسيق Markdown.\n\n'
-            f'قيود مطلقة:\n'
-            f'1. عنوان السياسة EXACTLY "{policy_name}"\n'
-            f'2. المرجع التنظيمي فقط "{framework_ar}"\n'
-            f'3. لا تواريخ محددة\n'
-            f'4. لا أسماء أشخاص\n\n'
-            f'يجب أن تتضمن: الملخص التنفيذي، الغرض والأهداف، النطاق، تقييم النضج (جدول 5 أبعاد)، '
-            f'بنود السياسة المفصلة، الأدوار والمسؤوليات (RACI)، الامتثال والعقوبات، '
-            f'الاستثناءات والإعفاءات، خطة التوعية والتدريب، دورة حياة السياسة.\n'
-            f'الحد الأدنى 2000 كلمة. جميع الجداول يجب أن تحتوي على بيانات حقيقية.'
-        )
-    else:
-        prompt = (
-            f'You are a GRC Partner at a Big4 firm (Deloitte/PwC/EY/KPMG level).\n'
-            f'Create a comprehensive, board-ready **{policy_name}** policy document in Markdown.\n\n'
-            f'Absolute constraints:\n'
-            f'1. Policy title EXACTLY "{policy_name}"\n'
-            f'2. Regulatory reference ONLY "{framework}"\n'
-            f'3. No specific dates — use relative timeframes\n'
-            f'4. No person names — use job titles only\n\n'
-            f'Must include: Executive Summary, Purpose & Objectives (with measurable targets table), '
-            f'Scope (in/out), Maturity Assessment (5-dimension table), Policy Statements (numbered, '
-            f'framework-mapped), Roles & Responsibilities (RACI table), Compliance & Enforcement, '
-            f'Exceptions & Waivers, Training & Awareness Plan, Policy Lifecycle.\n'
-            f'Minimum 2000 words. All tables must have real populated rows, no placeholders.'
-        )
-
-    # ── Inject org memory ─────────────────────────────────────────────────────
+def _with_org_context(prompt, user_id, domain, lang):
+    """Put what the user saved about the organisation before the prompt."""
     try:
-        conn_m = get_db_direct()
-        _pmem = conn_m.execute(
-            'SELECT risk_appetite, key_constraints, governance_model, terminology_notes, '
-            'approved_roles FROM org_memory WHERE user_id=? AND domain=?',
-            (user_id, domain)
-        ).fetchone()
-        conn_m.close()
-        if _pmem:
-            parts = []
-            if _pmem['risk_appetite']:   parts.append(f"Risk Appetite: {_pmem['risk_appetite']}")
-            if _pmem['governance_model']:parts.append(f"Governance Model: {_pmem['governance_model']}")
-            if _pmem['approved_roles']:  parts.append(f"Approved Roles: {_pmem['approved_roles']}")
-            if _pmem['key_constraints']: parts.append(f"Constraints: {_pmem['key_constraints']}")
-            if _pmem['terminology_notes']:parts.append(f"Terminology: {_pmem['terminology_notes']}")
-            if parts:
-                prompt = '\n\nORGANISATION CONTEXT FROM MEMORY:\n' + '\n'.join(parts) + \
-                         '\nUse these terms, roles, and constraints throughout.\n\n' + prompt
-    except Exception as _me:
-        print(f'[POLICY-ASYNC] org memory inject (non-fatal): {_me}', flush=True)
+        context = _get_org_memory_context(user_id, domain, lang)
+    except Exception as _oc_e:  # noqa: BLE001
+        print(f'[DOC-GEN] org context (non-fatal): {_oc_e}', flush=True)
+        context = ''
+    return f'{context}\n\n{prompt}' if context else prompt
 
-    return prompt
+
+def _framework_label(framework, lang):
+    if lang == 'ar' and framework:
+        return translate_frameworks_list_ar(framework) or framework
+    return framework
+
+
+def _build_policy_prompt(data, user_id):
+    """Prompt for a policy or a procedure (see ``document_prompts``)."""
+    from release_engine_v3 import document_prompts as _dp
+    lang      = data.get('language', 'en')
+    domain    = data.get('domain', 'Cyber Security')
+    name      = data.get('policy_name') or (
+        'أمن المعلومات' if lang == 'ar' else 'Information Security Policy')
+    framework = data.get('framework', 'NCA ECC')
+    label     = _framework_label(framework, lang)
+    if data.get('is_procedure', False):
+        prompt = _dp.procedure_prompt(
+            name, sanitize_input(data.get('description', ''), 600),
+            framework, label, domain, lang)
+    else:
+        prompt = _dp.policy_prompt(name, framework, label, domain, lang)
+    return _with_org_context(prompt, user_id, domain, lang)
 
 
 @app.route('/api/generate-policy-async', methods=['POST'])
@@ -98255,8 +96706,8 @@ def _run_audit_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = _generate_ai_content_for_user(
-            user_id, prompt, lang, content_type='audit')
+        content, _complete = _generate_document(
+            prompt, lang, 'audit', user_id=user_id)
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[AUDIT-ASYNC] save_decision=BLOCKED '
@@ -98264,10 +96715,14 @@ def _run_audit_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'audit')
         except Exception:
             pass
+        from release_engine_v3.document_prompts import fix_control_numbers
+        content = fix_control_numbers(content, framework)
         content, val = _repair_and_revalidate(content, 'audit', lang)
+        if not _complete:
+            val = _incomplete_note(val, lang)
 
         audit_id = None
         try:
@@ -98327,65 +96782,68 @@ def _run_audit_generation_task(task_id, user_id, data):
 
 
 def _build_audit_prompt(data, user_id):
-    """Build audit prompt. File content must already be extracted and stored in data['_file_text']."""
-    lang         = data.get('language', 'en')
-    domain       = data.get('domain', 'Cyber Security')
-    framework    = data.get('framework', 'NCA ECC')
-    audit_scope  = data.get('audit_scope', 'full')
-    audit_topic  = data.get('audit_topic', '').strip()
-    policy_text  = data.get('policy_content', '').strip()
-    file_text    = data.get('_file_text', '').strip()
+    """Prompt for an audit. Uploaded text arrives in ``data['_file_text']``."""
+    from release_engine_v3 import document_prompts as _dp
+    lang      = data.get('language', 'en')
+    domain    = data.get('domain', 'Cyber Security')
+    framework = data.get('framework', 'NCA ECC')
+    # A document the user uploaded is what they want audited; the policy still
+    # open on the page is used only when nothing was uploaded.
+    document  = (str(data.get('_file_text') or '').strip()
+                 or str(data.get('policy_content') or '').strip())
+    prompt = _dp.audit_prompt(
+        str(data.get('audit_topic') or '').strip(),
+        data.get('audit_scope', 'full'), framework,
+        _framework_label(framework, lang), domain, document, lang)
+    return _with_org_context(prompt, user_id, domain, lang)
 
-    document_to_audit = policy_text or file_text or ''
-    topic_clause = (f'\nAUDIT TOPIC: {audit_topic}\n'
-                    f'All findings must be specific to "{audit_topic}".\n'
-                    if audit_topic else '')
 
-    if document_to_audit and lang != 'ar':
-        prompt = (
-            f'You are a professional GRC auditor conducting a formal audit against {framework}.\n'
-            f'{topic_clause}\n'
-            f'## DOCUMENT UNDER AUDIT:\n{document_to_audit[:8000]}\n\n'
-            f'Produce a comprehensive audit report in Markdown with:\n'
-            f'1. Executive Summary\n'
-            f'2. Audit Scope & Methodology\n'
-            f'3. Findings (table: Finding | Severity | Gap | {framework} Reference | Recommendation)\n'
-            f'4. Risk Rating Summary (table)\n'
-            f'5. Remediation Roadmap (table: Action | Priority | Owner | Timeline)\n'
-            f'6. Conclusion & Overall Compliance Score\n'
-            f'All findings must reference actual content from the document. Minimum 1500 words.'
-        )
-    elif lang == 'ar':
-        framework_ar = translate_frameworks_list_ar(framework) if framework else framework
-        doc_clause = f'\n## الوثيقة محل التدقيق:\n{document_to_audit[:6000]}\n\n' if document_to_audit else ''
-        prompt = (
-            f'أنت مدقق GRC محترف. أجرِ تدقيقاً شاملاً وفق إطار {framework_ar}.\n'
-            f'{topic_clause}{doc_clause}'
-            f'أنشئ تقرير تدقيق شامل بتنسيق Markdown يتضمن:\n'
-            f'1. الملخص التنفيذي\n'
-            f'2. نطاق التدقيق والمنهجية\n'
-            f'3. النتائج (جدول: النتيجة | الخطورة | الفجوة | مرجع {framework_ar} | التوصية)\n'
-            f'4. ملخص تقييم المخاطر\n'
-            f'5. خارطة طريق المعالجة\n'
-            f'6. الخلاصة ودرجة الامتثال الإجمالية\n'
-            f'الحد الأدنى 1500 كلمة. جميع الجداول يجب أن تحتوي على بيانات حقيقية.'
-        )
-    else:
-        prompt = (
-            f'You are a Big4-grade GRC auditor. Conduct a comprehensive {audit_scope} audit '
-            f'of {domain} against {framework}.\n{topic_clause}\n'
-            f'Produce a formal audit report in Markdown with:\n'
-            f'1. Executive Summary (opinion + overall compliance %)\n'
-            f'2. Audit Scope & Methodology\n'
-            f'3. Key Findings (table: # | Finding | Severity | Gap Description | '
-            f'{framework} Control | Recommendation)\n'
-            f'4. Risk Rating Distribution (table)\n'
-            f'5. Remediation Roadmap (table: Action | Priority | Responsible | Timeline | Status)\n'
-            f'6. Management Response Section\n'
-            f'7. Conclusion & Audit Opinion\n'
-            f'Minimum 1500 words. All tables must have populated real rows.'
-        )
-    return prompt
+def _read_evidence_files(files):
+    """Text of the uploaded documents. Returns ``(text, unreadable names)``."""
+    import io as _io_ev
+    parts, unreadable = [], []
+    for f in files or []:
+        if not f or not f.filename:
+            continue
+        name, text = f.filename, ''
+        try:
+            raw = f.read()
+            low = name.lower()
+            if low.endswith('.pdf'):
+                import pymupdf as _mu
+                with _mu.open(stream=raw, filetype='pdf') as doc:
+                    text = '\n'.join(page.get_text() for page in doc)
+            elif low.endswith('.docx'):
+                import docx as _dx
+                from docx.table import Table as _DxTable
+                doc = _dx.Document(_io_ev.BytesIO(raw))
+                lines = []
+                for block in doc.iter_inner_content():
+                    if isinstance(block, _DxTable):
+                        lines += [' | '.join(c.text.strip() for c in row.cells)
+                                  for row in block.rows]
+                    else:
+                        lines.append(block.text)
+                text = '\n'.join(l for l in lines if l.strip())
+            elif low.endswith(('.txt', '.md', '.csv')):
+                text = raw.decode('utf-8', errors='ignore')
+        except Exception as _ev_e:  # noqa: BLE001
+            print(f'[AUDIT] could not read {name!r}: {_ev_e}', flush=True)
+        if text.strip():
+            parts.append(f'--- {name} ---\n{text.strip()}')
+        else:
+            unreadable.append(name)
+    return '\n\n'.join(parts), unreadable
+
+
+def _unreadable_evidence_response(names, lang):
+    shown = '، '.join(names) if lang == 'ar' else ', '.join(names)
+    return jsonify({
+        'success': False, 'reason': 'evidence_unreadable',
+        'error': (f'تعذرت قراءة نص الملف: {shown}. ارفع ملف Word ‏(docx) أو PDF '
+                  'نصياً أو ملفاً نصياً.' if lang == 'ar' else
+                  f'No text could be read from: {shown}. Upload a Word (docx) '
+                  'file, a text PDF or a text file.')}), 422
 
 
 @app.route('/api/generate-audit-async', methods=['POST'])
@@ -98416,41 +96874,11 @@ def api_generate_audit_async():
             'error': f'Limit reached for {domain}: {used}/{limit} audits used.'
         }), 429
 
-    # Read file uploads synchronously before thread spawn (Werkzeug file objects aren't thread-safe)
-    file_text = ''
-    try:
-        evidence_files = request.files.getlist('evidence')
-        for f in evidence_files:
-            if not f or not f.filename:
-                continue
-            try:
-                if f.filename.lower().endswith('.pdf'):
-                    import io as _io_aa
-                    pdf_bytes = f.read()
-                    try:
-                        import fitz
-                        doc = fitz.open(stream=pdf_bytes, filetype='pdf')
-                        txt = ''.join(page.get_text() for page in doc)
-                        doc.close()
-                        if txt.strip():
-                            file_text += f'\n--- {f.filename} ---\n{txt[:5000]}\n'
-                    except Exception:
-                        try:
-                            from PyPDF2 import PdfReader
-                            reader = PdfReader(_io_aa.BytesIO(pdf_bytes))
-                            txt = ''.join((p.extract_text() or '') for p in reader.pages)
-                            if txt.strip():
-                                file_text += f'\n--- {f.filename} ---\n{txt[:5000]}\n'
-                        except Exception:
-                            pass
-                elif f.filename.lower().endswith(('.txt', '.md', '.csv')):
-                    txt = f.read().decode('utf-8', errors='ignore')
-                    if txt.strip():
-                        file_text += f'\n--- {f.filename} ---\n{txt[:5000]}\n'
-            except Exception as _fe:
-                print(f'[AUDIT-ASYNC] file read (non-fatal): {_fe}', flush=True)
-    except Exception:
-        pass
+    # Read uploads before the thread starts (Werkzeug files aren't thread-safe).
+    file_text, _unreadable = _read_evidence_files(
+        request.files.getlist('evidence'))
+    if _unreadable:
+        return _unreadable_evidence_response(_unreadable, lang)
 
     job_data = {
         'domain': domain, 'language': lang, 'framework': framework,
@@ -98555,6 +96983,67 @@ def _rel33_risk_native_compiler_applies(domain, lang):
     return dcode == 'erm' and str(lang or '').strip().lower().startswith('ar')
 
 
+def _risk_request_is_about_security(*chosen):
+    from release_engine_v3.rel33_risk_generation_contract import (
+        request_is_about_security,
+    )
+    return request_is_about_security(*chosen)
+
+
+def _risk_analysis_stray_terms(content, domain, security_requested=False):
+    """Security-programme terms the isolation gate would refuse, if any."""
+    if security_requested:
+        return []
+    try:
+        from release_engine_v3.rel33_risk_generation_contract import (
+            evaluate_risk_generation_contract,
+        )
+        check = evaluate_risk_generation_contract(
+            str(content or ''), domain=domain, route='generate-risk-async',
+            generation_stage='pre_retry', emit=False)
+        if check.get('contract_passed'):
+            return []
+        return list(check.get('cyber_primary_terms_detected') or [])
+    except Exception as _st_e:  # noqa: BLE001
+        print(f'[RISK-ASYNC] stray-term check failed: {_st_e}', flush=True)
+        return []
+
+
+def _risk_analysis_needs_compiler(content, domain, lang,
+                                  security_requested=False):
+    """True when an Arabic ERM analysis cannot be kept as it was written.
+
+    The compiler rebuilds the document from keyword matches: on a sound
+    analysis it listed "likelihood" and "impact" as risks, shifted the
+    treatment cells under other headings, dropped the owners and filled the
+    register with stock risks. It is now the fallback for text that is not a
+    usable risk analysis (strategy sections, cyber-primary substance, no
+    register or treatment table).
+    """
+    if not _rel33_risk_native_compiler_applies(domain, lang):
+        return False
+    try:
+        from release_engine_v3.rel33_risk_generation_contract import (
+            evaluate_risk_generation_contract,
+        )
+        text = str(content or '')
+        check = evaluate_risk_generation_contract(
+            text, domain=domain, route='generate-risk-async',
+            generation_stage='pre_compile',
+            allow_cyber_context=security_requested, emit=False)
+        rows = [ln for ln in text.split('\n') if ln.strip().startswith('|')]
+        return bool(
+            not check.get('contract_passed')
+            or check.get('forbidden_strategy_sections_detected')
+            or (check.get('cyber_primary_terms_detected')
+                and not security_requested)
+            or not _risk_analysis_has_risk_native_content(text)
+            or len(rows) < 6)
+    except Exception as _nc_e:  # noqa: BLE001
+        print(f'[RISK-ASYNC] pre-compile check failed: {_nc_e}', flush=True)
+        return True
+
+
 def _risk_analysis_has_risk_native_content(content):
     """True when the text has a risk register or a treatment section.
 
@@ -98590,19 +97079,43 @@ def _run_risk_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing — async job cannot proceed')
             return
 
-        content = _generate_ai_content_for_user(
-            user_id, prompt, lang, content_type='risk')
+        content, _complete = _generate_document(
+            prompt, lang, 'risk', user_id=user_id)
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[RISK-ASYNC] save_decision=BLOCKED '
                   'reason=ai_fallback_advisory', flush=True)
             fail_background_task(task_id, _adv_err)
             return
+
+        # An analysis that wandered into the security programme when the user
+        # chose something else is written again once, naming the terms to leave
+        # out, before the gates below refuse it.
+        _security_requested = _risk_request_is_about_security(
+            category, threat, asset)
+        _stray = _risk_analysis_stray_terms(
+            content, domain, _security_requested)
+        if _stray:
+            print(f'[RISK-ASYNC] rewriting without {_stray!r}', flush=True)
+            _note = (
+                'أعد كتابة التحليل ملتزماً بالخطر الذي اختاره المستخدم، دون ذكر: '
+                if str(lang or '').startswith('ar') else
+                'Write the analysis again, keeping to the risk the user chose, '
+                'without mentioning: ') + '، '.join(_stray)
+            _again, _again_ok = _generate_document(
+                prompt + '\n\n' + _note, lang, 'risk', user_id=user_id)
+            if (_again.strip()
+                    and not _ai_fallback_advisory_error(_again, lang)
+                    and not _risk_analysis_stray_terms(_again, domain)):
+                content, _complete = _again, _again_ok
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(
+                content, 'risk', domain, lang)
         except Exception:
             pass
         content, val = _repair_and_revalidate(content, 'risk', lang)
+        if not _complete:
+            val = _incomplete_note(val, lang)
 
         # ── REL3.3 deterministic ERM risk-native compiler (save compiled only) ──
         # The LLM output above is treated as MATERIAL ONLY. The compiler
@@ -98618,7 +97131,8 @@ def _run_risk_generation_task(task_id, user_id, data):
             from release_engine_v3.rel33_risk_native_compiler import (
                 compile_risk_native_artifact,
             )
-            if _rel33_risk_native_compiler_applies(domain, lang):
+            if _risk_analysis_needs_compiler(
+                    content, domain, lang, _security_requested):
                 _rc = compile_risk_native_artifact(
                     content,
                     domain=domain,
@@ -98634,11 +97148,12 @@ def _run_risk_generation_task(task_id, user_id, data):
                     emit=True,
                 )
             else:
-                # Outside Arabic ERM the compiler has no model: keep the
+                # Outside Arabic ERM the compiler has no model, and a sound
+                # ERM analysis is better than its template: keep the
                 # analysis. The generation contract and the domain isolation
                 # gate below still run on it and still fail closed.
                 print('[RISK-ASYNC] rel33_risk_native_compiler=SKIPPED '
-                      f'reason=outside_arabic_erm domain={domain!r} '
+                      f'reason=analysis_kept domain={domain!r} '
                       f'lang={lang!r}', flush=True)
                 _rc = {'compiler_passed': True, 'content': content}
             if data.get('rel33_debug_export_evidence'):
@@ -98684,7 +97199,8 @@ def _run_risk_generation_task(task_id, user_id, data):
                     data.get('selected_frameworks')
                     or data.get('frameworks') or []),
                 allow_cyber_context=(
-                    'cyber' in _dom_l_gc or 'سيبران' in _dom_l_gc),
+                    _security_requested
+                    or 'cyber' in _dom_l_gc or 'سيبران' in _dom_l_gc),
                 emit=True,
             )
             # Keep a gated, content-free copy of the generation contract diag so
@@ -98768,7 +97284,8 @@ def _run_risk_generation_task(task_id, user_id, data):
                 strategy_repairer_invoked=False,
                 emit=True,
             )
-            if _risk_dcode and not _risk_iso_g.get('contract_passed'):
+            if (_risk_dcode and not _security_requested
+                    and not _risk_iso_g.get('contract_passed')):
                 _risk_iso_blockers = list(
                     _risk_iso_g.get('blocking_errors') or [])
                 print('[RISK-ASYNC] save_decision=BLOCKED '
@@ -99016,6 +97533,8 @@ def _build_risk_prompt(data):
             f'7. Immediate Action Recommendations\n'
             f'All tables must have real populated rows. Minimum 1200 words.'
         )
+    from release_engine_v3.document_prompts import risk_rules
+    prompt += '\n' + risk_rules(lang)
     return prompt
 
 
@@ -99693,6 +98212,8 @@ def _build_training_prompt(data):
                 f'8. **Summary & Next Steps** — key actions and recommended follow-up\n'
                 f'Minimum 1000 words.'
             )
+    from release_engine_v3.document_prompts import training_rules
+    prompt += '\n' + training_rules(lang)
     return prompt
 
 
@@ -99712,8 +98233,8 @@ def _run_training_generation_task(task_id, user_id, data):
             fail_background_task(task_id, 'Prompt missing')
             return
 
-        content = _generate_ai_content_for_user(
-            user_id, prompt, lang, content_type='policy')
+        content, _complete = _generate_document(
+            prompt, lang, 'policy', user_id=user_id)
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err:
             print('[TRAINING-ASYNC] save_decision=BLOCKED '
@@ -99721,7 +98242,7 @@ def _run_training_generation_task(task_id, user_id, data):
             fail_background_task(task_id, _adv_err)
             return
         try:
-            content = ensure_markdown_formatting(content)
+            content = _tidy_plain_document(content, 'derived_report')
         except Exception:
             pass
 

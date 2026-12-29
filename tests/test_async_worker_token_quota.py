@@ -13,6 +13,7 @@ The real generate_ai_content() runs here; only the provider transport
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -200,7 +201,10 @@ class AsyncWorkerQuotaTests(unittest.TestCase):
         for _name, fn_name, _table, _doc in WORKERS:
             start = src.index(f'def {fn_name}(task_id, user_id, data):')
             body = src[start:start + 3000]
-            self.assertIn('_generate_ai_content_for_user(', body, fn_name)
+            self.assertTrue(
+                '_generate_ai_content_for_user(' in body
+                or re.search(r'_generate_document\([^)]*user_id=user_id', body),
+                fn_name)
             self.assertNotIn('content = generate_ai_content(', body, fn_name)
 
 

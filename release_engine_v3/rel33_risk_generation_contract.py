@@ -85,6 +85,33 @@ RISK_NATIVE_SECTION_MARKERS: Tuple[str, ...] = (
 )
 
 
+_SECURITY_RISK_RE = re.compile(
+    r'سيبران|أمن المعلومات|اختراق|خرق|خروقات|هجوم|هجمات|عدائية|فدية|تصيد|'
+    r'برمجيات خبيثة|تسريب|كشف البيانات|كشف بيانات|سرقة النموذج|حقن الأوامر|'
+    r'تسميم بيانات|فجوات أمنية|التحكم بالوصول|وصول غير مصرح|'
+    r'التهديدات الداخلية|الأمن في التحول|أمن الذكاء الاصطناعي|'
+    r'\bcyber|\bsecurity\b|\bbreach(?:es)?\b|\battacks?\b|ransomware|malware|'
+    r'phishing|\bhack|data (?:leak|exposure|theft)|unauthori[sz]ed access|'
+    r'insider threat|prompt injection|model theft|data poisoning|access control',
+    re.IGNORECASE)
+_NOT_SECURITY_BREACH_RE = re.compile(
+    r'خرق تنظيمي|خرق (?:ال)?عقد|\b(?:regulatory|contract|sla) breach(?:es)?\b',
+    re.IGNORECASE)
+
+
+def request_is_about_security(*chosen):
+    """True when the category, threat or asset the user chose is about security.
+
+    The page offers such scenarios in every domain ("الهجمات السيبرانية" under
+    enterprise risk, adversarial attacks under AI). An analysis of one names a
+    security team or a SIEM because that is what was asked for, so the
+    isolation gate must not refuse it.
+    """
+    text = _NOT_SECURITY_BREACH_RE.sub(
+        ' ', ' '.join(str(c or '') for c in chosen))
+    return bool(_SECURITY_RISK_RE.search(text))
+
+
 def emit_rel33_risk_generation_contract(diag: Dict[str, Any]) -> None:
     try:
         print(

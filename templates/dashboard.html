@@ -293,14 +293,14 @@
                         </div>
                         <div>
                             <h3 style="margin:0;color:#fff;font-size:1.05rem;font-weight:700;">{% if is_rtl %}خطة المرونة المتكاملة{% else %}Master Integrated Resilience Plan{% endif %}</h3>
-                            <p style="margin:0;color:rgba(255,255,255,.6);font-size:.78rem;">{% if is_rtl %}تنسيق استراتيجي عبر جميع المجالات{% else %}Cross-domain synthesis · Big-4 executive standard{% endif %}</p>
+                            <p style="margin:0;color:rgba(255,255,255,.6);font-size:.78rem;">{% if is_rtl %}ربط استراتيجياتك في المجالات المختلفة{% else %}Links your strategies across domains{% endif %}</p>
                         </div>
                     </div>
                     <p style="margin:0 0 .8rem;color:rgba(255,255,255,.75);font-size:.85rem;line-height:1.6;">
                         {% if is_rtl %}
-                        تجمع هذه الوثيقة استراتيجيات الأمن السيبراني وإدارة البيانات والذكاء الاصطناعي والتحول الرقمي وإدارة المخاطر في تقرير تنفيذي واحد مرتبط برؤية 2030.
+                        تجمع هذه الوثيقة استراتيجياتك المولّدة في خطة تنفيذية واحدة، وتقتصر على المجالات والأطر التي اخترتها فيها.
                         {% else %}
-                        Synthesizes your Cyber Security, Data Management, AI, Digital Transformation and ERM strategies into a single board-ready deliverable — with integrated RACI, Five Pillars narrative, and Vision 2030 linkages.
+                        Merges the strategies you generated into one executive plan, limited to the domains and frameworks you chose in them.
                         {% endif %}
                     </p>
                     <div id="master-domains-status" style="display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem;"></div>
@@ -316,18 +316,18 @@
             <div id="master-output" class="hidden" style="margin-top:1.5rem;">
                 <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.8rem;margin-bottom:1rem;">
                     <div style="display:flex;gap:.4rem;flex-wrap:wrap;">
-                        <button class="master-tab active" data-msec="executive" onclick="switchMasterTab(this)">{% if is_rtl %}التوليف التنفيذي{% else %}Executive Synthesis{% endif %}</button>
-                        <button class="master-tab" data-msec="dashboard" onclick="switchMasterTab(this)">{% if is_rtl %}لوحة الأداء{% else %}Performance Dashboard{% endif %}</button>
-                        <button class="master-tab" data-msec="governance" onclick="switchMasterTab(this)">{% if is_rtl %}الحوكمة والركائز{% else %}Governance & Pillars{% endif %}</button>
+                        <button class="master-tab active" data-msec="executive" onclick="switchMasterTab(this)">{% if is_rtl %}الملخص التنفيذي{% else %}Executive Summary{% endif %}</button>
+                        <button class="master-tab" data-msec="dashboard" onclick="switchMasterTab(this)">{% if is_rtl %}مؤشرات الأداء{% else %}Performance Indicators{% endif %}</button>
+                        <button class="master-tab" data-msec="governance" onclick="switchMasterTab(this)">{% if is_rtl %}الحوكمة والمسؤوليات{% else %}Governance & Accountability{% endif %}</button>
                         <button class="master-tab" data-msec="roadmap" onclick="switchMasterTab(this)">{% if is_rtl %}خارطة الطريق{% else %}Roadmap{% endif %}</button>
-                        <button class="master-tab" data-msec="risks" onclick="switchMasterTab(this)">{% if is_rtl %}المخاطر{% else %}Risks & CSFs{% endif %}</button>
+                        <button class="master-tab" data-msec="risks" onclick="switchMasterTab(this)">{% if is_rtl %}المخاطر وعوامل النجاح{% else %}Risks & Success Factors{% endif %}</button>
                     </div>
                     <div style="display:flex;gap:.5rem;">
                         <button onclick="downloadMasterPlan('docx')" class="btn btn-primary btn-sm"><i class="fas fa-file-word"></i> Word</button>
                         <button onclick="downloadMasterPlan('pdf')"  class="btn btn-danger  btn-sm"><i class="fas fa-file-pdf"></i>  PDF</button>
                     </div>
                 </div>
-                <div id="master-content" class="output-content grc-document-view" style="background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.1);color:#e2e8f0;"></div>
+                <div id="master-content" class="output-content"></div>
             </div>
             <!-- Progress -->
             <div id="master-progress" class="hidden" style="margin-top:1.2rem;text-align:center;padding:1.5rem;">
@@ -508,10 +508,11 @@ async function refreshDashTasks() {
 
 /* ── Master Resilience Plan ─────────────────────────────────────────────── */
 var masterPlanData = {};
+var masterPlanInfo = {};
 var _masterProgressTimer = null;
 var _masterProgressMsgs = isRtl
-    ? ['تحليل الفجوات عبر المجالات…','بناء التوليف الاستراتيجي…','صياغة خطة المرونة المتكاملة…','تطبيق معايير Big-4…','مراجعة الجودة النهائية…']
-    : ['Analysing cross-domain gaps…','Building strategic synthesis…','Drafting integrated resilience plan…','Applying Big-4 narrative standards…','Final quality review…'];
+    ? ['تحليل الفجوات عبر المجالات…','بناء التوليف الاستراتيجي…','صياغة خطة المرونة المتكاملة…','ربط الاعتماديات بين المجالات…','مراجعة الجودة النهائية…']
+    : ['Analysing cross-domain gaps…','Building strategic synthesis…','Drafting integrated resilience plan…','Linking dependencies across domains…','Final quality review…'];
 
 function startMasterProgress(){
     var i=0;
@@ -536,7 +537,7 @@ async function generateMasterPlan(){
     try{
         var res=await fetch('/api/generate-master-strategy-async',{
             method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({org_name:'',sector:'Government',language:lang})
+            body:JSON.stringify({language:lang})
         });
         var d=await res.json();
         if(d.error&&!d.task_id){
@@ -567,6 +568,8 @@ async function generateMasterPlan(){
 function _onMasterResult(result){
     if(!result.success){alert(result.error||'Generation failed');return;}
     masterPlanData=result.sections||{};
+    masterPlanInfo={title:result.title||'',org_name:result.org_name||'',sector:result.sector||''};
+    if(result.complete===false)alert(isRtl?'الخطة غير مكتملة: توقفت الإجابة قبل آخر قسم. أعد التوليد للحصول على خطة كاملة.':'The plan is incomplete: the answer stopped before the last section. Generate it again for a complete plan.');
     document.getElementById('master-output').classList.remove('hidden');
     // Show domains included badges
     var status=document.getElementById('master-domains-status');
@@ -584,8 +587,8 @@ function switchMasterTab(btn){
     var sec=btn.dataset.msec;
     var md=masterPlanData[sec]||'';
     var el=document.getElementById('master-content');
-    if(typeof grcMarkdownToHTML==='function'){
-        el.innerHTML=grcMarkdownToHTML(md);
+    if(typeof grcPlainMarkdownToHTML==='function'){
+        el.innerHTML=grcPlainMarkdownToHTML(md);
     } else {
         el.textContent=md;
     }
@@ -601,20 +604,19 @@ function switchMasterTab(btn){
 function downloadMasterPlan(fmt){
     var order=['executive','dashboard','governance','roadmap','risks'];
     var c='';
-    order.forEach(function(k){if(masterPlanData[k]&&masterPlanData[k].trim())c+=masterPlanData[k].trim()+'\n\n---\n\n';});
-    c=c.replace(/\n\n---\n\n$/,'');
+    order.forEach(function(k){if(masterPlanData[k]&&masterPlanData[k].trim())c+=masterPlanData[k].trim()+'\n\n';});
     if(!c.trim()){alert(isRtl?'لا يوجد محتوى':'No content');return;}
-    var header='# Strategic Resilience & Governance Master Plan\n\n| | |\n|---|---|\n| **Document Type** | Master Integrated Resilience Plan |\n| **Classification** | Confidential |\n| **Version** | 1.0 |\n| **Date** | '+new Date().toLocaleDateString('en-US')+' |\n\n---\n\n';
-    var footer='\n\n---\n*Prepared using Mizan GRC Platform*';
-    var content = header+c+footer;
-    var name = 'Master_Resilience_Plan';
+    var planTitle=masterPlanInfo.title||(isRtl?'الخطة المتكاملة للحوكمة والمرونة':'Integrated Governance and Resilience Plan');
+    var content='# '+planTitle+'\n\n'+c;
+    var payload={content:content,filename:isRtl?'الخطة_المتكاملة':'Integrated_Plan',language:lang,doc_type:isRtl?'خطة متكاملة':'Integrated Plan',
+        artifact_type:'derived_report',org_name:masterPlanInfo.org_name||'',sector:masterPlanInfo.sector||'',generation_mode:'drafting'};
     var dlBadge=document.createElement('div');
     dlBadge.style.cssText='position:fixed;bottom:24px;right:24px;z-index:9998;background:var(--bg-card,#1e293b);border:1px solid var(--border-color);border-radius:10px;padding:.7rem 1.2rem;display:flex;align-items:center;gap:.6rem;font-size:.85rem;color:var(--text-primary);box-shadow:0 4px 20px rgba(0,0,0,.35);';
     dlBadge.innerHTML='<i class="fas fa-circle-notch fa-spin" style="color:var(--primary)"></i>'+(isRtl?'جاري تحضير الملف...':'Preparing file…');
     document.body.appendChild(dlBadge);
     var removeBadge=function(){var b=document.getElementById('dl-master-badge');if(b)b.remove();dlBadge.remove();};
     if(fmt==='docx'){
-        fetch('/api/generate-docx-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang})})
+        fetch('/api/generate-docx-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
         .then(function(r){return r.json();})
         .then(function(d){
             if(!d.task_id){removeBadge();alert('Export failed');return;}
@@ -629,7 +631,7 @@ function downloadMasterPlan(fmt){
             setTimeout(poll,3000);
         }).catch(function(err){removeBadge();alert(err.message);});
     } else {
-        fetch('/api/generate-pdf-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang,doc_type:'Master Integrated Resilience Plan'})})
+        fetch('/api/generate-pdf-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
         .then(function(r){return r.json();})
         .then(function(d){
             if(!d.task_id){removeBadge();alert('Export failed');return;}
