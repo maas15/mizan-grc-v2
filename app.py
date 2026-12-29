@@ -2716,7 +2716,7 @@ TRANSLATIONS = {
         "password": "Password",
         "welcome": "Welcome to Enterprise GRC Platform",
         "welcome_sub": "Secure • Compliant • Intelligent",
-        "disclaimer": "AI-generated content. Verify with professionals. This app does not save or store your data.",
+        "disclaimer": "AI-generated content. Verify with professionals. Your inputs and documents are saved in your account.",
         "no_sensitive": "Do not enter sensitive or confidential data",
         "usage_limit": "Usage Limit",
         "usage_reached": "You have reached your limit for this feature",
@@ -2922,7 +2922,7 @@ TRANSLATIONS = {
         "password": "كلمة المرور",
         "welcome": "مرحباً بك في منصة حوكمة المؤسسات",
         "welcome_sub": "آمن • ممتثل • ذكي",
-        "disclaimer": "محتوى مُنشأ بالذكاء الاصطناعي. يُرجى التحقق مع المختصين. هذا التطبيق لا يحفظ أو يخزن بياناتك.",
+        "disclaimer": "محتوى مُنشأ بالذكاء الاصطناعي. يُرجى التحقق مع المختصين. تُحفظ مدخلاتك ووثائقك في حسابك.",
         "no_sensitive": "لا تدخل بيانات حساسة أو سرية",
         "usage_limit": "حد الاستخدام",
         "usage_reached": "لقد وصلت إلى الحد الأقصى لهذه الميزة",
@@ -10629,13 +10629,20 @@ def _sections_to_json(sections, domain='', lang='en', title=''):
                 blocks.append({'type': 'numbered_list', 'items': items})
                 continue
             if '■' in s or '☐' in s:
+                # the lines of one list, under the label it has in the text
+                named = re.match(r'^\*\*([^*■☐]{2,60}?)\s*:?\s*\*\*', s)
+                while i + 1 < len(lines) and re.match(
+                        r'^(?:[-*•]\s*)?[■☐]', lines[i + 1].strip()):
+                    i += 1
+                    s += ' ' + re.sub(r'^[-*•]\s*', '', lines[i].strip())
                 # the label at the start only: an item may speak of a gate
                 raw = re.sub(r'^[\s*]*(?:Evidence\s+Gate|بوابة\s+الأدلة|الأدلة\s+المطلوبة)[\s:*]*',
                              '', s, flags=re.IGNORECASE).strip()
                 items = [it.strip() for it in re.split(r'[■☐]', raw) if it.strip()]
                 if items:
                     blocks.append({'type': 'evidence',
-                                   'label': 'Evidence Gate' if lang == 'en' else 'بوابة الأدلة',
+                                   'label': named.group(1).strip() if named else (
+                                       'Evidence Gate' if lang == 'en' else 'بوابة الأدلة'),
                                    'items': items})
                 i += 1
                 continue
@@ -10648,6 +10655,12 @@ def _sections_to_json(sections, domain='', lang='en', title=''):
                 body_text = ''
                 if j < len(lines):
                     next_s = lines[j].strip()
+                    if re.match(r'^(?:[-*•]\s*)?[■☐]', next_s):
+                        # its list, one item per line
+                        lines[j] = f'**{label}** ' + re.sub(
+                            r'^[-*•]\s*', '', next_s)
+                        i = j
+                        continue
                     if next_s and not next_s.startswith('|') \
                             and not re.match(r'^\*\*[^*]+\*\*\s*$', next_s) \
                             and not re.match(r'^[-*•#]', next_s) \
@@ -15230,6 +15243,27 @@ def _apply_arabic_spacing_fixes(text):
         return normalize_arabic_for_render(text or '')
     except Exception:  # noqa: BLE001
         return text or ''
+
+
+# Signs the document fonts have no glyph for: they printed as an empty box.
+_PDF_SIGNS = re.compile('[\u2264\u2265\u2260\u2190\u2192]|[\u2610\u25a1\u25a2]|'
+                        '[\u2611\u2713\u2714\u2705]|[\u2717\u2718\u274c]|[\u25a0\u25cf\u2605]')
+
+
+def _pdf_signs(markup):
+    """Draw those signs with the fonts every PDF reader has."""
+    if not isinstance(markup, str) or not _PDF_SIGNS.search(markup):
+        return markup
+
+    def _sign(m):
+        c = m.group(0)
+        if c in '\u2264\u2265\u2260\u2190\u2192':
+            return f'<font name="Symbol">{c}</font>'
+        c = ('\u274f' if c in '\u2610\u25a1\u25a2' else
+             '\u2714' if c in '\u2611\u2713\u2714\u2705' else
+             '\u2718' if c in '\u2717\u2718\u274c' else c)
+        return f'<font name="ZapfDingbats">{c}</font>'
+    return _PDF_SIGNS.sub(_sign, markup)
 
 
 def _prepare_final_render_text(text, lang='ar'):
@@ -62868,8 +62902,11 @@ def api_generate_strategy():
                     gaps_table += f"| {row_idx_ar} | {name} | {full_desc} | {priority} | مفتوحة - مؤكدة |\n"
                     row_idx_ar += 1
 
-            from release_engine_v3.gap_diagnosis import complete_rule
+            from release_engine_v3.gap_diagnosis import (
+                complete_rule, schedule_rule)
             _gaps_rule_ar = complete_rule('ar', frameworks_ar, row_idx_ar - 1)
+            _gaps_rule_ar += schedule_rule(
+                diag_gaps_ar or [], 'ar', gap_name_ar if _has_no_org_ar else '')
 
             # Org-context block for Arabic prompt — now reads from the
             # canonical diagnostic model (prompt Part 1 clause 2). The
@@ -62907,14 +62944,23 @@ def api_generate_strategy():
             _name_example_ar = (
                 ' (مثال: "إنشاء إدارة الأمن السيبراني بقيادة CISO وسلطة الحوكمة" وليس "إطار الحوكمة")'
                 if _is_cyber_prompt else '')
+            from release_engine_v3.rel32_compiler import (
+                _MATURITY_LABEL_AR, _normalize_maturity_level)
+            from release_engine_v3.document_prompts import strategy_control_rule
+            _maturity_ar = _MATURITY_LABEL_AR.get(
+                _normalize_maturity_level(maturity), maturity)
+            _size_ar = {'small': 'صغير', 'medium': 'متوسط', 'large': 'كبير',
+                        }.get(str(_model_size).strip().lower(), _model_size)
+            _domain_ar = domain_label(domain, 'ar')
+            _control_rule_ar = strategy_control_rule(_model_frameworks, 'ar')
             org_context_block_ar = f"""ملف المنظمة (استخدمه لجعل كل قسم خاصاً بهذه المنظمة تحديداً):
 - الاسم: {org_name}
-- القطاع: {_model_sector} — يحدد أولوية ضوابط {frameworks_ar}
-- الحجم: {_model_size} — يؤثر على تخصيص الموارد والجدولة الزمنية
-- مستوى النضج الحالي: {maturity} — يحدد درجة التأسيس المطلوبة قبل التطوير
+- القطاع: {_model_sector} — يحدد أولوية متطلبات {frameworks_ar}
+- الحجم: {_size_ar} — يؤثر على تخصيص الموارد والجدولة الزمنية
+- مستوى النضج الحالي: {_maturity_ar} — يحدد درجة التأسيس المطلوبة قبل التطوير
 - التقنيات القائمة: {tech_list if tech_list != 'None specified' else 'غير مُفصَح عنها — افترض بنية تحتية أساسية فقط'} — ابنِ عليها ولا تُوصِ بما هو موجود؛ اذكرها في وصف الفجوات حيثما كان مناسباً
 - تقنيات إضافية مذكورة: {_additional_tech_text_ar}
-- الفجوات التقنية المشخّصة: {_tech_gaps_text_ar} — يجب أن تعالجها الركائز وخارطة الطريق ومؤشرات الأداء
+- أدوات لم يذكرها المستخدم: {_tech_gaps_text_ar} — للعلم فقط: اقترح منها ما تحتاجه الفجوات المذكورة أدناه وحدها وبما يناسب الحجم والميزانية والنضج، ولا تذكر البقية
 - التحديات المُعلنة: {_model_challenges or 'غير محدد'} — يجب معالجتها صراحةً في الفجوات وخارطة الطريق
 - إشارات التشخيص الفعالة: {_flags_text_ar} — يجب أن تنعكس في الأقسام ذات الصلة
 - الهيكل التنظيمي: {org_structure}{' — (فجوة بنيوية مشخّصة: يجب أن يُعالَج إنشاء الهيكل في الركائز/الأهداف/خارطة الطريق)' if _model_org_is_none else ''}
@@ -62922,7 +62968,7 @@ def api_generate_strategy():
 - الإطار التنظيمي: {frameworks_ar} — كل هدف وكل فجوة يجب أن تُرجع إلى متطلب محدد
 
 إنفاذ مكافحة العمومية — إلزامي:
-الأسماء العامة التالية محظورة في هذه الوثيقة. إذا وجدت نفسك تكتب أياً منها فاستبدله بلغة خاصة بـ{domain} و{_model_sector} و{frameworks_ar}:
+الأسماء العامة التالية محظورة في هذه الوثيقة. إذا وجدت نفسك تكتب أياً منها فاستبدله بلغة خاصة بـ{_domain_ar} و{_model_sector} و{frameworks_ar}:
 محظور: "إطار الحوكمة"، "برنامج تقييم المخاطر"، "بناء القدرات"، "سياسة الحوكمة المعتمدة"، "سجل المخاطر وخطط المعالجة"، "مصفوفة الكفاءات وسجلات الشهادات"، "تطوير السياسات"، "برنامج التوعية"، "إدارة مخاطر الأطراف الثالثة"
 بدلاً من ذلك استخدم أسماء تُشير إلى:
 (أ) الموضوع المحدد من {frameworks_ar} الذي تخدمه المبادرة
@@ -62949,7 +62995,7 @@ def api_generate_strategy():
                 'Digital Transformation': 'تحول رقمي. لا تذكر CISO أو SOC. استخدم: مدير التحول الرقمي، مكتب التحول الرقمي، فريق الابتكار',
                 'Global Standards': 'معايير عالمية. التزم بأدوار الامتثال والمعايير فقط',
             }.get(domain, 'ابقَ ضمن نطاق المجال المحدد')
-            domain_isolation_text_ar = f"عزل المجال — حاسم: هذه استراتيجية {_domain_isolation_ar}. التزم حصرياً بنطاق {domain}."
+            domain_isolation_text_ar = f"عزل المجال — حاسم: هذه استراتيجية {_domain_isolation_ar}. التزم حصرياً بنطاق {_domain_ar}."
             
             _has_no_org_ar = org_structure and ('no' in org_structure.lower() or 'لا' in org_structure or 'not' in org_structure.lower() or 'none' in org_structure.lower())
             
@@ -62979,6 +63025,8 @@ def api_generate_strategy():
 الإطار التنظيمي: {frameworks_ar}
 - اذكر {frameworks_ar} بالاسم عند ربط الأهداف والفجوات بمتطلبات محددة
 - لا تذكر أي إطار آخر إلا إذا كان مذكوراً أعلاه
+- اكتب اسم الإطار كاملاً عند أول ذكر في كل قسم، ثم اكتفِ بعده باسمه المختصر
+{_control_rule_ar}
 - لا تنسخ نصوص التعليمات أو التنبيهات إلى مخرجات الوثيقة
 {_diagnostic_context}{_sector_intel}{_org_mem_ctx}
 وضع التوليد: {_generation_mode.upper()}
@@ -63015,8 +63063,8 @@ def api_generate_strategy():
 2. كل مبادرة في الركائز يجب أن تُغلق فجوة محددة — اذكر الفجوة التي تعالجها
 3. خارطة الطريق يجب أن تُسلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً — لا يمكن تدريب الموظفين على سياسات غير موجودة بعد
 4. المؤشرات يجب أن تقيس ما إذا كانت الفجوات تُغلق فعلاً — وليس نشاط العمل فقط
-5. درجة الثقة يجب أن تعكس نقطة انطلاق هذه المنظمة تحديداً — نضج {maturity} في قطاع {_model_sector} بميزانية {budget} له قيود حقيقية يجب الاعتراف بها
-6. الجداول الزمنية يجب أن تكون واقعية للحجم ({_model_size}) والميزانية ({budget})
+5. درجة الثقة يجب أن تعكس نقطة انطلاق هذه المنظمة تحديداً — نضج {_maturity_ar} في قطاع {_model_sector} بميزانية {budget} له قيود حقيقية يجب الاعتراف بها
+6. الجداول الزمنية يجب أن تكون واقعية للحجم ({_size_ar}) والميزانية ({budget})
 7. استخدم "المنظمة" أو "الجهة" — لا "أنتم" أو "شركتكم"
 {"8. تنبيه حاسم: " + org_struct_critical_ar if _has_no_org_ar and org_struct_critical_ar else ""}
 
@@ -63025,7 +63073,7 @@ def api_generate_strategy():
 - لغة رسمية موثوقة على مستوى مجلس الإدارة
 - كل توصية محددة وقابلة للتنفيذ مع دور مسؤول مُسمَّى
 - كل خلية في الجداول تحتوي محتوى حقيقياً — لا فراغات ولا شرطات
-- مراجع محددة لضوابط {frameworks_ar} حيثما أمكن
+- إشارة محددة إلى متطلبات {frameworks_ar} حيثما أمكن
 - المبررات تشرح لماذا تحتاج هذه المنظمة هذا الشيء تحديداً، لا مجرد أن {frameworks_ar} يشترطه
 
 قواعد التنسيق (صارمة):
@@ -63076,9 +63124,9 @@ def api_generate_strategy():
 
 | | |
 |---|---|
-| **عنوان الوثيقة** | استراتيجية {domain} |
+| **عنوان الوثيقة** | استراتيجية {_domain_ar} |
 | **نوع الوثيقة** | وثيقة استراتيجية |
-| **المجال** | {domain} |
+| **المجال** | {_domain_ar} |
 | **الإطار التنظيمي** | {frameworks_ar} |
 | **السرية** | سري |
 | **الإصدار** | 1.0 |
@@ -63194,7 +63242,7 @@ def api_generate_strategy():
 | الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |
 |--------|---------|---------|----------------|--------|
 {"| 1 | تقييم الهيكل التنظيمي الحالي مقابل متطلبات " + frameworks_ar + " وتوثيق الوضع الراهن | الإدارة التنفيذية | 1-30 يوماً | تقرير تقييم الوضع الحالي |" if _has_no_org_ar else ""}
-(5 صفوف مرتبة زمنياً من أول 30 يوماً إلى 24 شهراً. كل خطوة تخص هذه الفجوة تحديداً وتذكر الوحدة أو النظام المعني، والناتج وثيقة أو سجل أو قياس محدد. الخطوة الأخيرة تثبت الإغلاق. لا خلايا فارغة.)
+(5 صفوف مرتبة زمنياً ضمن موعد هذه الفجوة، وبعده المراجعة. كل خطوة تخص هذه الفجوة تحديداً وتذكر الوحدة أو النظام المعني، والناتج وثيقة أو سجل أو قياس محدد. الخطوة الأخيرة تثبت الإغلاق. لا خلايا فارغة.)
 
 **الأدلة المطلوبة:** ☐ (3 أدلة محددة وملموسة تُثبت إغلاق هذه الفجوة أمام الجهات التنظيمية ومجلس الإدارة)
 
@@ -63204,7 +63252,7 @@ def api_generate_strategy():
 
 ## 5. خارطة الطريق التنفيذية
 
-(سلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً. منظمة بحجم {_model_size} وميزانية {budget} لا تستطيع فعل كل شيء معاً — الترتيب يجب أن يكون منطقياً وواقعياً.)
+(سلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً. منظمة بحجم {_size_ar} وميزانية {budget} لا تستطيع فعل كل شيء معاً — الترتيب يجب أن يكون منطقياً وواقعياً.)
 {("\"\"\"" if False else "") + ("" if not _is_consulting else """
 متطلبات وضع الاستشارة — دقة خارطة الطريق (إلزامية):
 - عمود المسؤول: دائماً منصب محدد (CISO، DPO، مدير الحوكمة، مدير SOC، مدير الموارد البشرية، مدير تقنية المعلومات، COO) — لا تكتب "الفريق" أو "الإدارة" وحدها
@@ -63239,7 +63287,7 @@ def api_generate_strategy():
 قواعد المؤشرات:
 - يقيس النتيجة لا النشاط ("نسبة تغطية الأصول الحرجة بسياسات معتمدة" أفضل من "إعداد السياسات")
 - الصيغة معادلة رياضية محددة وليس وصفاً
-- القيمة المستهدفة واقعية لمنظمة بنضج {maturity} تحقق الهدف في الإطار الزمني المحدد
+- القيمة المستهدفة واقعية لمنظمة بنضج {_maturity_ar} تحقق الهدف في الإطار الزمني المحدد
 
 ### أدلة تقييم مؤشرات الأداء
 
@@ -63262,7 +63310,7 @@ def api_generate_strategy():
 **درجة الثقة:** [X]%
 
 **مبررات التقييم:**
-[فقرة تشرح الدرجة بناءً على وضع هذه المنظمة تحديداً: نضج {maturity} في قطاع {_model_sector} مع {row_idx_ar - 1} فجوة تحتاج معالجة وميزانية {budget}. سمِّ العوامل التي ترفع الدرجة والعوامل التي تخفضها. لا توصيف عام.]
+[فقرة تشرح الدرجة بناءً على وضع هذه المنظمة تحديداً: نضج {_maturity_ar} في قطاع {_model_sector} مع {row_idx_ar - 1} فجوة تحتاج معالجة وميزانية {budget}. سمِّ العوامل التي ترفع الدرجة والعوامل التي تخفضها. لا توصيف عام.]
 
 {("" if not _is_consulting else f"""**مستوى النضج الحالي:** [حدّد مستوى النضج الحالي — مثال: "تعمل المنظمة حالياً عند مستوى النضج الابتدائي (ما يعادل تقريباً المستوى 1.5 على نموذج نضج الأمن السيبراني)"، أو استخدم المصطلحات الوصفية: ابتدائي / تطويري / محدد / مُدار / محسّن. يجب أن يكون المستوى خاصاً بالملف التشخيصي.]
 
@@ -63349,8 +63397,11 @@ def api_generate_strategy():
                     gaps_table_en += f"| {row_idx} | {name} | {full_desc} | {priority} | Open - Confirmed |\n"
                     row_idx += 1
 
-            from release_engine_v3.gap_diagnosis import complete_rule
+            from release_engine_v3.gap_diagnosis import (
+                complete_rule, schedule_rule)
             _gaps_rule_en = complete_rule('en', fw_short, row_idx - 1)
+            _gaps_rule_en += schedule_rule(
+                diag_gaps or [], 'en', gap_name if _has_no_org else '')
 
             # Build org-context block injected throughout the prompt
             org_context_block = f"""ORGANIZATION PROFILE (use this to make every section specific to this organization):
@@ -63432,6 +63483,8 @@ Every initiative name must be specific enough that a different document for a di
             }.get(domain, 'organizational structure requirements')
             
             # ── PROMPT SELECTION ────────────────────────────────────────────
+            from release_engine_v3.document_prompts import strategy_control_rule
+            _control_rule_en = strategy_control_rule(_model_frameworks, 'en')
             prompt = f"""You are a senior GRC consultant at a Big-4 firm (Deloitte / PwC / EY / KPMG level) specializing in **{domain_desc}**.
 
 You have just completed an initial diagnostic of the client organization. Your findings are below. Your task is to write a complete, professional strategy document that addresses THIS organization's specific situation — not a generic template.
@@ -63450,6 +63503,7 @@ These are the gaps you must address throughout the strategy. Every objective, pi
 REGULATORY FRAMEWORK: {fw_short}
 - Reference {fw_short} by name when tying objectives and gaps to specific requirements
 - Do NOT mention any other framework unless listed above
+{_control_rule_en}
 - Do NOT echo prompt text, instructions, or meta-phrases into the document output
 {_diagnostic_context}{_sector_intel}{_org_mem_ctx}
 GENERATION MODE: {_generation_mode.upper()}
@@ -85616,17 +85670,7 @@ def api_generate_pdf():
                         changed = True
                 return ''.join(parts) if changed else markup
 
-            _AR_SIGN_RE = _re_arp.compile('[\u2264\u2265]')
-
-            def _ar_math_signs(markup):
-                # The Arabic fonts have no glyph for the "at least" and
-                # "at most" signs (they printed as an empty box); draw
-                # them with the built-in Symbol font instead.
-                if not isinstance(markup, str) or not _AR_SIGN_RE.search(markup):
-                    return markup
-                return _AR_SIGN_RE.sub(
-                    lambda _m: '<font name="Symbol">%s</font>' % _m.group(0),
-                    markup)
+            _ar_math_signs = _pdf_signs
 
             class Paragraph(_BaseParagraph):
                 """Paragraph that wraps Arabic in reading order.
@@ -85667,6 +85711,13 @@ def api_generate_pdf():
                             pass
                     return _BaseParagraph.wrap(
                         self, availWidth, availHeight)
+        else:
+            _LatinParagraph = Paragraph
+
+            class Paragraph(_LatinParagraph):
+                def __init__(self, text, *args, **kwargs):
+                    _LatinParagraph.__init__(
+                        self, _pdf_signs(text), *args, **kwargs)
 
         class _RTLTable(Table):
             """Table whose columns were reversed for Arabic reading order.
@@ -93535,10 +93586,15 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
         _strategy_heartbeat_begin_ai_call(section='strategy')
         try:
             names = [f.split(' (')[0].strip() for f in frameworks]
-            trace = _ws.trace_section(
-                _generate_document(
-                    _ws.trace_prompt(keep, names, lang), lang, 'strategy',
-                    user_id=user_id, rounds=1)[0], keep, names, lang)
+            ask, trace = _ws.trace_prompt(keep, names, lang), ''
+            for last in (False, True):
+                answer = _generate_document(
+                    ask, lang, 'strategy', user_id=user_id, rounds=1)[0]
+                trace = _ws.trace_section(answer, keep, names, lang, last)
+                if trace:
+                    break
+                print('[STRATEGY-ar] matrix answer not usable: '
+                      f'{str(answer)[:400]!r}', flush=True)
             if trace:
                 keep[_ws.TRACE] = trace
             else:

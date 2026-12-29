@@ -29,6 +29,7 @@
   }
 
   function previewLang(){
+    if (typeof document === 'undefined' || !document.documentElement) return 'ar';
     var htmlLang = (document.documentElement.getAttribute('lang') || '').toLowerCase();
     if (htmlLang.indexOf('en') === 0) return 'en';
     if (htmlLang.indexOf('ar') === 0) return 'ar';
@@ -106,7 +107,7 @@
   };
 
   var _FREQ_RE = /^(شهري|ربع|سنو|يوم|أسبو|daily|weekly|monthly|quarter|annual|تواتر|تكرار)/i;
-  var _TYPE_RE = /^(kpi|kri|مؤشر|kpi\/kri)$/i;
+  var _TYPE_RE = /^(kpi|kri|مؤشر|kpi\/kri|قائد|قائدة|لاحق|لاحقة|تابع|استباقي|leading|lagging|lead|lag)$/i;
 
   function isFreqToken(v){ return _FREQ_RE.test(String(v || '').trim()); }
   function isTypeToken(v){ return _TYPE_RE.test(String(v || '').trim()); }
@@ -144,7 +145,28 @@
     });
   }
 
+  // A table whose columns are not those of the schema keeps its own: binding it
+  // would print an empty column and drop the one the document has.
+  function holdsEveryColumn(headers, id){
+    var schema = REL32_PREVIEW_TABLE_SCHEMAS[id];
+    var idxMap = buildColumnIndexMap(schema, headers);
+    var used = {};
+    idxMap.forEach(function(i){ if (i >= 0) used[i] = true; });
+    var allFound = schema.columns.every(function(col, ci){
+      return idxMap[ci] >= 0 || col.key === 'row_num' || col.key === 'step';
+    });
+    var allKept = headers.every(function(h, i){
+      return used[i] || /^(#|م|no\.?)$/i.test(String(h || '').trim());
+    });
+    return allFound && allKept;
+  }
+
   function detectRel32PreviewSchema(headers){
+    var id = closestSchema(headers);
+    return id && holdsEveryColumn(headers, id) ? id : null;
+  }
+
+  function closestSchema(headers){
     var hdr = headers || [];
     if (!hdr.length || isAssessmentGuide(hdr)) return null;
     var best = null;
@@ -338,7 +360,7 @@
     if (tableIdAttr) return null;
     var detected = detectRel32PreviewSchema(headers);
     if (detected) return detected;
-    if (isAssessmentGuide(headers)) return null;
+    if (isAssessmentGuide(headers) || closestSchema(headers)) return null;
     if (headersLookLikeKpiMain(headers)) return 'kpi_main';
     if (headersLookLikeKpiFormula(headers)) return 'kpi_formula';
     if (headersLookLikeRoadmap(headers)) return 'roadmap';

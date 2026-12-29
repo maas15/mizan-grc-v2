@@ -3124,8 +3124,10 @@ select option,
     color: #1D2B4F;
 }
 .grc-document-view .evidence-gate strong,
+#strategy-content .evidence-gate strong,
 .output-content .evidence-gate strong { display: block; margin-bottom: .4rem; color: #1D2B4F; font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
 .grc-document-view .evidence-gate label,
+#strategy-content .evidence-gate label,
 .output-content .evidence-gate label { color: #374151; }
 
 /* ── Missing cell indicator ── */
@@ -4437,3 +4439,5 @@ select option,
     border-bottom: 1px solid #e8edf5 !important;
 }
 .output-content.plain-doc tbody tr:nth-child(even) td { background: #f8fafc !important; }
+.document-page table.schema-gap-action th:nth-child(1),
+.document-page table.schema-gap-action td:nth-child(1) { width: 56px !important; min-width: 0 !important; text-align: center; }

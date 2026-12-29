@@ -127,6 +127,11 @@
     }
     var canonHdr = spec.map(function(s){ return s[0]; });
     var idxMap = spec.map(function(s){ return colIndexByKeywords(headers, s[1]); });
+    // Columns the schema does not have, or has and the table has not: the
+    // table keeps its own.
+    var complete = idxMap.every(function(idx, ci){ return idx >= 0 || ci === 0; }) &&
+      headers.every(function(h, i){ return idxMap.indexOf(i) >= 0 || /^(#|م)$/.test(String(h||'').trim()); });
+    if (!complete) return {headers: headers, rows: normalizeRows(headers, rows)};
     var bound = (rows || []).map(function(r, ri){
       var row = (r || []).map(function(c){ return (c || '').trim(); });
       return spec.map(function(s, ci){
@@ -456,7 +461,7 @@
     } else if (schema === 'kpi-summary') {
       var total = rows.length;
       if (!total) return '';
-      chips.push(chip('total', total, isRtl ? 'مؤشر' : 'KPIs'));
+      chips.push(chip('total', total, isRtl ? (total >= 3 && total <= 10 ? 'مؤشرات' : 'مؤشر') : 'KPIs'));
       // Count KRI vs KPI if type column exists
       var typeColIdx = -1;
       headers.forEach(function(h, i) { if (/kri|kpi.*type|type.*kpi|النوع/i.test(h)) typeColIdx = i; });
@@ -467,7 +472,7 @@
           // Use word-boundary match to avoid false positives (e.g. 'skripta')
           if (/\bkri\b/.test(t)) kriCount++; else kpiCount++;
         });
-        if (kpiCount) chips.push(chip('kpi', kpiCount, 'KPI'));
+        if (kpiCount && kriCount) chips.push(chip('kpi', kpiCount, 'KPI'));
         if (kriCount) chips.push(chip('kri', kriCount, 'KRI'));
       }
     } else if (schema === 'pillar-initiatives' || schema === 'strategic-objectives') {

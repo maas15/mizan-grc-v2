@@ -1347,13 +1347,13 @@ function showSection(s){
         if(typeof emitRel32PreviewTableDomBindingCheck==='function'){
             emitRel32PreviewTableDomBindingCheck(el,{
                 log: true,
-                block: true,
+                block: false,
                 isRtl: (typeof isRtl !== 'undefined') ? !!isRtl : false
             });
         } else if(typeof Rel32PreviewTableSchema!=='undefined'){
             Rel32PreviewTableSchema.emitRel32PreviewTableDomBindingCheck(el,{
                 log: true,
-                block: true,
+                block: false,
                 isRtl: (typeof isRtl !== 'undefined') ? !!isRtl : false
             });
         }

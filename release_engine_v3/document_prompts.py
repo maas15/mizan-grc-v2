@@ -87,6 +87,36 @@ def control_rule(framework, framework_label, lang):
         'you are certain it is correct; when in doubt give the name alone.')
 
 
+_ECC_MAIN = (('حوكمة الأمن السيبراني', 'Cybersecurity Governance'),
+             ('تعزيز الأمن السيبراني', 'Cybersecurity Defense'),
+             ('صمود الأمن السيبراني', 'Cybersecurity Resilience'),
+             ('الأمن السيبراني المتعلق بالأطراف الخارجية والحوسبة السحابية',
+              'Third-Party and Cloud Computing Cybersecurity'))
+
+
+def strategy_control_rule(frameworks, lang):
+    """How a strategy may name the parts of the selected frameworks."""
+    ar = str(lang or '').startswith('ar')
+    parts = [
+        '- سمِّ المجال أو الموضوع في الإطار باسمه الصحيح، ولا تكتب رقم مجال أو '
+        'ضابط أو مادة إلا إذا كنت متأكداً منه؛ وعند الشك اكتفِ باسم الإطار.' if ar
+        else '- Name a domain or topic of a framework by its proper name, and '
+        'write a domain, control or article number only when you are certain of '
+        'it; when in doubt give the framework alone.']
+    if any(is_nca_ecc(f) for f in frameworks or ()):
+        n = 0 if ar else 1
+        main = ('؛ ' if ar else '; ').join(
+            f'{i}: {names[n]}' for i, names in enumerate(_ECC_MAIN, 1))
+        sub = ('؛ ' if ar else '; ').join(
+            f'{k}: {v[n]}' for k, v in NCA_ECC.items())
+        parts.append(
+            f'- مجالات NCA ECC الرئيسية: {main}. ومكوناتها الفرعية: {sub}. لا '
+            'تستخدم رقماً أو اسماً غيرها لهذا الإطار.' if ar else
+            f'- Main domains of NCA ECC: {main}. Its subdomains: {sub}. Use no '
+            'other number or name for this framework.')
+    return '\n'.join(parts)
+
+
 _NUM = re.compile(r'(?<![\d.])(?<!\d[\-–])([1-9])-(\d{1,2})((?:-\d{1,2}){0,2})(?![\d\-–])')
 
 

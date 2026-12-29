@@ -62,6 +62,12 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
     subjects = '\n'.join(
         f"- {name}: {('، ' if ar else ', ').join(a if ar else e for a, e in items)}"
         for name, items in topics) or none
+    # that gap is the first row of the table already
+    structure = '' if not profile.get('org_structure_is_none') else (
+        '- غياب إدارة مختصة وهيكل حوكمة مسجّل فجوةً أولى (الأشهر 1-3): لا تكرره '
+        'بأي اسم.\n' if ar else
+        '- The missing department and governance structure is recorded as the '
+        'first gap (months 1-3): do not repeat it under any name.\n')
     if ar:
         return f"""حدد فجوات منظمة في مجال {domain} قبل كتابة استراتيجيتها.
 
@@ -80,9 +86,11 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - لا تخترع أرقاماً أو حوادث أو أنظمة لم تُذكر.
 - الاسم جملة اسمية لا تزيد على 70 حرفاً. أسماء تصلح لأي منظمة مثل «غياب السياسات» أو «ضعف التوعية» مرفوضة.
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
-
+- action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
+- months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وما يعتمد على غيره بعده، وبما يحتمله الحجم والميزانية.
+{structure}
 أعد مصفوفة JSON فقط، بلا أي نص آخر:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium"}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5"}}]"""
     return f"""Name the gaps of an organisation in {domain} before its strategy is written.
 
 Organisation: {profile.get('org_name')} | Sector: {profile.get('sector')} | Size: {profile.get('size')} | Maturity: {profile.get('maturity_level')} | Structure: {profile.get('org_structure') or none} | Budget: {profile.get('budget') or none}
@@ -100,9 +108,11 @@ Write 5 to 7 gaps:
 - Invent no figures, incidents or systems.
 - The name is a noun phrase of at most 70 characters. Names that fit any organisation, such as "Policy Gap" or "Awareness Gap", are refused.
 - The description is one sentence: what is missing, where, and its effect.
-
+- action is the main work that closes the gap, in at most ten words.
+- months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, what depends on other work after it, and no more at once than the size and budget allow.
+{structure}
 Return a JSON array only, with no other text:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium"}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5"}}]"""
 
 
 def parse(answer: Any) -> List[Dict[str, str]]:
@@ -125,8 +135,17 @@ def parse(answer: Any) -> List[Dict[str, str]]:
             continue
         seen.add(name)
         prio = clean['priority'].lower()
-        out.append({'name': name, 'description': clean['description'],
-                    'priority': prio if prio in _PRIORITIES else 'high'})
+        gap = {'name': name, 'description': clean['description'],
+               'priority': prio if prio in _PRIORITIES else 'high'}
+        action = re.sub(r'\s+', ' ', str(item.get('action') or '')).replace(
+            '|', '/').strip(' .،')
+        months = re.match(r'^\s*(\d{1,2})\s*[-–]\s*(\d{1,2})\s*$',
+                          str(item.get('months') or ''))
+        if action and months:
+            first, last = map(int, months.groups())
+            if 1 <= first <= last <= 24:
+                gap.update(action=action[:110], months=f'{first}-{last}')
+        out.append(gap)
     return out[:7] if len(out) >= 3 else []
 
 
@@ -152,3 +171,35 @@ def complete_rule(lang: str, frameworks: str, count: int) -> str:
             f'subjects of {frameworks} only, with names that describe this '
             'organisation (the unit, system or process). Names that fit any '
             'organisation, such as "Policy Gap" or "Awareness Gap", are refused.')
+
+
+def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
+                  structure: str = '') -> str:
+    """One timetable for the sections, which are written side by side and
+    otherwise date the same work differently. ``structure`` names the
+    missing-department gap when it is the first row of the table."""
+    ar = lang == 'ar'
+    rows = []
+    if structure:
+        rows.append((structure, 'إنشاء الإدارة وتعيين مديرها وتشكيل لجنتها '
+                     'التوجيهية' if ar else 'set up the department, appoint its '
+                     'head and form its steering committee', '1-3'))
+    rows += [(g['name'], g.get('action'), g.get('months')) for g in gaps]
+    lines = [
+        (f'- الفجوة {i} ({name}): {action} — الأشهر {months}' if ar else
+         f'- Gap {i} ({name}): {action} — months {months}')
+        for i, (name, action, months) in enumerate(rows, 1) if months]
+    if len(lines) < 2:
+        return ''
+    return '\n' + (
+        'المواعيد المعتمدة للوثيقة كلها:\n' if ar else
+        'The timetable of the whole document:\n') + '\n'.join(lines) + (
+        '\nهذه مواعيد العمل نفسه في الأهداف وأدلة المعالجة وخارطة الطريق '
+        'والمؤشرات وعوامل النجاح والمخاطر: لا تكتب له موعداً آخر في أي قسم، ولا '
+        'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
+        'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه.\n' if ar else
+        '\nThese dates hold for the same work in the objectives, remediation '
+        'guides, roadmap, KPIs, success factors and risks: give it no other '
+        'date in any section, and do not copy this list into the document. What '
+        'is needed earlier is written as an interim measure. Review and '
+        'measurement of the work come after it ends.\n')
