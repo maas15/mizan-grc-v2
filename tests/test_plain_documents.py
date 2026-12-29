@@ -171,7 +171,7 @@ def test_screen_shows_the_same_tables():
                  'console.log(h)')
     html = subprocess.run(['node', '-e', code], input=pd.tidy(DOC), text=True,
                           capture_output=True, check=True).stdout
-    got = [[[re.sub('<[^>]+>', '', c) for c in re.findall(r'<t[hd]>(.*?)</t[hd]>', r)]
+    got = [[[re.sub('<[^>]+>', '', c) for c in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>', r)]
             for r in re.findall(r'<tr>(.*?)</tr>', t)]
            for t in re.findall(r'<table>(.*?)</table>', html, re.S)]
     assert got == _tables(DOC)

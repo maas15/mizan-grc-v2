@@ -259,6 +259,11 @@ def align_kpi_guide_thresholds(guide_tables: Iterable[Dict[str, Any]],
             r = list(r)
             if len(r) > 1 and _LEAD_THRESHOLD_RE.match(str(r[1])):
                 tail = _LEAD_THRESHOLD_RE.sub('', str(r[1]), count=1).strip()
+                # "≥ 95% خلال 72 ساعة": the words after the number are part of
+                # the target and may already follow it in the step.
+                rest = _LEAD_THRESHOLD_RE.sub('', target, count=1).strip()
+                while rest and (tail == rest or tail.startswith(rest + ' ')):
+                    tail = tail[len(rest):].strip()
                 new = f'{target} {tail}'.strip()
                 if new != str(r[1]).strip():
                     r[1] = new

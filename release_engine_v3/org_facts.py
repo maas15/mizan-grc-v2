@@ -134,3 +134,66 @@ def with_facts(prompt: str, section_key: str, lang: str) -> str:
     """``prompt`` followed by the current request's facts, if there are any."""
     block = prompt_block(current(), section_key, lang)
     return f'{prompt}\n\n{block}' if block else prompt
+
+
+# ── The user's sector in the environment section ─────────────────────────────
+# Any of these names the sector. The form's own label ("رعاية صحية",
+# "بنوك/مالي") is rarely how a text writes it, and a finished strategy about
+# "القطاع الصحي" used to be refused for not containing the label.
+_SECTOR_WORDS = (
+    (('صحي', 'health'), 'قطاع الرعاية الصحية', 'the healthcare sector',
+     ('صحي', 'الصحة', 'مستشفى', 'مستشفيات', 'health', 'hospital')),
+    (('بنوك', 'مالي', 'bank', 'financ'), 'القطاع المالي والمصرفي',
+     'the banking and financial sector',
+     ('بنوك', 'بنك', 'البنوك', 'القطاع المالي', 'المالية', 'مصرف',
+      'bank', 'financial')),
+    (('طاق', 'energy'), 'قطاع الطاقة', 'the energy sector',
+     ('الطاقة', 'طاقة', 'كهرباء', 'النفط', 'energy', 'utilit')),
+    (('اتصالات', 'telecom'), 'قطاع الاتصالات', 'the telecommunications sector',
+     ('اتصالات', 'telecom')),
+    (('تجزئة', 'retail'), 'قطاع التجزئة', 'the retail sector',
+     ('تجزئة', 'التجارة الإلكترونية', 'retail', 'e-commerce')),
+    (('تصنيع', 'manufactur'), 'قطاع التصنيع', 'the manufacturing sector',
+     ('تصنيع', 'الصناعي', 'صناعي', 'المصنع', 'manufactur', 'industrial')),
+    (('حكومي', 'government'), 'القطاع الحكومي', 'the government sector',
+     ('حكومي', 'الجهات الحكومية', 'government', 'public sector')),
+)
+
+
+def _sector_row(sector):
+    low = str(sector or '').strip().lower()
+    for keys, ar, en, words in _SECTOR_WORDS:
+        if low and any(k in low for k in keys):
+            return ar, en, words
+    return None
+
+
+def sector_is_named(text, sector):
+    """True when the text names the sector, in the form's words or its own."""
+    sector = str(sector or '').strip()
+    low = str(text or '').lower()
+    if not sector or sector.lower() in low:
+        return True
+    row = _sector_row(sector)
+    return bool(row and any(w in low for w in row[2]))
+
+
+def name_sector(text, sector, lang, org_name=''):
+    """Open the section with the user's sector when nothing in it says so."""
+    text = str(text or '')
+    if not text.strip() or sector_is_named(text, sector):
+        return text
+    row = _sector_row(sector)
+    org = str(org_name or '').strip()
+    if str(lang or '').startswith('ar'):
+        who = org if org and org != 'The Organization' else 'المنظمة'
+        where = row[0] if row else f'قطاع {str(sector).strip()}'
+        line = f'تعمل {who} في {where}.'
+    else:
+        who = org if org and org != 'The Organization' else 'The organisation'
+        where = row[1] if row else f'the {str(sector).strip()} sector'
+        line = f'{who} operates in {where}.'
+    lines = text.split('\n')
+    at = next((i + 1 for i, ln in enumerate(lines)
+               if ln.lstrip().startswith('#')), 0)
+    return '\n'.join(lines[:at] + ['', line, ''] + lines[at:]).lstrip('\n')

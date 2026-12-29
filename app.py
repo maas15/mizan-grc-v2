@@ -56777,9 +56777,9 @@ def validate_strategy_fail_closed(sections, lang, diag_model=None):
             'General', 'general', 'حكومي', 'Government',
             'Not specified', 'غير محدد',
         }
+        from release_engine_v3.org_facts import sector_is_named
         if (sector_val and sector_val not in _generic_sectors
-                and sector_val.lower() not in env_txt.lower()
-                and sector_val not in env_txt):
+                and not sector_is_named(env_txt, sector_val)):
             defects.append((
                 'environment_missing_sector_reference',
                 f'environment section does not mention sector '
@@ -74878,6 +74878,13 @@ The confidence score is based on a comprehensive assessment of the organization'
                     #   G. Placeholder mitigation in confidence risks
                     try:
                         _p7_diag_model = locals().get('_diag_model') or None
+                        # The sector is the user's own input: say it, rather
+                        # than refuse a finished strategy that left it out.
+                        if doc_subtype != 'board' and _p7_diag_model:
+                            from release_engine_v3.org_facts import name_sector
+                            sections['environment'] = name_sector(
+                                sections.get('environment', ''),
+                                _p7_diag_model.get('sector'), lang, org_name)
                         _p7_defects = validate_strategy_fail_closed(
                             sections, lang, diag_model=_p7_diag_model)
                         print(
