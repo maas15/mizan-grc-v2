@@ -188,8 +188,8 @@
             </div>
             <div id="strategy-output" class="output-container hidden">
                 <div class="output-tabs" {% if is_rtl %}style="display: flex; flex-direction: row-reverse;"{% endif %}>
-                    {% if is_rtl %}<button class="output-tab" data-section="confidence">{{ txt.strategy_sections.confidence }}</button><button class="output-tab" data-section="kpis">{{ txt.strategy_sections.kpis }}</button><button class="output-tab" data-section="roadmap">{{ txt.strategy_sections.roadmap }}</button><button class="output-tab" data-section="gaps">{{ txt.strategy_sections.gaps }}</button><button class="output-tab" data-section="environment">{{ txt.strategy_sections.environment if txt.strategy_sections.environment is defined else 'البيئة' }}</button><button class="output-tab" data-section="pillars">{{ txt.strategy_sections.pillars }}</button><button class="output-tab active" data-section="vision">{{ txt.strategy_sections.vision }}</button>
-                    {% else %}<button class="output-tab active" data-section="vision">{{ txt.strategy_sections.vision }}</button><button class="output-tab" data-section="pillars">{{ txt.strategy_sections.pillars }}</button><button class="output-tab" data-section="environment">{{ txt.strategy_sections.environment if txt.strategy_sections.environment is defined else 'Environment' }}</button><button class="output-tab" data-section="gaps">{{ txt.strategy_sections.gaps }}</button><button class="output-tab" data-section="roadmap">{{ txt.strategy_sections.roadmap }}</button><button class="output-tab" data-section="kpis">{{ txt.strategy_sections.kpis }}</button><button class="output-tab" data-section="confidence">{{ txt.strategy_sections.confidence }}</button>{% endif %}
+                    {% if is_rtl %}<button class="output-tab" data-section="traceability" style="display:none;">مصفوفة تتبع الأطر المرجعية</button><button class="output-tab" data-section="confidence">{{ txt.strategy_sections.confidence }}</button><button class="output-tab" data-section="kpis">{{ txt.strategy_sections.kpis }}</button><button class="output-tab" data-section="roadmap">{{ txt.strategy_sections.roadmap }}</button><button class="output-tab" data-section="gaps">{{ txt.strategy_sections.gaps }}</button><button class="output-tab" data-section="environment">{{ txt.strategy_sections.environment if txt.strategy_sections.environment is defined else 'البيئة' }}</button><button class="output-tab" data-section="pillars">{{ txt.strategy_sections.pillars }}</button><button class="output-tab active" data-section="vision">{{ txt.strategy_sections.vision }}</button>
+                    {% else %}<button class="output-tab active" data-section="vision">{{ txt.strategy_sections.vision }}</button><button class="output-tab" data-section="pillars">{{ txt.strategy_sections.pillars }}</button><button class="output-tab" data-section="environment">{{ txt.strategy_sections.environment if txt.strategy_sections.environment is defined else 'Environment' }}</button><button class="output-tab" data-section="gaps">{{ txt.strategy_sections.gaps }}</button><button class="output-tab" data-section="roadmap">{{ txt.strategy_sections.roadmap }}</button><button class="output-tab" data-section="kpis">{{ txt.strategy_sections.kpis }}</button><button class="output-tab" data-section="confidence">{{ txt.strategy_sections.confidence }}</button><button class="output-tab" data-section="traceability" style="display:none;">Framework Traceability</button>{% endif %}
                 </div>
                 <div class="output-content grc-document-view" id="strategy-content"></div>
                 <div class="download-buttons" {% if is_rtl %}style="flex-direction: row-reverse;"{% endif %}><button class="btn btn-primary" onclick="downloadStrategy('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadStrategy('pdf')"><i class="fas fa-file-pdf"></i> PDF</button><button class="btn btn-info" onclick="printDocument('strategy')"><i class="fas fa-print"></i> {% if is_rtl %}طباعة{% else %}Print{% endif %}</button><button class="btn btn-secondary" onclick="downloadStrategy('txt')" title="{% if is_rtl %}نص بدون تنسيق{% else %}Plain text (no formatting){% endif %}"><i class="fas fa-file-alt"></i> TXT</button>
@@ -198,7 +198,7 @@
                 </div>
                 <!-- Publishability score strip -->
                 <div id="publishability-strip" class="publishability-strip" style="display:none;"></div>
-                <div id="artifact-status-bar" class="artifact-status-bar" style="display:none;"><span id="artifact-status-icon"></span><span id="artifact-status-label"></span><button class="btn btn-ghost btn-xs" id="btn-mark-final" onclick="markArtifactFinal()" style="display:none;"><i class="fas fa-check-double"></i> Mark Final</button></div>
+                <div id="artifact-status-bar" class="artifact-status-bar" style="display:none;"><span id="artifact-status-icon"></span><span id="artifact-status-label"></span><button class="btn btn-ghost btn-xs" id="btn-mark-final" onclick="markArtifactFinal()" style="display:none;"><i class="fas fa-check-double"></i> {% if is_rtl %}تعيين كنهائي{% else %}Mark Final{% endif %}</button></div>
                 <div class="chat-section"><h4><i class="fas fa-comments"></i> {{ txt.chat_document }}</h4><div class="chat-messages" id="strategy-chat-messages"></div><div class="chat-input-row"><input type="text" id="strategy-chat-input" placeholder="{{ txt.ask_question }}" onkeypress="if(event.key==='Enter')sendChat('strategy')"><button class="btn btn-primary" onclick="sendChat('strategy')"><i class="fas fa-paper-plane"></i></button></div></div>
             </div>
         </div>
@@ -209,7 +209,7 @@
                 <div class="template-btn-row"><button type="button" class="btn btn-outline" onclick="openTemplateModal('policy')"><i class="fas fa-folder-open"></i> {{ txt.use_template }}</button></div>
                 <div class="form-row">
                     <div class="form-group"><label>{{ txt.policy_name }}</label><input type="text" name="policy_name" id="policy-name-input" placeholder="" required></div>
-                    <div class="form-group"><label>{% if is_rtl %}المنطقة{% else %}Region{% endif %}</label><select name="region" id="policy-region-select" required onchange="updatePolicyFrameworks()"><option value="">{% if is_rtl %}-- اختر المنطقة --{% else %}-- Select Region --{% endif %}</option>{% for region in frameworks.keys() %}{% if is_rtl %}<option value="{{ region }}">{% if region == 'KSA' %}المملكة العربية السعودية{% elif region == 'GCC' %}دول الخليج العربي{% elif region == 'EU' %}الاتحاد الأوروبي{% elif region == 'US' %}الولايات المتحدة{% elif region == 'International' %}دولي{% else %}{{ region }}{% endif %}</option>{% else %}<option value="{{ region }}">{{ region }}</option>{% endif %}{% endfor %}</select></div>
+                    <div class="form-group"><label>{% if is_rtl %}المنطقة أو الفئة{% else %}Region or category{% endif %}</label><select name="region" id="policy-region-select" required onchange="updatePolicyFrameworks()"><option value="">{% if is_rtl %}-- اختر المنطقة --{% else %}-- Select Region --{% endif %}</option>{% for region in frameworks.keys() %}<option value="{{ region }}">{{ region_label(region, 'ar' if is_rtl else 'en') }}</option>{% endfor %}</select></div>
                     <div class="form-group"><label>{{ txt.policy_framework }}</label><select name="framework" id="policy-framework-select" required><option value="">{% if is_rtl %}-- اختر المنطقة أولاً --{% else %}-- Select Region First --{% endif %}</option></select></div>
                 </div>
                 <button type="submit" class="btn btn-primary btn-block"><i class="fas fa-file-alt"></i> {{ txt.generate_policy }}</button>
@@ -240,7 +240,7 @@
                 <input type="hidden" name="domain" value="{{ domain_name }}"><input type="hidden" name="language" value="{{ lang }}">
                 <div class="template-btn-row"><button type="button" class="btn btn-outline" onclick="openTemplateModal('audit')"><i class="fas fa-folder-open"></i> {{ txt.use_template }}</button></div>
                 <div class="form-row">
-                    <div class="form-group"><label>{% if is_rtl %}المنطقة{% else %}Region{% endif %}</label><select name="audit_region" id="audit-region-select" required onchange="updateAuditFrameworks()"><option value="">{% if is_rtl %}-- اختر المنطقة --{% else %}-- Select Region --{% endif %}</option>{% for region in frameworks.keys() %}{% if is_rtl %}<option value="{{ region }}">{% if region == 'KSA' %}المملكة العربية السعودية{% elif region == 'GCC' %}دول الخليج العربي{% elif region == 'EU' %}الاتحاد الأوروبي{% elif region == 'US' %}الولايات المتحدة{% elif region == 'International' %}دولي{% else %}{{ region }}{% endif %}</option>{% else %}<option value="{{ region }}">{{ region }}</option>{% endif %}{% endfor %}</select></div>
+                    <div class="form-group"><label>{% if is_rtl %}المنطقة أو الفئة{% else %}Region or category{% endif %}</label><select name="audit_region" id="audit-region-select" required onchange="updateAuditFrameworks()"><option value="">{% if is_rtl %}-- اختر المنطقة --{% else %}-- Select Region --{% endif %}</option>{% for region in frameworks.keys() %}<option value="{{ region }}">{{ region_label(region, 'ar' if is_rtl else 'en') }}</option>{% endfor %}</select></div>
                     <div class="form-group"><label>{% if is_rtl %}معيار التدقيق{% else %}Audit Standard{% endif %}</label><select name="framework" id="audit-framework-select" required onchange="updateFrameworkLock()"><option value="">{% if is_rtl %}-- اختر المنطقة أولاً --{% else %}-- Select Region First --{% endif %}</option></select></div>
                 </div>
                 <div class="form-row"><div class="form-group"><label>{% if is_rtl %}موضوع التدقيق{% else %}Audit Topic{% endif %}</label><input type="text" name="audit_topic" id="audit-topic-input" placeholder=""></div></div>
@@ -252,6 +252,7 @@
                     <div class="fwl-badge"><i class="fas fa-shield-alt"></i> {% if is_rtl %}مقيّد{% else %}Locked{% endif %}</div>
                 </div>
                 <div class="form-group"><label><i class="fas fa-upload"></i> {% if is_rtl %}رفع الوثيقة للتدقيق (PDF, Word, نص){% else %}Upload Document to Audit (PDF, Word, Text){% endif %}</label><div class="file-upload-area" id="file-upload-area"><input type="file" name="evidence" id="evidence-file" accept=".pdf,.docx,.doc,.txt,.md,.csv" multiple><div class="file-upload-content"><i class="fas fa-cloud-upload-alt"></i><p>{% if is_rtl %}اسحب الملفات أو انقر{% else %}Drag files or click{% endif %}</p></div></div><div id="uploaded-files" class="uploaded-files-list"></div></div>
+                <div class="form-group" id="audit-page-policy-row" style="display:none;"><label class="checkbox-label"><input type="checkbox" id="audit-page-policy"> {% if is_rtl %}دقّق السياسة المعروضة في معمل السياسات:{% else %}Audit the policy shown in the Policy Lab:{% endif %} <strong id="audit-page-policy-name"></strong></label></div>
                 <button type="submit" class="btn btn-primary btn-block"><i class="fas fa-clipboard-check"></i> {% if is_rtl %}إنشاء تقرير التدقيق{% else %}Generate Audit Report{% endif %}</button>
             </form>
             <div id="audit-output" class="output-container hidden">
@@ -362,7 +363,7 @@
                     <select id="procedure-framework-select" style="flex:1;min-width:280px;padding:0.7rem 1rem;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-card);color:var(--text-primary);font-size:0.95rem;">
                         <option value="">{{ '-- اختر --' if is_rtl else '-- Choose --' }}</option>
                         {% for region, fws in frameworks.items() %}
-                        <optgroup label="{{ region }}">
+                        <optgroup label="{{ region_label(region, 'ar' if is_rtl else 'en') }}">
                             {% for fw in fws %}
                             <option value="{{ fw }}">{{ fw }}</option>
                             {% endfor %}
@@ -2214,6 +2215,13 @@ document.getElementById('policy-form').addEventListener('submit',async function(
     var _raw=content||'';
     try{_raw=cleanAILeaks(_raw,true);}catch(_e){}
     policyData=_raw; currentPolicyContent=_raw;
+    var _apr=document.getElementById('audit-page-policy-row');
+    if(_apr&&_raw.trim()){
+      var _apt=(document.querySelector('#policy-form [name=policy_name]')||{}).value||'';
+      document.getElementById('audit-page-policy-name').textContent=_apt;
+      document.getElementById('audit-page-policy').checked=false;
+      _apr.style.display='';
+    }
     var _html='';
     try{_html=grcPlainMarkdownToHTML(_raw);}catch(_e){_html='<pre>'+(_raw||'').replace(/</g,'&lt;')+'</pre>';}
     var _el=document.getElementById('policy-content');
@@ -2342,8 +2350,9 @@ document.getElementById('audit-form').addEventListener('submit',async function(e
   e.preventDefault();
   showProgress('audit');
   var fd=new FormData(e.target);
-  if(currentPolicyContent&&currentPolicyContent.trim()){
-    fd.append('policy_content',currentPolicyContent.substring(0,10000));
+  var _apc=document.getElementById('audit-page-policy');
+  if(_apc&&_apc.checked&&currentPolicyContent&&currentPolicyContent.trim()){
+    fd.append('policy_content',currentPolicyContent);
   }
   var _domain=fd.get('domain')||currentDomain;
 
@@ -2555,7 +2564,7 @@ function downloadStrategy(fmt){
   // Backend gate is authoritative for final export.
   // Non-drafting modes: pre-check via /api/export-gate-check before proceeding.
   var _assemble = function(){
-    var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence'];
+    var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence','traceability'];
     var domainAr={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};
     var domainName=isRtl?(domainAr[currentDomain]||currentDomain):currentDomain;
     var docTitle=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+domainName:currentDomain+' Strategy';
@@ -2739,7 +2748,7 @@ if(fmt==='pdf'){
 var endpoint='/api/generate-pdf';var ext='.pdf';
 fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang})}).then(function(res){if(res.status===401){window.location.href='/login';return null}if(res.status===403){Toast.error(isRtl?'انتهت الجلسة، يرجى تحديث الصفحة':'Session expired, please refresh the page');return null}if(!res.ok){return res.text().then(function(t){try{var d=JSON.parse(t);Toast.error(d.error||'Error: '+res.status)}catch(e){Toast.error((isRtl?'خطأ في الخادم: ':'Server error: ')+res.status)}return null})}return res.blob()}).then(function(b){removeBadge();if(!b)return;if(b.size<100){Toast.error(isRtl?'ملف فارغ':'Empty file');return}var url=URL.createObjectURL(b);var a=document.createElement('a');a.href=url;a.download=name+ext;document.body.appendChild(a);a.click();setTimeout(function(){document.body.removeChild(a);URL.revokeObjectURL(url)},100);Toast.success(isRtl?'تم التحميل':'Downloaded')}).catch(function(err){removeBadge();Toast.error(isRtl?'خطأ في التحميل: '+err.message:'Download error: '+err.message)})}
 
-function printDocument(type){var content='',title='';var domainAr2={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};var dn2=isRtl?(domainAr2[currentDomain]||currentDomain):currentDomain;if(type==='strategy'){var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence'];var parts=[];order.forEach(function(k){if(strategyData[k]&&strategyData[k].trim())parts.push(strategyData[k].trim())});content=parts.length?parts.join('\n\n'):currentStrategyContent;title=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+dn2:currentDomain+' Strategy'}else if(type==='policy'){content=currentPolicyContent;title=isRtl?'\u0633\u064a\u0627\u0633\u0629 - '+dn2:'Policy - '+currentDomain}else if(type==='audit'){content=currentAuditContent;title=isRtl?'\u062a\u0642\u0631\u064a\u0631 \u062a\u062f\u0642\u064a\u0642 - '+dn2:'Audit Report - '+currentDomain}else if(type==='risk'){content=currentRiskContent;title=isRtl?'\u062a\u062d\u0644\u064a\u0644 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 - '+dn2:'Risk Analysis - '+currentDomain}else if(type==='procedure'){content=currentProcedureContent;title=isRtl?'\u0625\u062c\u0631\u0627\u0621 - '+dn2:'Procedure - '+currentDomain}if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var w=window.open('','_blank');var html=(type==='strategy'?grcMarkdownToHTML:grcPlainMarkdownToHTML)(content);if(type==='procedure')html=enhanceProcedureContent(html);var font=isRtl?"'Noto Sans Arabic','Arial'":"'Segoe UI',Arial";var align=isRtl?'right':'left';var dir=isRtl?'rtl':'ltr';var d=w.document;d.open();d.write('<!DOCTYPE html><html dir="ltr"><head><meta charset="UTF-8"><title>'+title+'</title><style>@page{size:A4;margin:2cm}body{font-family:'+font+',sans-serif;font-size:12pt;line-height:1.6;color:#333}.print-header{text-align:center;padding-bottom:20px;margin-bottom:30px;border-bottom:2px solid #1B2A4A}.print-logo{font-size:24pt;font-weight:bold;color:#1B2A4A}.print-content{direction:'+dir+';text-align:'+align+'}h1{font-size:18pt;color:#1B2A4A}h2{font-size:14pt;border-bottom:1px solid #ddd;padding-bottom:5px}table{width:100%;border-collapse:collapse;margin:15px 0;font-size:10pt}th,td{border:1px solid #ddd;padding:8px;text-align:'+align+'}th{background:#1B2A4A;color:white}tr:nth-child(even){background:#f9f9f9}.print-footer{margin-top:40px;padding-top:20px;border-top:1px solid #ddd;text-align:center;font-size:9pt;color:#666}</style></head><body><div class="print-header"><div class="print-logo">MIZAN</div><div style="font-size:10pt;color:#666">'+(isRtl?'الحوكمة • المخاطر • الامتثال':'Governance • Risk • Compliance')+'</div><div style="font-size:14pt;margin-top:10px">'+title+'</div></div><div class="print-content">'+html+'</div><div class="print-footer"><p>'+(isRtl?'منصة ميزان':'Mizan GRC')+' | '+new Date().toLocaleDateString()+'</p><p>Created by Eng. Mohammad Abbas Alsaadon</p></div></body></html>');d.close();w.onload=function(){w.print()}}
+function printDocument(type){var content='',title='';var domainAr2={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};var dn2=isRtl?(domainAr2[currentDomain]||currentDomain):currentDomain;if(type==='strategy'){var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence','traceability'];var parts=[];order.forEach(function(k){if(strategyData[k]&&strategyData[k].trim())parts.push(strategyData[k].trim())});content=parts.length?parts.join('\n\n'):currentStrategyContent;title=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+dn2:currentDomain+' Strategy'}else if(type==='policy'){content=currentPolicyContent;title=isRtl?'\u0633\u064a\u0627\u0633\u0629 - '+dn2:'Policy - '+currentDomain}else if(type==='audit'){content=currentAuditContent;title=isRtl?'\u062a\u0642\u0631\u064a\u0631 \u062a\u062f\u0642\u064a\u0642 - '+dn2:'Audit Report - '+currentDomain}else if(type==='risk'){content=currentRiskContent;title=isRtl?'\u062a\u062d\u0644\u064a\u0644 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 - '+dn2:'Risk Analysis - '+currentDomain}else if(type==='procedure'){content=currentProcedureContent;title=isRtl?'\u0625\u062c\u0631\u0627\u0621 - '+dn2:'Procedure - '+currentDomain}if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var w=window.open('','_blank');var html=(type==='strategy'?grcMarkdownToHTML:grcPlainMarkdownToHTML)(content);if(type==='procedure')html=enhanceProcedureContent(html);var font=isRtl?"'Noto Sans Arabic','Arial'":"'Segoe UI',Arial";var align=isRtl?'right':'left';var dir=isRtl?'rtl':'ltr';var d=w.document;d.open();d.write('<!DOCTYPE html><html dir="ltr"><head><meta charset="UTF-8"><title>'+title+'</title><style>@page{size:A4;margin:2cm}body{font-family:'+font+',sans-serif;font-size:12pt;line-height:1.6;color:#333}.print-header{text-align:center;padding-bottom:20px;margin-bottom:30px;border-bottom:2px solid #1B2A4A}.print-logo{font-size:24pt;font-weight:bold;color:#1B2A4A}.print-content{direction:'+dir+';text-align:'+align+'}h1{font-size:18pt;color:#1B2A4A}h2{font-size:14pt;border-bottom:1px solid #ddd;padding-bottom:5px}table{width:100%;border-collapse:collapse;margin:15px 0;font-size:10pt}th,td{border:1px solid #ddd;padding:8px;text-align:'+align+'}th{background:#1B2A4A;color:white}tr:nth-child(even){background:#f9f9f9}.print-footer{margin-top:40px;padding-top:20px;border-top:1px solid #ddd;text-align:center;font-size:9pt;color:#666}</style></head><body><div class="print-header"><div class="print-logo">MIZAN</div><div style="font-size:10pt;color:#666">'+(isRtl?'الحوكمة • المخاطر • الامتثال':'Governance • Risk • Compliance')+'</div><div style="font-size:14pt;margin-top:10px">'+title+'</div></div><div class="print-content">'+html+'</div><div class="print-footer"><p>'+(isRtl?'منصة ميزان':'Mizan GRC')+' | '+new Date().toLocaleDateString()+'</p><p>Created by Eng. Mohammad Abbas Alsaadon</p></div></body></html>');d.close();w.onload=function(){w.print()}}
 
 /* Chat */
 async function sendChat(docType){var input=document.getElementById(docType+'-chat-input');var msgs=document.getElementById(docType+'-chat-messages');var q=input.value.trim();if(!q)return;var content='';if(docType==='strategy')content=currentStrategyContent;else if(docType==='policy')content=currentPolicyContent;else if(docType==='audit')content=currentAuditContent;else if(docType==='risk')content=currentRiskContent;if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var um=document.createElement('div');um.className='chat-message user';um.textContent=q;msgs.appendChild(um);input.value='';input.disabled=true;try{var res=await fetch('/api/chat-document',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,question:q,language:lang})});var data=await res.json();var am=document.createElement('div');am.className='chat-message assistant';am.innerHTML=data.success?grcPlainMarkdownToHTML(data.response):(isRtl?'خطأ':'Error');msgs.appendChild(am);msgs.scrollTop=msgs.scrollHeight}catch(e){}input.disabled=false;input.focus()}
@@ -3423,6 +3432,19 @@ async function runStrategyReview() {
   }
 }
 
+function reviewIssuesHtml(issues) {
+  issues = issues || [];
+  if(!issues.length) return '';
+  var esc = function(v){ var e = document.createElement('div'); e.textContent = v == null ? '' : String(v); return e.innerHTML; };
+  var sev = isRtl ? {critical:'حرجة',high:'عالية',medium:'متوسطة',low:'منخفضة'} : {};
+  return '<details class="pub-issues" open><summary>'+(isRtl?'الملاحظات':'Issues')+' ('+issues.length+')</summary><ol>'
+    +issues.map(function(i){
+      var level = String(i.severity||'').toLowerCase();
+      return '<li><strong>'+esc(i.section)+'</strong>'+(level?' ('+esc(sev[level]||level)+')':'')+': '+esc(i.issue)
+        +(i.suggestion?'<br>'+(isRtl?'التعديل المقترح: ':'Suggested change: ')+esc(i.suggestion):'')+'</li>';
+    }).join('')+'</ol></details>';
+}
+
 function renderPublishabilityStrip(d) {
   var strip = document.getElementById('publishability-strip');
   if(!strip) return;
@@ -3436,13 +3458,12 @@ function renderPublishabilityStrip(d) {
   };
   var recColors = { board_ready:'#10b981', management_review:'#3b82f6', draft_only:'#f59e0b', needs_consultant:'#ef4444' };
   var color = recColors[rec] || '#6366f1';
-  var issueCount = (d.issues || []).length;
   strip.style.display = 'flex';
   strip.innerHTML =
     '<div class="pub-score-ring" style="background:conic-gradient('+color+' '+score+'%, var(--bg-elevated) 0)"><span>'+score+'</span></div>'
     +'<div class="pub-info"><div class="pub-rec" style="color:'+color+'">'+recLabels[rec]+'</div>'
     +'<div class="pub-summary">'+d.summary+'</div>'
-    +(issueCount ? '<div class="pub-issues">'+issueCount+' '+(isRtl?'مشكلة تم الكشف عنها':'issues detected')+'</div>' : '')
+    +reviewIssuesHtml(d.issues)
     +'</div>';
 }
 
@@ -3499,6 +3520,7 @@ async function sendCoachingMessage() {
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
         role: document.getElementById('coaching-role').value,
+        session_mode: document.getElementById('coaching-session-mode').value,
         domain: fd ? fd.get('domain') : (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security'),
         sector: fd ? fd.get('sector') : 'Government',
         language: isRtl ? 'ar' : 'en',
@@ -3683,7 +3705,7 @@ async function runDocReview(docType) {
         '<div class="pub-score-ring" style="background:conic-gradient('+color+' '+score+'%, var(--bg-elevated) 0)"><span>'+score+'</span></div>'
         +'<div class="pub-info"><div class="pub-rec" style="color:'+color+'">'+recLabels[rec]+'</div>'
         +'<div class="pub-summary">'+d.summary+'</div>'
-        +((d.issues||[]).length ? '<div class="pub-issues">'+(d.issues||[]).length+' '+(isRtl?'مشاكل':'issues')+'</div>' : '')
+        +reviewIssuesHtml(d.issues)
         +'</div>';
       // Auto-update artifact state from review result
       _updateArtifactStateFromReview(docType, idMap[docType] || null, score, rec);
@@ -4376,7 +4398,7 @@ let _trResultText = '';
 function openTrainingModal(type, audience) {
     if (type) document.getElementById('tr-type').value = type;
     if (audience) document.getElementById('tr-audience').value = audience;
-    document.getElementById('tr-topic').value = DOMAIN_NAME;
+    document.getElementById('tr-topic').value = {{ domain_label(domain_name, 'ar' if is_rtl else 'en') | tojson }};
     document.getElementById('training-modal').style.display = 'flex';
 }
 
@@ -4431,6 +4453,12 @@ async function pollTrTask() {
         } else if (d.status === 'error') {
             clearInterval(_trPollInterval); _trPollInterval = null;
             showTrError(d.error || 'Error');
+        } else if (d.status === 'not_found') {
+            // the server was restarted: what was saved is in the list
+            clearInterval(_trPollInterval); _trPollInterval = null;
+            loadTrainingList();
+            showTrError(IS_RTL_DOMAIN ? 'انقطع الإنشاء. إن اكتملت المادة فستجدها في القائمة، وإلا فأعد المحاولة.'
+                                      : 'Generation was interrupted. If the material was finished it is in the list; otherwise try again.');
         }
     } catch(e) {}
 }

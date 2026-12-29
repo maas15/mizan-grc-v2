@@ -495,13 +495,30 @@ class PDFRenderTracker:
         }
 
 
+def _concat_present(text: str, bad: str) -> bool:
+    """``bad`` stands in ``text``. A pair that starts with a lone ل or ال counts
+    only at the start of a word: «دليل معالجة» is two whole words."""
+    if bad not in text:
+        return False
+    if not bad.startswith(('ل ', 'ال ')):
+        return True
+    return bool(re.search(r'(?<![\u0600-\u06FF])' + re.escape(bad), text))
+
+
+def _concat_fix(text: str, bad: str, good: str) -> str:
+    if bad not in text:
+        return text
+    if not bad.startswith(('ل ', 'ال ')):
+        return text.replace(bad, good)
+    return re.sub(r'(?<![\u0600-\u06FF])' + re.escape(bad), good, text)
+
+
 def normalize_arabic_for_render(text: str) -> str:
     if not text or not isinstance(text, str):
         return text or ''
     out = text
     for bad, good in PRCY41_AR_CONCAT_FIXES:
-        if bad in out:
-            out = out.replace(bad, good)
+        out = _concat_fix(out, bad, good)
     if re.search(r'CISO\s+CISO', out, re.IGNORECASE):
         out = re.sub(r'CISO\s+CISO', 'CISO', out, flags=re.IGNORECASE)
     out = re.sub(r'\bال\s+منظمة\b', 'المنظمة', out)
@@ -529,7 +546,7 @@ def find_arabic_concat_issues(text: str) -> List[Tuple[str, str]]:
     issues: List[Tuple[str, str]] = []
     blob = text or ''
     for bad, good in PRCY41_AR_CONCAT_FIXES:
-        if bad in blob:
+        if _concat_present(blob, bad):
             issues.append((bad, good))
     return issues
 
@@ -556,8 +573,7 @@ def _apply_concat_fixes_to_value(val: Any) -> Any:
     if isinstance(val, str):
         out = val
         for bad, good in PRCY41_AR_CONCAT_FIXES:
-            if bad in out:
-                out = out.replace(bad, good)
+            out = _concat_fix(out, bad, good)
         return out
     if isinstance(val, list):
         return [_apply_concat_fixes_to_value(v) for v in val]
@@ -1701,7 +1717,8 @@ def count_arabic_spacing_issues(
         *, text: str = '') -> int:
     """PR-CY62 — count remaining known Arabic concat defects."""
     blob = text or str((model or {}).get('blocks') or {})
-    return sum(1 for bad, _ in PRCY41_AR_CONCAT_FIXES if bad in blob)
+    return sum(1 for bad, _ in PRCY41_AR_CONCAT_FIXES
+               if _concat_present(blob, bad))
 
 
 def collect_remaining_arabic_spacing_issues(
@@ -1709,7 +1726,8 @@ def collect_remaining_arabic_spacing_issues(
         *, text: str = '') -> List[str]:
     """PR-CY62 — list concat defect tokens still present."""
     blob = text or str((model or {}).get('blocks') or {})
-    return [bad for bad, _ in PRCY41_AR_CONCAT_FIXES if bad in blob]
+    return [bad for bad, _ in PRCY41_AR_CONCAT_FIXES
+            if _concat_present(blob, bad)]
 
 
 PRCY62_POLISH_SCHEMAS = frozenset({
@@ -3915,7 +3933,8 @@ def count_model_arabic_spacing_issues(
         model: Optional[Dict[str, Any]]) -> int:
     """Count remaining Arabic concat defects anywhere in the model blob."""
     blob = str((model or {}).get('blocks') or {})
-    return sum(1 for bad, _ in PRCY41_AR_CONCAT_FIXES if bad in blob)
+    return sum(1 for bad, _ in PRCY41_AR_CONCAT_FIXES
+               if _concat_present(blob, bad))
 
 
 def kpi_split_table_count(model: Optional[Dict[str, Any]]) -> int:
@@ -5901,10 +5920,14 @@ DOCMODEL_PROFESSIONAL_SUBGATES = (
 )
 
 
+# label of a strategy kept as written: exported like a policy, not rebuilt
+WRITTEN_PLAN_AR = 'خطة استراتيجية'
+
+
 def is_strategy_export_doc_type(doc_type: str, domain: str = '') -> bool:
     """True when the export should use the professional strategy document model."""
     dt = (doc_type or '').strip().lower()
-    if not dt:
+    if not dt or dt == WRITTEN_PLAN_AR:
         return False
     if dt in STRATEGY_EXPORT_DOC_TYPE_TOKENS:
         return True
@@ -5919,7 +5942,7 @@ def find_sample_bad_arabic_concat(
     """Return the first known Arabic concat defect still present."""
     blob = text or str((model or {}).get('blocks') or {})
     for bad, _ in PRCY41_AR_CONCAT_FIXES:
-        if bad in blob:
+        if _concat_present(blob, bad):
             return bad
     return ''
 
