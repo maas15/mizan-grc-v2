@@ -160,6 +160,15 @@ def parse_saved_markdown_structure(
                     return blocks, 'saved_docx_fidelity_refused:unsupported_markdown'
                 raw_rows.append(cells)
                 index += 1
+                # Some passes leave an empty line between the header of a table
+                # and its rows; it is still one table.
+                if (len(raw_rows) == 2 and _saved_separator_row(raw_rows[1])
+                        and index + 1 < len(lines)
+                        and not lines[index].strip()
+                        and lines[index + 1].strip().startswith('|')
+                        and not (index + 2 < len(lines) and _saved_separator_row(
+                            _saved_split_pipe_row(lines[index + 2]) or []))):
+                    index += 1
             if len(raw_rows) < 2 or not _saved_separator_row(raw_rows[1]):
                 return blocks, 'saved_docx_fidelity_refused:malformed_table'
             header = raw_rows[0]

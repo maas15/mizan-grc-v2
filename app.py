@@ -27988,6 +27988,12 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
     },
     "NDMO": {
         "display": "NDMO Data Management Framework",
+        # What a selected label must say. The aliases below read generated
+        # text ("data governance"), and matched other selections too: EU Data
+        # Governance Act, COBIT or DAMA were audited as if NDMO was chosen.
+        "selection_aliases": ["ndmo", "national data management",
+                              "المكتب الوطني لإدارة البيانات",
+                              "مكتب إدارة البيانات الوطنية"],
         # PR-5B.9N — widened AR/EN aliases so vision/objectives compliance
         # detection recognises the natural Arabic phrasings used by AI
         # output ("إطار حوكمة البيانات الوطني",
@@ -28221,8 +28227,8 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
              ["risk reporting", "escalation", "kri", "key risk indicator",
               "risk monitoring", "board reporting"]),
         ],
-        "required_sections": ["pillars", "gaps", "roadmap", "kpis",
-                               "confidence"],
+        "required_sections": ["pillars", "environment", "gaps", "roadmap",
+                               "kpis", "confidence"],
         "repair_targets": ["pillars", "gaps", "roadmap", "kpis",
                             "confidence"],
     },
@@ -28275,8 +28281,8 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
              ["information", "communication", "reporting",
               "risk reporting", "KRI", "key risk indicator"]),
         ],
-        "required_sections": ["pillars", "gaps", "roadmap", "kpis",
-                               "confidence"],
+        "required_sections": ["pillars", "environment", "gaps", "roadmap",
+                               "kpis", "confidence"],
         "repair_targets": ["pillars", "gaps", "roadmap", "kpis",
                             "confidence"],
     },
@@ -28289,17 +28295,23 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
             ("ai_governance", ["حوكمة الذكاء الاصطناعي",
                                  "أخلاقيات الذكاء الاصطناعي"],
              ["AI governance", "AI ethics"]),
-            ("fairness_bias", ["التحيز", "العدالة"],
+            ("fairness_bias", ["التحيز", "العدالة", "الانحياز"],
              ["fairness", "bias"]),
             ("transparency_explain", ["الشفافية", "قابلية التفسير"],
              ["transparency", "explainability"]),
-            ("human_oversight", ["الإشراف البشري", "الرقابة البشرية"],
+            ("human_oversight", ["الإشراف البشري", "الرقابة البشرية",
+                                 "إشراف بشري", "المراجعة البشرية",
+                                 "مراجعة بشرية"],
              ["human oversight", "accountability"]),
-            ("model_monitoring", ["مراقبة النماذج", "متابعة الأداء"],
-             ["model monitoring", "model performance"]),
+            ("model_monitoring",
+             ["مراقبة النماذج", "متابعة الأداء", "مراقبة النموذج",
+              "مراقبة أداء النم", "متابعة أداء النم", "انحراف النم",
+              "مراقبة انحراف", "أداء النماذج"],
+             ["model monitoring", "model performance", "model drift",
+              "monitoring of models", "monitor model"]),
         ],
-        "required_sections": ["pillars", "gaps", "roadmap", "kpis",
-                               "confidence"],
+        "required_sections": ["pillars", "environment", "gaps", "roadmap",
+                               "kpis", "confidence"],
         "repair_targets": ["pillars", "gaps", "roadmap", "kpis",
                             "confidence"],
     },
@@ -28389,8 +28401,8 @@ _FRAMEWORK_COVERAGE_REQUIREMENTS = {
               "personal data breach notification",
               "incident notification"]),
         ],
-        "required_sections": ["pillars", "gaps", "roadmap", "kpis",
-                               "confidence"],
+        "required_sections": ["pillars", "environment", "gaps", "roadmap",
+                               "kpis", "confidence"],
         "repair_targets": ["pillars", "gaps", "roadmap", "kpis",
                             "confidence"],
     },
@@ -28539,6 +28551,10 @@ def _resolve_selected_frameworks(selected, domain=None):
     items = ['sama_bcm' if _ts_re.search(
         r'(?i)\bSAMA\s+(?:BCM|Business\s+Continuity)\b', x) else x
         for x in items]
+    # The UAE and Bahrain laws share the short name of the Saudi PDPL but are
+    # not it; like the other laws without a profile here they are not audited.
+    items = [x for x in items if not _ts_re.search(
+        r'(?i)\b(?:UAE|Bahrain|Qatar|Oman|Kuwait)\b', x)]
     blob = ' '.join(items).lower()
     resolved = []
     seen = set()
@@ -28549,7 +28565,8 @@ def _resolve_selected_frameworks(selected, domain=None):
         # callers that already hold canonical keys (e.g. the
         # professional-strategy synthesis composer) can pass them through
         # without having to re-emit a free-form alias.
-        candidates = list(spec.get("aliases", [])) + [fw_key]
+        candidates = list(spec.get("selection_aliases")
+                          or spec.get("aliases", [])) + [fw_key]
         for alias in candidates:
             if not alias:
                 continue
@@ -28565,6 +28582,26 @@ def _resolve_selected_frameworks(selected, domain=None):
                 seen.add(fw_key)
                 break
     return resolved
+
+
+def _selected_framework_topics(selected, domain=None):
+    """``[(framework, [(arabic, english), …]), …]``: what each selected
+    framework asks a strategy to deal with, in the words the audit accepts."""
+    out = []
+    for key in _resolve_selected_frameworks(selected, domain):
+        spec = _FRAMEWORK_COVERAGE_REQUIREMENTS.get(key, {})
+        topics = [(ar[0], en[0]) for _f, ar, en in spec.get('capabilities', ())
+                  if ar and en]
+        # the roadmap of a security strategy needs an activity for each of these
+        for fam in _CYBER_ROADMAP_BALANCE_BY_FRAMEWORK.get(key, ()):
+            terms = _CYBER_ROADMAP_BALANCE_TOPICS.get(fam, ())
+            ar = next((t for t in terms if not t.isascii()), '')
+            en = next((t for t in terms if t.isascii()), '')
+            if ar and en and (ar, en) not in topics:
+                topics.append((ar, en))
+        if topics:
+            out.append((spec.get('display') or key, topics))
+    return out
 
 
 def _compute_missing_selected_framework_coverage(
@@ -35172,6 +35209,16 @@ def converge_strategy_sections(sections, lang, domain, fw_short,
                   f'{_fwg_e}', flush=True)
 
     def _audit():
+        # Again on every pass: an AI repair may have rewritten a section.
+        if _audit_document_type == 'strategy' and doc_subtype != 'board':
+            try:
+                from release_engine_v3.framework_selection_projection import (
+                    apply_selected_framework_guarantees as _fwg_again,
+                )
+                _fwg_again(sections, domain, _audit_selected_fws, lang)
+            except Exception as _fwga_e:  # noqa: BLE001
+                print('[STRATEGY-CONVERGE] selected_framework_guarantees_'
+                      f'failed: {_fwga_e}', flush=True)
         return _final_strategy_audit(
             sections, lang, doc_subtype,
             synth_status=log.get('synth_status'),
@@ -56349,12 +56396,18 @@ def collapse_inline_duplicate_family_blocks(sections, lang):
             data_rows = []
             seen_header = False
             seen_separator = False
+            # The table can stand under the repeated heading only: then its
+            # header goes with it. Dropped, the rows no longer counted as
+            # objectives and the section was written again by the model.
+            _no_table_yet = not any('|' in p for p in new_parts)
             for ln in block_body.split('\n'):
                 s = ln.strip()
                 if not s.startswith('|'):
                     continue
                 if not seen_header:
                     seen_header = True
+                    if _no_table_yet:
+                        data_rows += [s, '|' + '---|' * (s.count('|') - 1)]
                     continue
                 if not seen_separator and _ts_re.match(
                         r'^\|[\s\-:|]+\|$', s):
@@ -56367,7 +56420,9 @@ def collapse_inline_duplicate_family_blocks(sections, lang):
                 data_rows.append(s)
             rows_merged += len(data_rows)
 
-            if data_rows:
+            if data_rows and _no_table_yet:
+                new_parts.append('\n' + '\n'.join(data_rows))
+            elif data_rows:
                 # Append these rows directly after the first block's
                 # table — no blank line separator, so the rows become
                 # part of the same table and `_resequence_leading_row_numbers`
@@ -56422,7 +56477,8 @@ def collapse_inline_duplicate_family_blocks(sections, lang):
                 ln.strip().startswith('|') and ln.strip().endswith('|')
                 for ln in _p_clean.split('\n') if ln.strip()
             )
-            if _joined_parts and _is_pure_rows:
+            if (_joined_parts and _is_pure_rows
+                    and '|' in _joined_parts[-1]):
                 # Attach to previous block without blank line
                 _joined_parts[-1] = _joined_parts[-1].rstrip() + '\n' + _p_clean
             else:
@@ -63110,6 +63166,16 @@ def api_generate_strategy():
             _model_org_is_none = False
             _model_challenge_flags = {}
             _model_tech_gaps = []
+        from release_engine_v3.strategy_prompt_rules import (
+            must_haves as _must_haves)
+        # The tool categories (SIEM, SOAR, EDR…) are those of security work.
+        _is_cyber_prompt = normalize_domain(domain) == 'cyber'
+        if not _is_cyber_prompt:
+            _model_tech_gaps = []
+        _fw_topics = _selected_framework_topics(
+            _model_frameworks or data.get('frameworks'), domain)
+        _strategy_must_ar = _must_haves('ar', _fw_topics, _model_org_is_none)
+        _strategy_must_en = _must_haves('en', _fw_topics, _model_org_is_none)
         org_facts.remember(
             challenges=_model_challenges, technologies=technologies,
             additional_tech=_model_additional_tech, size=_model_size,
@@ -63301,13 +63367,18 @@ def api_generate_strategy():
             _tech_gaps_text_ar = (
                 '، '.join(_model_tech_gaps[:5])
                 if _model_tech_gaps
-                else 'تغطية تقنية مقبولة وفق ما أفاد المستخدم'
+                else ('تغطية تقنية مقبولة وفق ما أفاد المستخدم'
+                      if _is_cyber_prompt else 'لم تُحدَّد — استنتجها من التحديات وحدها')
             )
             _additional_tech_text_ar = (
                 ', '.join(_model_additional_tech)
                 if _model_additional_tech
                 else 'لا توجد تقنيات إضافية مذكورة'
             )
+            # an example of the domain itself; the others need none
+            _name_example_ar = (
+                ' (مثال: "إنشاء إدارة الأمن السيبراني بقيادة CISO وسلطة الحوكمة" وليس "إطار الحوكمة")'
+                if _is_cyber_prompt else '')
             org_context_block_ar = f"""ملف المنظمة (استخدمه لجعل كل قسم خاصاً بهذه المنظمة تحديداً):
 - الاسم: {org_name}
 - القطاع: {_model_sector} — يحدد أولوية ضوابط {frameworks_ar}
@@ -63326,8 +63397,8 @@ def api_generate_strategy():
 الأسماء العامة التالية محظورة في هذه الوثيقة. إذا وجدت نفسك تكتب أياً منها فاستبدله بلغة خاصة بـ{domain} و{_model_sector} و{frameworks_ar}:
 محظور: "إطار الحوكمة"، "برنامج تقييم المخاطر"، "بناء القدرات"، "سياسة الحوكمة المعتمدة"، "سجل المخاطر وخطط المعالجة"، "مصفوفة الكفاءات وسجلات الشهادات"، "تطوير السياسات"، "برنامج التوعية"، "إدارة مخاطر الأطراف الثالثة"
 بدلاً من ذلك استخدم أسماء تُشير إلى:
-(أ) نطاق {frameworks_ar} المحدد أو الضابط (مثال: "منظومة المراقبة في إطار ECC النطاق 2" وليس "مراقبة أمنية")
-(ب) الفجوة المحددة التي تُعالجها (مثال: "إنشاء إدارة الأمن السيبراني بقيادة CISO وسلطة الحوكمة" وليس "إطار الحوكمة")
+(أ) الموضوع المحدد من {frameworks_ar} الذي تخدمه المبادرة
+(ب) الفجوة المحددة التي تُعالجها، بأسماء الوحدات والأنظمة التي ذكرها المستخدم{_name_example_ar}
 (ج) التقنية الموجودة فعلاً حيثما كانت معروفة
 كل اسم مبادرة يجب أن يكون محدداً بما يكفي لتمييزه عن أي وثيقة أخرى لمنظمة مختلفة."""
             if _document_type == 'gap_assessment':
@@ -63444,7 +63515,7 @@ def api_generate_strategy():
 2. شامل وموجز: كل خلية في الجدول تحتوي محتوى حقيقياً — لا حشو ولا تكرار
 3. تطلعي: صِغ كل توصية بصياغة المستقبل "ستحقق المنظمة X" لا "X مفقود حالياً"
 4. خاص بهذه المنظمة: كل جملة يجب أن تنطبق على المنظمة بناءً على النتائج التشخيصية
-5. الربط والتكامل: اربط الفجوات بالأهداف بالمؤشرات: "يعالج الفجوة #X — راجع القسم 3" / "يقاس بالمؤشر #Y — راجع القسم 5" 
+5. الربط والتكامل: اربط الفجوات بالأهداف بالمؤشرات: "يعالج الفجوة #X — راجع القسم 4" / "يقاس بالمؤشر #Y — راجع القسم 6" 
 
 {domain_isolation_text_ar}
 
@@ -63479,7 +63550,9 @@ def api_generate_strategy():
 خطأ — خلايا فارغة: | 2 | إطار إدارة المخاطر بقوالب التقييم |  |  |
 صحيح: | 2 | إطار إدارة المخاطر بقوالب التقييم | يُغلق الفجوة #2 — تطوير منهجية التسجيل والتخفيف | إطار مخاطر معتمد بقوالب تقييم وخطط علاج |
 
-اكتب 6 أقسام مفصولة بـ [SECTION].
+{_strategy_must_ar}
+
+اكتب 7 أقسام مفصولة بـ [SECTION].
 
 ## 1. الرؤية والأهداف الاستراتيجية
 
@@ -63505,7 +63578,7 @@ def api_generate_strategy():
 | # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر (لماذا هذا الهدف ضروري لهذه المنظمة تحديداً + متطلب {frameworks_ar}) | الإطار الزمني |
 |---|-------------------|-----------------|-----------------------------------------------------------------------------|---------------|
 {"| 1 | إنشاء " + _org_struct_detail_ar.split('.')[0] + " | هيكل تنظيمي معتمد مع تعيين القيادات | بدون هذا الهيكل لا يمكن تطبيق أي ضابط من " + frameworks_ar + " بشكل مستدام في هذه المنظمة | خلال 6 أشهر |" if _has_no_org_ar else ""}
-(أنشئ 5-7 أهداف — صف واحد لكل هدف. كل صف يجب أن يحتوي على 5 خلايا بالضبط تطابق الأعمدة الخمسة أعلاه.
+(أنشئ 6-7 أهداف — صف واحد لكل هدف. كل صف يجب أن يحتوي على 5 خلايا بالضبط تطابق الأعمدة الخمسة أعلاه.
 لا تدمج أهدافاً متعددة في صف واحد. لا تضف أعمدة إضافية.
 خطأ: | 1 | إنشاء إدارة | هيكل معتمد | خلال 6 أشهر | نشر ISMS | 12 شهراً |
 صحيح: | 1 | إنشاء إدارة | هيكل معتمد | أساس لجميع الضوابط | خلال 6 أشهر |
@@ -63571,7 +63644,26 @@ def api_generate_strategy():
 
 [SECTION]
 
-## 3. تحليل الفجوات
+## 3. البيئة التنظيمية والتهديدات
+
+(هذا القسم يصف ما يحيط بهذه المنظمة تحديداً: قطاع {_model_sector}، حجمها، وتحدياتها المعلنة أعلاه. لا تكتب كلاماً ينطبق على أي منظمة، ولا تذكر أرقاماً أو حوادث لم ترد أعلاه.)
+
+### المشهد التنظيمي
+[2-3 جمل عن الالتزامات المرتبطة بـ {frameworks_ar} وحدها، وما تعنيه لقطاع {_model_sector}.]
+
+### بيئة التهديدات والمخاطر
+[2-3 جمل عن المخاطر المرتبطة بمجال {domain} التي تفتحها الفجوات أعلاه في هذه المنظمة.]
+
+### بيئة الأعمال والتشغيل
+[2-3 جمل عن أثر ذلك على العمليات والمستفيدين.]
+
+| العامل | الوصف | الأثر على المنظمة |
+|--------|-------|-------------------|
+(4 صفوف على الأقل. لا خلايا فارغة.)
+
+[SECTION]
+
+## 4. تحليل الفجوات
 
 ### الفجوات المحددة:
 | # | الفجوة | الوصف | الأولوية | الحالة |
@@ -63585,7 +63677,7 @@ def api_generate_strategy():
 ⚠ قاعدة العدد: دليل واحد لكل فجوة بالضبط. رقّم الأدلة مطابقاً لأرقام جدول الفجوات.
 
 ---
-#### دليل معالجة الفجوة رقم 1: {"غياب " + _org_struct_detail_ar.split('.')[0] if _has_no_org_ar else "[اسم الفجوة الأولى من الجدول]"}
+#### دليل تنفيذ الفجوة رقم 1: {"غياب " + _org_struct_detail_ar.split('.')[0] if _has_no_org_ar else "[اسم الفجوة الأولى من الجدول]"}
 
 **الإجراءات الفورية (0-30 يوم):**
 
@@ -63613,7 +63705,7 @@ def api_generate_strategy():
 
 [SECTION]
 
-## 4. خارطة الطريق التنفيذية
+## 5. خارطة الطريق التنفيذية
 
 (سلسل الأنشطة بحيث تُغلق الفجوات الأساسية أولاً. منظمة بحجم {_model_size} وميزانية {budget} لا تستطيع فعل كل شيء معاً — الترتيب يجب أن يكون منطقياً وواقعياً.)
 {("\"\"\"" if False else "") + ("" if not _is_consulting else """
@@ -63642,12 +63734,12 @@ def api_generate_strategy():
 
 [SECTION]
 
-## 5. مؤشرات الأداء الرئيسية
+## 6. مؤشرات الأداء الرئيسية
 
 ### مؤشرات الأداء:
-| # | وصف المؤشر | القيمة المستهدفة | صيغة الاحتساب | المبرر | الإطار الزمني |
-|---|------------|------------------|----------------|--------|--------------|
-(مؤشر واحد لكل هدف استراتيجي من القسم الأول. الصيغة معادلة رياضية حقيقية. المؤشرات تقيس إغلاق الفجوات لا النشاط فقط. لا خلايا فارغة.)
+| # | وصف المؤشر | النوع | القيمة المستهدفة | صيغة الاحتساب | مصدر | التكرار | المالك |
+|---|------------|-------|------------------|----------------|------|---------|--------|
+(مؤشر واحد لكل هدف استراتيجي من القسم الأول. النوع: «قائد» أو «لاحق». المصدر: السجل أو النظام الذي تؤخذ منه القيمة. التكرار: شهري أو ربع سنوي أو سنوي. المالك: منصب محدد. الصيغة معادلة رياضية حقيقية. المؤشرات تقيس إغلاق الفجوات لا النشاط فقط. لا خلايا فارغة.)
 
 قواعد المؤشرات:
 - يقيس النتيجة لا النشاط ("نسبة تغطية الأصول الحرجة بسياسات معتمدة" أفضل من "إعداد السياسات")
@@ -63670,7 +63762,7 @@ def api_generate_strategy():
 
 [SECTION]
 
-## 6. تقييم الجاهزية والمخاطر
+## 7. تقييم الثقة والمخاطر
 
 **درجة الثقة:** [X]%
 
@@ -63687,10 +63779,10 @@ def api_generate_strategy():
 |---|--------|-------|---------|
 (5 عوامل مرتبطة بإغلاق الفجوات التشخيصية في سياق هذه المنظمة. لا خلايا فارغة.)
 
-### المخاطر الاستراتيجية:
-| # | الخطر | الاحتمالية | الأثر | خطة التخفيف |
-|---|-------|-----------|-------|-------------|
-(4 مخاطر خاصة بوضع هذه المنظمة. خطة التخفيف قابلة للتنفيذ وليست عامة. لا خلايا فارغة.)
+### المخاطر الرئيسية
+| # | المخاطر | الاحتمالية | التأثير | خطة المعالجة | المالك |
+|---|---------|-----------|--------|-------------|--------|
+(6 مخاطر خاصة بوضع هذه المنظمة. خطة التخفيف قابلة للتنفيذ وليست عامة. لا خلايا فارغة.)
 
 ---
 
@@ -63833,9 +63925,9 @@ ANTI-GENERIC ENFORCEMENT — MANDATORY:
 These generic initiative names are BANNED from this document. If you find yourself writing any of these, replace with specific {domain} + {_model_sector} + {fw_short} language:
 BANNED: "Governance Framework", "Risk Assessment Programme", "Capability Building", "Approved Governance Policy v1.0", "Risk Register and Treatment Plans", "Competency Matrix and Certification Records", "Policy Development", "Awareness Training Programme", "Security Culture", "Third-Party Risk Management", "Incident Response Plan"
 INSTEAD use names that reference:
-(a) the specific {fw_short} domain or control (e.g. "NCA ECC Domain 2 Monitoring Architecture" not "Security Monitoring")
-(b) the specific gap being closed (e.g. "CISO Office & Governance Authority Establishment" not "Governance Framework")
-(c) the specific technology in use where known (e.g. "Microsoft Azure SIEM Deployment" not "SIEM Implementation" if Azure is in the tech stack)
+(a) the specific subject of {fw_short} the initiative serves
+(b) the specific gap being closed, using the units and systems the user named
+(c) the specific technology in use, where the user named one
 Every initiative name must be specific enough that a different document for a different organization would use a different name."""
             
             # Inject domain-specific RACI context into prompt
@@ -64066,6 +64158,8 @@ CORRECT — all 4 cells populated:
 
 {domain_isolation_text_en}
 
+{_strategy_must_en}
+
 Write 7 sections separated by [SECTION].
 
 ## 1. Vision & Objectives
@@ -64106,7 +64200,7 @@ Then begin:
 | # | Objective | Target Metric | Justification | Timeframe |
 |---|-----------|---------------|-----------------------|-----------|
 {"| 1 | Establish dedicated " + _org_dept_en + " with defined structure, authority, and budget | Approved org structure with " + _org_roles_en + " onboarded | Without this structure, no " + fw_short + " control can be sustainably implemented or monitored in this organization | Within 6 months |" if _has_no_org else ""}
-(Generate 5-7 objectives — ONE ROW PER OBJECTIVE, ONE OBJECTIVE PER ROW.
+(Generate 6-7 objectives — ONE ROW PER OBJECTIVE, ONE OBJECTIVE PER ROW.
 MANDATORY FORMAT — every row must have ALL 5 columns, NO exceptions. Do NOT add extra columns beyond 5.
 | # | Objective (3-7 word title) | Target Metric (measurable KPI) | Justification (names the gap) | Timeframe |
 WRONG (merged objectives — NEVER do this):
@@ -64380,11 +64474,11 @@ WRONG: | 2 | Regulatory Alignment |  |  |
 CORRECT: | 2 | Regulatory Interpretation Alignment | Consistent {fw_short} application prevents rework and satisfies auditors | Medium |)
 
 ### Key Risks:
-| # | Risk | Likelihood | Impact | Mitigation Plan |
-|---|------|------------|--------|-----------------|
-(4 risks — specific to THIS organization's situation. Mitigation must be actionable, not generic. NO empty cells.
-WRONG: | 1 | Implementation Delays | Medium |  |  |
-CORRECT: | 1 | AI Governance Implementation Delays | Medium | High | Establish dedicated PMO with weekly executive reporting and milestone-based resource allocation |)
+| # | Risk | Likelihood | Impact | Mitigation Plan | Owner |
+|---|------|------------|--------|-----------------|-------|
+(6 risks — specific to THIS organization's situation. Mitigation must be actionable, not generic. NO empty cells.
+WRONG: | 1 | Implementation Delays | Medium |  |  |  |
+CORRECT: | 1 | AI Governance Implementation Delays | Medium | High | Establish dedicated PMO with weekly executive reporting and milestone-based resource allocation | PMO Lead |)
 
 ---
 
@@ -64883,7 +64977,14 @@ RAW STRATEGY TO ENHANCE:
             first_line = text.strip().split('\n')[0] if text.strip() else ''
             first_line_lower = first_line.lower()
             
-            # MOST RELIABLE: Match "## N." at the start of the first line
+            # The heading says what the section is; its number alone does not:
+            # an answer that leaves one section out shifts every number after
+            # it, and each section was then filed under the next one's name.
+            _by_title = _section_of_heading(first_line)
+            if _by_title:
+                return _by_title
+            
+            # Otherwise match "## N." at the start of the first line
             import re as _re
             num_match = _re.match(r'^##\s*(\d)\.', first_line_lower)
             if num_match:
@@ -64976,6 +65077,11 @@ RAW STRATEGY TO ENHANCE:
                 gaps_content
             )
             _search_content = gaps_content[:_ws_marker.start()] if _ws_marker else gaps_content
+            # The rows inside a guide are its steps, not further gaps.
+            gaps_content = gaps_content.replace('دليل معالجة الفجوة', 'دليل تنفيذ الفجوة')
+            _search_content = re.split(
+                r'^#{1,4}\s+(?:دليل (?:تنفيذ|معالجة) الفجوة|Gap\s+#?\d+\s+Implementation Guide)',
+                _search_content, maxsplit=1, flags=re.MULTILINE)[0]
             
             # Find gap names from table rows (pattern: | number | gap name | description |)
             gap_pattern = r'\|\s*(\d+)\s*\|\s*([^|]+)\s*\|'
@@ -65855,62 +65961,33 @@ RAW STRATEGY TO ENHANCE:
 
                 return 'default'
             
-            # Generate guidelines
-            if lang_code == 'ar':
-                # ALWAYS regenerate from Python templates — AI produces identical guides for different gap types.
-                # Strip any AI-generated guide sections first, then rebuild from type-specific templates.
-                import re as _re_gap_ar
-                # Remove any AI-generated implementation guide blocks
-                gaps_content = _re_gap_ar.sub(
-                    r'---\s*\n####\s+دليل\s+(?:تنفيذ|معالجة)\s+الفجوة\s+رقم\s+\d+.*?(?=---\s*\n####\s+دليل|$)',
-                    '', gaps_content, flags=_re_gap_ar.DOTALL
-                ).rstrip()
-                
-                guidelines = "\n\n---\n\n### دليل التنفيذ لكل فجوة:\n\n"
-                for num, gap_name in gaps_list:
-                    gap_type = get_gap_type(gap_name)
-                    template = gap_templates_ar.get(gap_type, gap_templates_ar['default'])
-                    
+            # A guide the model wrote for this gap is kept; a template stands in
+            # only where a guide is missing, thin, or a copy of another one.
+            gaps_content, _own_guides = _take_gap_guides(gaps_content)
+            _ar = lang_code == 'ar'
+            guidelines = "\n\n---\n\n" + ("### دليل التنفيذ لكل فجوة:\n\n" if _ar else "")
+            for num, gap_name in gaps_list:
+                if str(num) in _own_guides:
+                    guidelines += _own_guides[str(num)] + "\n\n"
+                    continue
+                gap_type = get_gap_type(gap_name)
+                _templates = gap_templates_ar if _ar else gap_templates_en
+                template = _templates.get(gap_type, _templates['default'])
+                if _ar:
                     guidelines += f"---\n#### دليل تنفيذ الفجوة رقم {num}: {gap_name}\n\n"
                     guidelines += "**الخطوات التفصيلية:**\n"
                     guidelines += "| المرحلة | الخطوة | الوصف | المسؤول | المخرجات |\n"
                     guidelines += "|---------|--------|-------|---------|----------|\n"
-                    for step in template['steps']:
-                        guidelines += f"| {step[0]} | {step[1]} | {step[2]} | {step[3]} | {step[4]} |\n"
-                    guidelines += f"\n**الأدلة المطلوبة للإغلاق:** ☐ {' ☐ '.join(template['evidence'])}\n\n"
-            else:
-                # ALWAYS regenerate from Python templates — AI produces identical guides for different gap types.
-                # Strip any AI-generated guide sections first, then rebuild from type-specific templates.
-                import re as _re_gap
-                # Remove any AI-generated implementation guide blocks
-                gaps_content = _re_gap.sub(
-                    r'---\s*\n####\s+Gap\s+#\d+\s+Implementation\s+Guide.*?(?=---\s*\n####\s+Gap\s+#|\Z)',
-                    '', gaps_content, flags=_re_gap.DOTALL
-                ).rstrip()
-                
-                guidelines = "\n\n---\n\n"
-                for num, gap_name in gaps_list:
-                    # Check if this specific guide already has a TABLE (not just heading)
-                    has_heading = f'Gap #{num} Implementation Guide' in gaps_content
-                    has_table = False
-                    if has_heading:
-                        # Check if there's a table within ~500 chars after the heading
-                        heading_pos = gaps_content.find(f'Gap #{num} Implementation Guide')
-                        chunk = gaps_content[heading_pos:heading_pos+500]
-                        has_table = '| Phase' in chunk or '| Step' in chunk or '|---' in chunk
-                    if has_heading and has_table:
-                        continue
-                    
-                    gap_type = get_gap_type(gap_name)
-                    template = gap_templates_en.get(gap_type, gap_templates_en['default'])
-                    
+                else:
                     guidelines += f"---\n#### Gap #{num} Implementation Guide: {gap_name}\n\n"
                     guidelines += "**Step-by-Step Implementation:**\n"
                     guidelines += "| Phase | Step | Description | Owner | Deliverable |\n"
                     guidelines += "|-------|------|-------------|-------|-------------|\n"
-                    for step in template['steps']:
-                        guidelines += f"| {step[0]} | {step[1]} | {step[2]} | {step[3]} | {step[4]} |\n"
-                    guidelines += f"\n**Evidence Required for Closure:** ☐ {' ☐ '.join(template['evidence'])}\n\n"
+                for step in template['steps']:
+                    guidelines += f"| {step[0]} | {step[1]} | {step[2]} | {step[3]} | {step[4]} |\n"
+                guidelines += ("\n**الأدلة المطلوبة للإغلاق:** ☐ " if _ar
+                               else "\n**Evidence Required for Closure:** ☐ ")
+                guidelines += ' ☐ '.join(template['evidence']) + "\n\n"
             
             return gaps_content + guidelines
         
@@ -66009,6 +66086,7 @@ RAW STRATEGY TO ENHANCE:
                     sections[empty_sections[i]] = extra_part.strip()
                     print(f"DEBUG: Assigned extra part to {empty_sections[i]}", flush=True)
         
+        _renumber_section_headings(sections)
         # Log final section status
         for section_name in section_order:
             content_len = len(sections.get(section_name, ''))
@@ -67275,6 +67353,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                         (['#', 'kpi description', 'target', 'calculation', 'justification', 'timeframe'],
                          ['#', 'وصف المؤشر', 'الهدف', 'طريقة الحساب', 'المبرر', 'الإطار الزمني'],
                          'kpi-summary-v3', 1),
+                        (['#', 'kpi description', 'target value', 'calculation formula', 'rationale', 'timeframe'],
+                         ['#', 'وصف المؤشر', 'القيمة المستهدفة', 'صيغة الاحتساب', 'المبرر', 'الإطار الزمني'],
+                         'kpi-summary-v4', 1),
+                        (['#', 'kpi description', 'type', 'target value', 'calculation formula', 'source', 'frequency', 'owner'],
+                         ['#', 'وصف المؤشر', 'النوع', 'القيمة المستهدفة', 'صيغة الاحتساب', 'مصدر', 'التكرار', 'المالك'],
+                         'kpi-summary-v5', 1),
                     ],
                 ],
                 'confidence': [
@@ -67295,6 +67379,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                         (['#', 'risk', 'likelihood', 'impact', 'mitigation'],
                          ['#', 'الخطر', 'الاحتمالية', 'التأثير', 'المعالجة'],
                          'key-risks-v2', 1),
+                        (['#', 'risk', 'likelihood', 'impact', 'treatment plan'],
+                         ['#', 'الخطر', 'الاحتمالية', 'الأثر', 'خطة التخفيف'],
+                         'key-risks-v3', 1),
+                        (['#', 'risk', 'likelihood', 'impact', 'mitigation plan', 'owner'],
+                         ['#', 'المخاطر', 'الاحتمالية', 'التأثير', 'خطة المعالجة', 'المالك'],
+                         'key-risks-v4', 1),
                     ],
                 ],
             }
@@ -75630,8 +75720,9 @@ The confidence score is based on a comprehensive assessment of the organization'
                                         _gate_ctx.get('maturity')
                                         or locals().get('maturity_lc')
                                         or 'initial'),
-                                    selected_frameworks=locals().get('fw_short')
-                                    or locals().get('selected_frameworks')
+                                    # the names themselves: the one-line text
+                                    # was read as a list of single letters
+                                    selected_frameworks=data.get('frameworks')
                                     or [],
                                     roadmap_horizon_months=18,
                                     backend=_rel31_backend_callables(),
@@ -76950,6 +77041,12 @@ The confidence score is based on a comprehensive assessment of the organization'
                     # the identical canonical payload.
                     _section_order_v = ['vision', 'pillars', 'environment',
                                         'gaps', 'roadmap', 'kpis', 'confidence']
+                    # The compiled document also has its governance and
+                    # traceability sections. Without them the saved text and
+                    # the saved sections disagreed, and the export of an
+                    # Arabic digital-transformation strategy was refused.
+                    if _compiler_first_applied:
+                        _section_order_v += ['governance', 'traceability']
                     _fixed_parts_v = [sections[sk] for sk in _section_order_v
                                       if sections.get(sk) and sections[sk].strip()]
                     if _fixed_parts_v:
@@ -84907,7 +85004,9 @@ def api_generate_docx():
             if _rel3_docx_result is not None:
                 _rel3_export, _rel3_evidence = _rel3_docx_result
                 doc_bytes = _rel3_export.docx_bytes or _rel3_export.bytes_data
-                _rel26_ok = bool(_rel3_evidence.export_return_allowed)
+                # an empty file is a refused export, never a download
+                _rel26_ok = bool(
+                    _rel3_evidence.export_return_allowed and doc_bytes)
                 _rel26_errs = list(_rel3_evidence.blocking_errors)
                 _rel26_gate = _rel3_evidence.gate or {}
                 if _saved_arabic_dt and not _rel26_ok:
@@ -84992,7 +85091,9 @@ def api_generate_docx():
             if _rel3_docx_result is not None:
                 _rel3_export, _rel3_evidence = _rel3_docx_result
                 doc_bytes = _rel3_export.docx_bytes or _rel3_export.bytes_data
-                _rel26_ok = bool(_rel3_evidence.export_return_allowed)
+                # an empty file is a refused export, never a download
+                _rel26_ok = bool(
+                    _rel3_evidence.export_return_allowed and doc_bytes)
                 _rel26_errs = list(_rel3_evidence.blocking_errors)
                 _rel26_gate = _rel3_evidence.gate or {}
                 if _rel31_is_authoritative(domain, lang):
@@ -92339,7 +92440,13 @@ def api_podcast_generate():
         
         # Get domain frameworks for context
         domain_code = DOMAIN_CODES.get(domain, 'cyber')
-        frameworks = DOMAIN_FRAMEWORKS_FLAT.get(domain_code, [])[:10]
+        # The Saudi frameworks and the international standards of the domain;
+        # with the Gulf ones listed too, the dialogue went through them.
+        _by_region = DOMAIN_FRAMEWORKS.get(domain_code, {})
+        _regions = list(_by_region.values())
+        frameworks = (list(_regions[0])[:4] + list(_regions[-1])[:3]
+                      if len(_regions) > 1
+                      else DOMAIN_FRAMEWORKS_FLAT.get(domain_code, [])[:7])
         fw_text = ', '.join(frameworks[:8])
         
         if lang == 'ar':
@@ -93817,6 +93924,78 @@ STRATEGY_SECTION_ORDER = (
     "kpis",
     "confidence",
 )
+
+
+_SECTION_HEADING_WORDS = (
+    ('confidence', ('تقييم الثقة', 'درجة الثقة', 'تقييم الجاهزية', 'confidence')),
+    ('kpis', ('مؤشرات الأداء', 'key performance', 'kpi', 'integrated performance')),
+    ('roadmap', ('خارطة الطريق', 'خارطة التنفيذ', 'roadmap', 'implementation velocity')),
+    ('gaps', ('تحليل الفجوات', 'gap analysis', 'current state assessment')),
+    ('environment', ('البيئة التنظيمية', 'السياق التنظيمي', 'بيئة الأعمال',
+                     'business environment', 'regulatory context',
+                     'regulatory landscape')),
+    ('pillars', ('الركائز', 'strategic pillars', 'three pillars')),
+    ('vision', ('الرؤية', 'vision')),
+)
+
+
+_GAP_GUIDE_HEADING = re.compile(
+    r'^#{3,4}[ \t]+(?:دليل تنفيذ الفجوة(?:[ \t]*رقم)?[ \t]*#?|Gap[ \t]+#?)[ \t]*(\d+)'
+    r'(?:[ \t]+Implementation Guide)?[^\n]*$', re.MULTILINE | re.IGNORECASE)
+
+
+def _take_gap_guides(text):
+    """Split ``text`` into what surrounds the gap guides and the sound guides.
+
+    Returns ``(rest, {number: guide})``. A guide is sound when it holds at
+    least three steps of its own; one that repeats the steps of an earlier
+    guide is left out.
+    """
+    marks = list(_GAP_GUIDE_HEADING.finditer(text or ''))
+    if not marks:
+        return text, {}
+    rest, guides, seen = [text[:marks[0].start()]], {}, set()
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        block = text[m.start():end]
+        # A later heading of the section itself ends the last guide.
+        after = re.search(r'^#{1,3}[ \t]+\S', block[len(m.group(0)):], re.MULTILINE)
+        if after:
+            cut = len(m.group(0)) + after.start()
+            rest.append(block[cut:])
+            block = block[:cut]
+        block = re.sub(r'\n-{3,}\s*$', '', block.rstrip()).rstrip()
+        steps = [re.sub(r'\s+', ' ', ' '.join(row.strip().strip('|').split('|')[1:]))
+                 for row in block.split('\n')
+                 if row.count('|') >= 4 and not re.match(r'^[|\s:-]+$', row)
+                 and re.match(r'^\|(?!\s*(?:الخطوة|المرحلة|Step|Phase|#))', row.strip())]
+        own = [x for x in steps if x not in seen]
+        if len(steps) >= 3 and len(own) * 2 > len(steps) and m.group(1) not in guides:
+            guides[m.group(1)] = block
+            seen.update(steps)
+    return re.sub(r'\n-{3,}\s*$', '', ''.join(rest).rstrip()).rstrip(), guides
+
+
+def _section_of_heading(line):
+    """The strategy section a level-two heading names, or ``None``."""
+    if not re.match(r'^\s*##(?!#)', line or ''):
+        return None
+    low = line.lower()
+    for key, words in _SECTION_HEADING_WORDS:
+        if any(w in low for w in words):
+            return key
+    return None
+
+
+def _renumber_section_headings(sections):
+    """Give each section's own heading the number of its place."""
+    for n, key in enumerate(STRATEGY_SECTION_ORDER, 1):
+        body = sections.get(key)
+        if body and _section_of_heading(body.split('\n', 1)[0]) == key:
+            body = re.sub(r'^\s*##\s*(?:\d+\s*[.)]\s*)?', f'## {n}. ', body, count=1)
+            head, _, tail = body.partition('\n')
+            sections[key] = head.replace('تقييم الجاهزية', 'تقييم الثقة') + '\n' + tail
+    return sections
 
 
 def _assemble_canonical_from_sections(sections_dict, *, apply_formatting=True) -> str:
