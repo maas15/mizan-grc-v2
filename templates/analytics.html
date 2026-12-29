@@ -1065,7 +1065,10 @@ function exportToExcel(type) {
             filename: 'mizan_' + type + '_' + new Date().toISOString().slice(0,10)
         })
     })
-    .then(response => response.blob())
+    .then(response => {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.blob();
+    })
     .then(blob => {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');

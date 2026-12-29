@@ -13210,6 +13210,33 @@ _CYBER_DCC_CAP_LABELS = {
 }
 
 
+def _registry_traceability_matrix(selected_fws_keys, lang, domain_code):
+    """The registry's rows for the selected frameworks, or ``None``.
+
+    For the board-ready sealing step only. These fixed rows used to replace
+    the document's own gaps and initiatives everywhere, and named DCC in a
+    document written for ECC alone.
+    """
+    if not _PRCY28_VERSION_FLAGS.get('rel31'):
+        return None
+    from release_engine.traceability_substance_model import (
+        build_traceability_matrix_rows_from_registry,
+    )
+    from release_engine_v3.domain_codes import normalize_domain_code
+    code = normalize_domain_code(str(domain_code or ''), default='')
+    if not code:
+        return None
+
+    def words(v):
+        return re.sub(r'[^A-Z0-9]+', ' ', str(v).upper()).split()
+    chosen = words(' '.join(str(k) for k in (selected_fws_keys or [])))
+    out = build_traceability_matrix_rows_from_registry(lang=lang, domain=code)
+    for key in ('rows', 'informative_rows'):
+        out[key] = [r for r in out.get(key) or []
+                    if words(r[0]) and words(r[0])[-1] in chosen]
+    return out if out['rows'] else None
+
+
 def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
                                domain_code='cyber'):
     """Build the framework traceability matrix.
@@ -13299,20 +13326,6 @@ def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
                   'Related Gap', 'Initiative / Activity',
                   'Metric', 'Related Risk']
         dash = '—'
-
-    # REL3.3 — domain-gated registry rebuild. Never call the substance
-    # builder without an explicit domain (blank fails closed; cyber
-    # default here is only when the caller already resolved cyber).
-    if _PRCY28_VERSION_FLAGS.get('rel31') and (domain_code or '').strip():
-        from release_engine.traceability_substance_model import (
-            build_traceability_matrix_rows_from_registry,
-        )
-        from release_engine_v3.domain_codes import normalize_domain_code
-        _trace_dcode = normalize_domain_code(
-            str(domain_code or ''), default='')
-        if _trace_dcode:
-            return build_traceability_matrix_rows_from_registry(
-                lang=lang, domain=_trace_dcode)
 
     rows = []
     fws_with_caps = []
@@ -14555,6 +14568,31 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
                   f'{_gov_reg_err}', flush=True)
     traceability     = _build_traceability_matrix(
         content_sections, fws_keys, lang_n, domain_code=_domain_code)
+    if lang_n == 'ar' and _domain_code == 'cyber':
+        # ``document_gap_links.trace_tables`` ties these rows to the gaps of
+        # the document; a framework the registry has no rows for keeps the
+        # rows read from the document.
+        _reg_trace = _registry_traceability_matrix(fws_keys, 'ar', 'cyber')
+        if _reg_trace:
+            _reg_words = {str(r[0]).split()[-1] for r in _reg_trace['rows']}
+            for _k in ('rows', 'informative_rows'):
+                _reg_trace[_k] = list(_reg_trace.get(_k) or []) + [
+                    r for r in traceability.get(_k) or []
+                    if not _reg_words & set(re.findall(r'[A-Z]+', str(r[0])))
+                    and '—' not in (r[2], r[3])
+                    and not str(r[3]).startswith('المرحلة')]
+            traceability = _reg_trace
+    elif lang_n == 'ar' and _domain_code in (
+            'data', 'ai', 'erm', 'global', 'dt'):
+        try:
+            from release_engine_v3.document_traceability import (
+                matrix_from_document,
+            )
+            traceability = matrix_from_document(
+                traceability, content_sections, _domain_code)
+        except Exception as _dt_err:  # noqa: BLE001
+            print(f'[EXPORT-DIAG] document_traceability_skipped: {_dt_err}',
+                  flush=True)
     appendices       = _build_appendices_block(
         _scope_fws, lang_n, content_sections=content_sections,
         domain_code=_domain_code)
@@ -17657,7 +17695,8 @@ def calculate_compliance_score(user_id):
         rows = conn.execute(f'SELECT DISTINCT domain FROM {table} WHERE user_id = ?', (user_id,)).fetchall()
         for row in rows:
             if row['domain']:
-                domains_covered.add(row['domain'])
+                # one domain, whichever language its name was saved in
+                domains_covered.add(domain_display_name(row['domain'], 'en'))
     
     
     # Calculate score (weighted)
@@ -17969,7 +18008,7 @@ def calculate_maturity_levels(user_id):
         rows = conn.execute(f'SELECT DISTINCT domain FROM {table} WHERE user_id = ?', (user_id,)).fetchall()
         for row in rows:
             if row['domain']:
-                domains.add(row['domain'])
+                domains.add(domain_display_name(row['domain'], 'en'))
     
     
     # Calculate maturity (1-5 scale)
@@ -17983,7 +18022,7 @@ def calculate_maturity_levels(user_id):
     compliance = min(1 + ((policies + audits) * 0.3), 5)
     
     # Technology: based on domain coverage (Cyber, AI, DT)
-    tech_domains = len([d for d in domains if any(x in d for x in ['Cyber', 'AI', 'Digital', 'سيبراني', 'ذكاء', 'رقمي'])])
+    tech_domains = len([d for d in domains if any(x in d for x in ['Cyber', 'Artificial Intelligence', 'Digital'])])
     technology = min(1 + (tech_domains * 1.3), 5)
     
     # Process: overall completeness
@@ -41275,9 +41314,12 @@ def _prcy87_build_acceptance_snapshot(
         secs.get('kpis', '') or '', lang_n)[1]
     trace_rows = []
     try:
-        trace_rows = _build_traceability_matrix(
-            secs, selected_frameworks or [], lang_n, domain_code='cyber').get(
-            'rows') or []
+        trace_rows = (
+            _registry_traceability_matrix(
+                selected_frameworks, lang_n, 'cyber')
+            or _build_traceability_matrix(
+                secs, selected_frameworks or [], lang_n,
+                domain_code='cyber')).get('rows') or []
         trace_rows, tr_diag = _prcy87_polish_traceability_rows(
             trace_rows, lang_n)
     except Exception as _te:  # noqa: BLE001
@@ -41381,8 +41423,10 @@ def _prcy87_executive_strategy_quality_polish(
         agg['kpi'] = kpi_diag
 
     try:
-        trace = _build_traceability_matrix(
-            sections, fws, lang_n, domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(fws, lang_n, 'cyber')
+            or _build_traceability_matrix(
+                sections, fws, lang_n, domain_code='cyber'))
         polished_rows, tr_diag = _prcy87_polish_traceability_rows(
             trace.get('rows') or [], lang_n)
         trace['rows'] = polished_rows
@@ -48665,9 +48709,11 @@ def _prcy68_validate_traceability_dcc_mapping(
     if not _prcy68_dcc_selected(selected_frameworks):
         return True
     try:
-        trace = _build_traceability_matrix(
-            sections or {}, selected_frameworks, lang,
-            domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(selected_frameworks, lang, 'cyber')
+            or _build_traceability_matrix(
+                sections or {}, selected_frameworks, lang,
+                domain_code='cyber'))
     except Exception:  # noqa: BLE001
         return True
     for r in (trace or {}).get('rows') or []:
@@ -49127,9 +49173,11 @@ def _prcy70_traceability_invalid_cells(sections, selected_frameworks, lang='ar')
     if not _prcy68_dcc_selected(selected_frameworks):
         return []
     try:
-        trace = _build_traceability_matrix(
-            sections or {}, selected_frameworks, lang,
-            domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(selected_frameworks, lang, 'cyber')
+            or _build_traceability_matrix(
+                sections or {}, selected_frameworks, lang,
+                domain_code='cyber'))
     except Exception:  # noqa: BLE001
         return []
     invalid = []
@@ -91686,7 +91734,12 @@ def set_language(lang):
 # EXCEL EXPORT
 # ============================================================================
 
+_EXCEL_SCORE_NOTE = (
+    'The score follows the number of documents produced on the platform. It is '
+    'not a measurement of compliance with a framework.')
 _EXCEL_AR = {
+    _EXCEL_SCORE_NOTE: ('تتبع الدرجة عدد الوثائق المنتَجة على المنصة، وليست '
+                        'قياساً للامتثال لإطار معيّن.'),
     'Analytics Summary': 'ملخص التحليلات', 'Risk Register': 'سجل المخاطر',
     'Document Inventory': 'قائمة الوثائق',
     'COMPLIANCE SCORE SUMMARY': 'ملخص درجة الامتثال',
@@ -91706,7 +91759,7 @@ _EXCEL_AR = {
     'Threat': 'التهديد', 'Risk Level': 'مستوى الخطر', 'Date': 'التاريخ',
     'Type': 'النوع', 'Title/Name': 'العنوان', 'Language': 'اللغة',
     'Created': 'تاريخ الإنشاء', 'Strategy': 'استراتيجية', 'Policy': 'سياسة',
-    'Audit': 'تدقيق', 'ar': 'العربية', 'en': 'الإنجليزية',
+    'Audit': 'تدقيق', 'Procedure': 'إجراء', 'Risk Analysis': 'تحليل مخاطر', 'ar': 'العربية', 'en': 'الإنجليزية',
     'LOW': 'منخفض', 'MEDIUM': 'متوسط', 'HIGH': 'عالٍ', 'CRITICAL': 'حرج',
 }
 
@@ -91776,12 +91829,15 @@ def api_generate_excel():
                     cell.border = thin_border
             
                 metrics = [
-                    ('Overall Score', f"{compliance['score']}%", '80%', 'Good' if compliance['score'] >= 60 else 'Needs Improvement'),
-                    ('Strategies', compliance['strategies'], '5', '✓' if compliance['strategies'] >= 3 else '✗'),
-                    ('Policies', compliance['policies'], '10', '✓' if compliance['policies'] >= 5 else '✗'),
-                    ('Audits', compliance['audits'], '5', '✓' if compliance['audits'] >= 3 else '✗'),
-                    ('Risk Assessments', compliance['risks'], '10', '✓' if compliance['risks'] >= 5 else '✗'),
-                    ('Domains Covered', compliance['domains_covered'], '5', '✓' if compliance['domains_covered'] >= 3 else '✗'),
+                    ('Overall Score', f"{compliance['score']}%", '80%', 'Good' if compliance['score'] >= 80 else 'Needs Improvement'),
+                ] + [
+                    # the counts at which the score gives full marks
+                    (name, compliance[key], target,
+                     '✓' if compliance[key] >= target else '✗')
+                    for name, key, target in (
+                        ('Strategies', 'strategies', 6), ('Policies', 'policies', 10),
+                        ('Audits', 'audits', 6), ('Risk Assessments', 'risks', 10),
+                        ('Domains Covered', 'domains_covered', 5))
                 ]
             
                 for row, (metric, value, target, status) in enumerate(metrics, 4):
@@ -91790,6 +91846,11 @@ def api_generate_excel():
                     ws.cell(row=row, column=3, value=target).border = thin_border
                     ws.cell(row=row, column=4, value=status).border = thin_border
             
+                ws['A10'] = _EXCEL_SCORE_NOTE
+                ws.merge_cells('A10:D10')
+                ws.row_dimensions[10].height = 45
+                ws['A10'].alignment = cell_alignment
+
                 # Maturity Section
                 ws['A12'] = 'MATURITY RADAR SCORES'
                 ws['A12'].font = Font(bold=True, size=14, color="1D2B4F")
@@ -91882,21 +91943,24 @@ def api_generate_excel():
                 row = 2
             
                 # Strategies
-                strategies = conn.execute('SELECT domain, org_name, language, created_at FROM strategies WHERE user_id = ?', (user_id,)).fetchall()
+                strategies = conn.execute('SELECT domain, org_name, document_title, language, created_at FROM strategies WHERE user_id = ?', (user_id,)).fetchall()
                 for s in strategies:
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
                     ws.cell(row=row, column=2, value='Strategy').border = thin_border
                     ws.cell(row=row, column=3, value=s['domain']).border = thin_border
-                    ws.cell(row=row, column=4, value=s['org_name']).border = thin_border
+                    ws.cell(row=row, column=4, value=' — '.join(x for x in (
+                        s['document_title'] or strategy_document_title(
+                            s['domain'] or '', s['language'] or 'en'),
+                        s['org_name']) if x)).border = thin_border
                     ws.cell(row=row, column=5, value=s['language']).border = thin_border
                     ws.cell(row=row, column=6, value=s['created_at'][:10] if s['created_at'] else '').border = thin_border
                     row += 1
             
                 # Policies
-                policies = conn.execute('SELECT domain, policy_name, language, created_at FROM policies WHERE user_id = ?', (user_id,)).fetchall()
+                policies = conn.execute('SELECT domain, policy_name, language, created_at, COALESCE(is_procedure, 0) AS is_procedure FROM policies WHERE user_id = ?', (user_id,)).fetchall()
                 for p in policies:
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
-                    ws.cell(row=row, column=2, value='Policy').border = thin_border
+                    ws.cell(row=row, column=2, value='Procedure' if p['is_procedure'] else 'Policy').border = thin_border
                     ws.cell(row=row, column=3, value=p['domain']).border = thin_border
                     ws.cell(row=row, column=4, value=p['policy_name']).border = thin_border
                     ws.cell(row=row, column=5, value=p['language']).border = thin_border
@@ -91913,10 +91977,20 @@ def api_generate_excel():
                     ws.cell(row=row, column=5, value=a['language']).border = thin_border
                     ws.cell(row=row, column=6, value=a['created_at'][:10] if a['created_at'] else '').border = thin_border
                     row += 1
-            
-            
+
+                # Risk analyses
+                for k in conn.execute(
+                        'SELECT domain, asset_name, language, created_at '
+                        'FROM risks WHERE user_id = ?', (user_id,)).fetchall():
+                    for col, value in enumerate((
+                            row - 1, 'Risk Analysis', k['domain'],
+                            k['asset_name'], k['language'],
+                            (k['created_at'] or '')[:10]), 1):
+                        ws.cell(row=row, column=col, value=value).border = thin_border
+                    row += 1
+
                 ws.column_dimensions['A'].width = 5
-                ws.column_dimensions['B'].width = 12
+                ws.column_dimensions['B'].width = 16
                 ws.column_dimensions['C'].width = 20
                 ws.column_dimensions['D'].width = 35
                 ws.column_dimensions['E'].width = 10

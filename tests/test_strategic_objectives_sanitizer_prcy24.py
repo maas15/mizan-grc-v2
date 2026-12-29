@@ -210,7 +210,7 @@ class StrategicObjectivesSanitizerTests(unittest.TestCase):
         }
         _quality_ok, issues = _APP._audit_doc_quality(
             sections, 'technical', 'en', generation_mode='drafting')
-        self.assertIn('strategic_objectives_incomplete_row', issues)
+        self.assertIn('strategic_objectives_incomplete_row:1', issues)
 
     @_skip_if_no_app
     def test_audit_passes_after_sanitizing_blank_rows(self):

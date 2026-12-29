@@ -263,14 +263,14 @@ class Rel25RepairTests(unittest.TestCase):
     def test_weak_target_repaired(self):
         sections = _live_rel25_defect_sections()
         out = repair_sections_for_rendered_evidence(
-            sections, lang='ar', backend=_backend())
+            sections, lang='ar', domain='cyber', backend=_backend())
         self.assertNotIn('تحقيق ≥ 90% لـ', out['vision'])
         self.assertIn('IAM/PAM/MFA', out['vision'])
 
     def test_kpi_repaired(self):
         sections = _live_rel25_defect_sections()
         out = repair_sections_for_rendered_evidence(
-            sections, lang='ar', backend=_backend())
+            sections, lang='ar', domain='cyber', backend=_backend())
         self.assertNotIn('نسبة الترقيع الأمني خارج SLA', out['kpis'])
         self.assertNotIn('عدد حوادث تسرب البيانات (DLP)', out['kpis'])
         self.assertNotIn(
@@ -279,7 +279,7 @@ class Rel25RepairTests(unittest.TestCase):
     def test_risk_repaired(self):
         sections = _live_rel25_defect_sections()
         out = repair_sections_for_rendered_evidence(
-            sections, lang='ar', backend=_backend())
+            sections, lang='ar', domain='cyber', backend=_backend())
         self.assertNotRegex(
             out['confidence'],
             r'\|\s*[^|]+\s*\|\s*[^|]+\s*\|\s*[^|]+\s*\|\s*—\s*\|')
@@ -287,7 +287,7 @@ class Rel25RepairTests(unittest.TestCase):
     def test_traceability_repaired(self):
         sections = _live_rel25_defect_sections()
         out = repair_sections_for_rendered_evidence(
-            sections, lang='ar', backend=_backend())
+            sections, lang='ar', domain='cyber', backend=_backend())
         self.assertIn('غياب فريق الاستجابة للحوادث CSIRT',
                       out['traceability'])
         self.assertNotIn('عدم وجود مركز عمليات أمنية', out['traceability'])
@@ -295,7 +295,7 @@ class Rel25RepairTests(unittest.TestCase):
     def test_arabic_residue_repaired(self):
         sections = _live_rel25_defect_sections()
         out = repair_sections_for_rendered_evidence(
-            sections, lang='ar', backend=_backend())
+            sections, lang='ar', domain='cyber', backend=_backend())
         self.assertNotIn('لل معالجة', out['environment'])
 
 

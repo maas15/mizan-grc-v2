@@ -196,3 +196,26 @@ def test_excel_is_arabic_and_keeps_user_text(client):
         assert ws.sheet_view.rightToLeft
         assert re.search('[\u0600-\u06ff]', str(ws['A1'].value) + str(ws['B1'].value))
     assert [c.value for c in ws[2]][1:5] == ['إدارة البيانات', 'Audit', threat, 'عالٍ']
+
+
+def test_inventory_lists_every_type_and_counts_a_domain_once(client):
+    from openpyxl import load_workbook
+    with A.app.app_context():
+        db = A.get_db()
+        for name, domain, flag in (('سياسة', 'Cyber Security', 0),
+                                   ('إجراء النسخ', 'الأمن السيبراني', 1)):
+            db.execute('INSERT INTO policies(user_id, domain, policy_name, '
+                       'content, language, is_procedure) VALUES(?,?,?,?,?,?)',
+                       (client.uid, domain, name, 'x', 'ar', flag))
+        db.execute('INSERT INTO risks(user_id, domain, asset_name, threat,'
+                   ' risk_level, language) VALUES(?,?,?,?,?,?)',
+                   (client.uid, 'Cyber Security', 'بوابة', 'x', 'HIGH', 'ar'))
+        db.commit()
+        assert A.calculate_compliance_score(client.uid)['domains_covered'] == 1
+    ws = load_workbook(io.BytesIO(client.send(
+        '/api/generate-excel', {'type': 'documents'}).data)).active
+    assert [r[1].value for r in ws.iter_rows(min_row=2)] == [
+        'سياسة', 'إجراء', 'تحليل مخاطر']
+    ws = load_workbook(io.BytesIO(client.send(
+        '/api/generate-excel', {'type': 'analytics'}).data)).active
+    assert 'وليست' in ws['A10'].value and ws['A12'].value == 'درجات النضج'

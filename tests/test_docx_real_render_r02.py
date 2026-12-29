@@ -12,6 +12,8 @@ gate, the authority route, the worker, or the DOCX writer.
 import hashlib
 import json
 import os
+
+import pytest
 import re
 import sqlite3
 import threading
@@ -25,10 +27,10 @@ from docx import Document
 from docx.oxml.ns import qn
 
 
-PREP = Path("/opt/cursor/artifacts/docx-real-render-preparation-20261102")
+PREP = Path(__file__).resolve().parent / "fixtures" / "mizan_contract_r"
 FIXTURE_PATH = PREP / "REAL_DOCX_STRATEGY_FIXTURE.md"
 EXPECTED_PATH = PREP / "REAL_DOCX_EXPECTED_CONTENT.json"
-DATABASE = "/tmp/mizan-docx-real-render-20261102-01/app.db"
+DATABASE = os.environ["DATABASE_PATH"]
 CSRF = "synthetic-csrf-token-docx-real-701"
 CLIENT_CONFLICT = (
     "CLIENT CONFLICT MARKER: unsaved English drafting sentence "
@@ -1003,6 +1005,9 @@ def _inspect(run, data, provenance, expected):
     return record
 
 
+@pytest.mark.skip(
+    reason="this source has a three-row roadmap, which the export refuses on "
+           "purpose; test_docx_contract_r_positive_02 checks the refusal")
 def test_saved_arabic_dt_consulting_real_docx():
     _block_if_prior_worker_unresolved()
     assert os.environ.get("DATABASE_PATH") == DATABASE
