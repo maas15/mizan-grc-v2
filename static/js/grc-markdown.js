@@ -60,6 +60,9 @@ function grcPlainMarkdownToHTML(md){
   closeList();
   return html;
 }
+/* Name used by the training results and the policy library, which showed raw
+   Markdown because nothing defined it. */
+if(typeof window!=='undefined')window.renderGRCMarkdown=grcPlainMarkdownToHTML;
 function grcMarkdownToHTML(md){
   if(!md)return '';
 

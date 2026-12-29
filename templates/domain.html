@@ -2168,6 +2168,11 @@ try{
 }catch(ex){Toast.error(isRtl?'خطأ':'Error: '+ex.message);hideLoading();}
 });
 
+/* Generation stopped before the end of the document: say so. */
+function warnIfIncomplete(res){
+  var bad=((res&&res.validation_issues)||[]).filter(function(x){return /غير مكتملة|incomplete:/.test(String(x));});
+  if(bad.length)Toast.error(bad[0]);
+}
 /* Policy Form */
 document.getElementById('policy-form').addEventListener('submit',async function(e){
   e.preventDefault();
@@ -2238,14 +2243,14 @@ document.getElementById('policy-form').addEventListener('submit',async function(
         headers:{'Content-Type':'application/json'},body:JSON.stringify(_payload)});
       if(!checkSession(res)){hideLoading();return;}
       var result=await res.json();
-      if(result.success){_renderPolicy(result.content,result.policy_id,_payload.language);}
+      if(result.success){_renderPolicy(result.content,result.policy_id,_payload.language);warnIfIncomplete(result);}
       else{Toast.error(result.error||(isRtl?'فشل':'Failed'));hideLoading();}
       return;
     }
 
     console.log('[POLICY] task started — tid='+startData.task_id);
     var _ptid=startData.task_id;
-    var _ptries=0;var _pmaxTries=80;/* 4 min (80×3 s) */
+    var _ptries=0;var _pmaxTries=240;/* 12 min: a long document needs several answers */
     var _pgraceLeft=10;
 
     function _pollPolicy(){
@@ -2282,7 +2287,7 @@ document.getElementById('policy-form').addEventListener('submit',async function(
         if(s.status==='done'){
           var r=s.result||{};
           if(r.success&&r.content){
-            _renderPolicy(r.content,r.policy_id,r.language||_payload.language);
+            _renderPolicy(r.content,r.policy_id,r.language||_payload.language);warnIfIncomplete(r);
           }else{
             Toast.error(r.error||(isRtl?'فشل إنشاء السياسة':'Policy generation failed'));
             hideLoading();
@@ -2352,14 +2357,14 @@ document.getElementById('audit-form').addEventListener('submit',async function(e
       var res=await fetch('/api/generate-audit',{method:'POST',body:fd});
       if(!checkSession(res)){hideLoading();return;}
       var result=await res.json();
-      if(result.success){_renderAudit(result.content,result.audit_id);}
+      if(result.success){_renderAudit(result.content,result.audit_id);warnIfIncomplete(result);}
       else{Toast.error(result.error||(isRtl?'فشل':'Failed'));hideLoading();}
       return;
     }
 
     console.log('[AUDIT] task started — tid='+startData.task_id);
     var _atid=startData.task_id;
-    var _atries=0;var _amaxTries=80;var _agraceLeft=10;
+    var _atries=0;var _amaxTries=240;var _agraceLeft=10;
 
     function _pollAudit(){
       _atries++;
@@ -2387,7 +2392,7 @@ document.getElementById('audit-form').addEventListener('submit',async function(e
         if(!s){setTimeout(_pollAudit,3000);return;}
         if(s.status==='done'){
           var r=s.result||{};
-          if(r.success&&r.content){_renderAudit(r.content,r.audit_id,r.language);}
+          if(r.success&&r.content){_renderAudit(r.content,r.audit_id,r.language);warnIfIncomplete(r);}
           else{Toast.error(r.error||(isRtl?'فشل':'Failed'));hideLoading();}
         }else if(s.status==='error'){
           Toast.error((isRtl?'خطأ: ':'Error: ')+(s.error||'Unknown'));hideLoading();
@@ -2459,14 +2464,14 @@ document.getElementById('risk-form').addEventListener('submit',async function(e)
         headers:{'Content-Type':'application/json'},body:JSON.stringify(_riskPayload)});
       if(!checkSession(res)){hideLoading();return;}
       var result=await res.json();
-      if(result.success){_renderRisk(result.analysis,result.risk_id,result.risk_level,_riskPayload.language,result.pipe_register_id);}
+      if(result.success){_renderRisk(result.analysis,result.risk_id,result.risk_level,_riskPayload.language,result.pipe_register_id);warnIfIncomplete(result);}
       else{Toast.error(result.error||(isRtl?'فشل':'Failed'));hideLoading();}
       return;
     }
 
     console.log('[RISK] task started — tid='+startData.task_id);
     var _rtid=startData.task_id;
-    var _rtries=0;var _rmaxTries=60;var _rgraceLeft=8;
+    var _rtries=0;var _rmaxTries=240;var _rgraceLeft=8;
 
     function _pollRisk(){
       _rtries++;
@@ -2494,7 +2499,7 @@ document.getElementById('risk-form').addEventListener('submit',async function(e)
         if(!s){setTimeout(_pollRisk,3000);return;}
         if(s.status==='done'){
           var r=s.result||{};
-          if(r.success&&r.analysis){_renderRisk(r.analysis,r.risk_id,r.risk_level,r.language||_riskPayload.language,r.pipe_register_id);}
+          if(r.success&&r.analysis){_renderRisk(r.analysis,r.risk_id,r.risk_level,r.language||_riskPayload.language,r.pipe_register_id);warnIfIncomplete(r);}
           else{Toast.error(r.error||(isRtl?'فشل':'Failed'));hideLoading();}
         }else if(s.status==='error'){
           Toast.error((isRtl?'خطأ: ':'Error: ')+(s.error||'Unknown'));hideLoading();
@@ -2727,14 +2732,14 @@ function closeReviewModal(){
     if(m) m.classList.add('hidden');
   }catch(e){}
 }
-async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review,true);document.getElementById('policy-review-content').innerHTML=grcPlainMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(isRtl?'فشل':'Failed')}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
+async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review,true);document.getElementById('policy-review-content').innerHTML=grcPlainMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
 let lastPolicyReview='';
 
-async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No policy');return}var rc=document.getElementById('policy-review-content').innerText||lastPolicyReview;if(!rc)return;showLoading();try{var res=await fetch('/api/modify-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_content:currentPolicyContent.substring(0,6000),review_content:rc.substring(0,3000),framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var sd=await res.json();if(!sd.success||!sd.task_id){Toast.error(sd.error||'Failed');hideLoading();return}var tid=sd.task_id,att=0;var poll=setInterval(async function(){att++;try{var pr=await fetch('/api/task-status/'+tid);var pd=await pr.json();if(pd.status==='done'){clearInterval(poll);policyData=pd.modified_policy;currentPolicyContent=pd.modified_policy;document.getElementById('policy-content').innerHTML=grcPlainMarkdownToHTML(pd.modified_policy);document.getElementById('policy-review-output').classList.add('hidden');Toast.success(isRtl?'تم التعديل':'Modified');hideLoading()}else if(pd.status==='error'){clearInterval(poll);Toast.error(pd.error||'Failed');hideLoading()}else if(att>=60){clearInterval(poll);Toast.error('Timeout');hideLoading()}}catch(e){if(att>=60){clearInterval(poll);hideLoading()}}},3000)}catch(e){Toast.error('Error');hideLoading()}}
+async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No policy');return}var rc=lastPolicyReview||document.getElementById('policy-review-content').innerText;if(!rc)return;showLoading();try{var res=await fetch('/api/modify-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_id:window._lastPolicyId||null,policy_content:currentPolicyContent,review_content:lastPolicyReview||rc,framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var sd=await res.json();if(!sd.success||!sd.task_id){Toast.error(sd.error||'Failed');hideLoading();return}var tid=sd.task_id,att=0;var poll=setInterval(async function(){att++;try{var pr=await fetch('/api/task-status/'+tid);var pd=await pr.json();if(pd.status==='done'){clearInterval(poll);policyData=pd.modified_policy;currentPolicyContent=pd.modified_policy;document.getElementById('policy-content').innerHTML=grcPlainMarkdownToHTML(pd.modified_policy);wrapOutputTables(document.getElementById('policy-content'));document.getElementById('policy-review-output').classList.add('hidden');Toast.success(isRtl?'تم التعديل':'Modified');hideLoading()}else if(pd.status==='error'){clearInterval(poll);Toast.error(pd.error||'Failed');hideLoading()}else if(att>=240){clearInterval(poll);Toast.error('Timeout');hideLoading()}}catch(e){if(att>=240){clearInterval(poll);hideLoading()}}},3000)}catch(e){Toast.error('Error');hideLoading()}}
 
 function openRemediationModal(){document.getElementById('remediation-modal').classList.remove('hidden')}
 function closeRemediationModal(){document.getElementById('remediation-modal').classList.add('hidden')}
-async function generateRemediationPlan(){var g=document.getElementById('gaps-input').value.trim();if(!g)return;var gaps=g.split('\n').filter(function(x){return x.trim()});showLoading();try{var res=await fetch('/api/gap-remediation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gaps:gaps,domain:currentDomain,framework:'ISO 27001',language:lang})});var data=await res.json();if(data.success){document.getElementById('remediation-content').innerHTML=grcPlainMarkdownToHTML(cleanAILeaks(data.remediation_plan,true));document.getElementById('remediation-output').classList.remove('hidden')}}catch(e){}hideLoading()}
+async function generateRemediationPlan(){var g=document.getElementById('gaps-input').value.trim();if(!g)return;var gaps=g.split('\n').filter(function(x){return x.trim()});showLoading();try{var res=await fetch('/api/gap-remediation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gaps:gaps,domain:currentDomain,framework:document.getElementById('policy-framework-select').value||'',language:lang})});var data=await res.json();if(data.success){document.getElementById('remediation-content').innerHTML=grcPlainMarkdownToHTML(cleanAILeaks(data.remediation_plan,true));document.getElementById('remediation-output').classList.remove('hidden')}}catch(e){}hideLoading()}
 
 /* Risk Register (all domains) */
 let riskRegisterData=[];
@@ -2757,7 +2762,7 @@ function toggleHeatMap(){var el=document.getElementById('risk-heatmap');el.class
 
 function renderHeatMap(){var grid=document.getElementById('heatmap-grid');var labels=isRtl?['كارثي','كبير','متوسط','طفيف','ضئيل']:['Catastrophic','Major','Moderate','Minor','Insignificant'];while(grid.children.length>6)grid.removeChild(grid.lastChild);for(var impact=5;impact>=1;impact--){var lb=document.createElement('div');lb.style.cssText='padding:8px;font-weight:600;text-align:center;font-size:.75rem;display:flex;align-items:center;justify-content:center';lb.textContent=labels[5-impact];grid.appendChild(lb);for(var lk=1;lk<=5;lk++){var score=impact*lk;var rl=getRiskLevel(score);var cnt=riskRegisterData.filter(function(r){return r.likelihood==lk&&r.impact==impact}).length;var cell=document.createElement('div');cell.style.cssText='background:'+rl.color+'22;border:2px solid '+rl.color+'44;border-radius:6px;padding:8px 4px;text-align:center;min-height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center';cell.innerHTML='<span style="font-size:.7rem;color:#888">'+score+'</span>'+(cnt?'<span style="background:'+rl.color+';color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.75rem;margin-top:2px">'+cnt+'</span>':'');grid.appendChild(cell)}}}
 
-async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcPlainMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}}catch(e){}hideLoading()}
+async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcPlainMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ في الاتصال':'Connection error')}hideLoading()}
 let riskAppetiteContent='';
 function downloadRiskAppetite(fmt){
   if(!riskAppetiteContent) return;
@@ -2811,11 +2816,11 @@ document.getElementById('procedure-list-loading').classList.add('hidden');
 if(data.success&&data.procedures&&data.procedures.length>0){
 document.getElementById('procedure-list-title').innerHTML='<i class="fas fa-list-check"></i> '+(isRtl?'\u0627\u0644\u0625\u062c\u0631\u0627\u0621\u0627\u062a \u0627\u0644\u0625\u0644\u0632\u0627\u0645\u064a\u0629 \u0644\u0640 ':'Mandatory Procedures for ')+fw;
 document.getElementById('procedure-list-count').textContent=data.procedures.length+(isRtl?' \u0625\u062c\u0631\u0627\u0621':' procedures');
+window._procList=data.procedures;
 var grid=document.getElementById('procedure-list-grid');
 var html='';
 data.procedures.forEach(function(proc,idx){
-var safeTitle=proc.title.replace(/'/g,"\\'").replace(/"/g,'&quot;');
-html+='<div style="background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);cursor:pointer;transition:all .3s" onmouseenter="this.style.borderColor=\'var(--primary)\';this.style.transform=\'translateY(-2px)\'" onmouseleave="this.style.borderColor=\'var(--border-color)\';this.style.transform=\'none\'" onclick="generateProcedure(\''+safeTitle+'\')"><div style="display:flex;align-items:flex-start;gap:1rem"><div style="width:36px;height:36px;border-radius:8px;background:linear-gradient(135deg,var(--primary),var(--secondary));display:flex;align-items:center;justify-content:center;flex-shrink:0;color:#fff;font-size:.85rem;font-weight:700">'+(idx+1)+'</div><div style="flex:1;min-width:0"><h4 style="margin:0 0 .3rem;font-size:.93rem">'+proc.title+'</h4><p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.4">'+proc.description+'</p></div><i class="fas fa-chevron-'+(isRtl?'left':'right')+'" style="color:var(--text-secondary);margin-top:0.3rem"></i></div></div>';
+html+='<div style="background:var(--bg-elevated);border-radius:var(--radius-md);padding:1.2rem;border:1px solid var(--border-color);cursor:pointer;transition:all .3s" onmouseenter="this.style.borderColor=\'var(--primary)\';this.style.transform=\'translateY(-2px)\'" onmouseleave="this.style.borderColor=\'var(--border-color)\';this.style.transform=\'none\'" onclick="generateProcedure('+idx+')"><div style="display:flex;align-items:flex-start;gap:1rem"><div style="width:36px;height:36px;border-radius:8px;background:linear-gradient(135deg,var(--primary),var(--secondary));display:flex;align-items:center;justify-content:center;flex-shrink:0;color:#fff;font-size:.85rem;font-weight:700">'+(idx+1)+'</div><div style="flex:1;min-width:0"><h4 style="margin:0 0 .3rem;font-size:.93rem">'+_escHtml(proc.title)+'</h4><p style="margin:0;font-size:.82rem;color:var(--text-secondary);line-height:1.4">'+proc.description+'</p></div><i class="fas fa-chevron-'+(isRtl?'left':'right')+'" style="color:var(--text-secondary);margin-top:0.3rem"></i></div></div>';
 });
 grid.innerHTML=html;
 document.getElementById('procedure-list-area').classList.remove('hidden');
@@ -2824,23 +2829,38 @@ Toast.success(data.procedures.length+(isRtl?' \u0625\u062c\u0631\u0627\u0621 \u0
 }catch(e){document.getElementById('procedure-list-loading').classList.add('hidden');Toast.error(isRtl?'\u062e\u0637\u0623 \u0641\u064a \u0627\u0644\u0627\u062a\u0635\u0627\u0644':'Connection error')}
 }
 
-async function generateProcedure(name){
+/* Runs in the background like the other documents: a complete procedure takes
+   longer than one web request may last. */
+async function generateProcedure(idx){
+var proc=(window._procList||[])[idx];if(!proc)return;
 showProgress('procedure');
 try{
-var res=await fetch('/api/generate-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({domain:currentDomain,language:lang,policy_name:name,framework:selectedProcFramework,is_procedure:true})});
+var res=await fetch('/api/generate-policy-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({domain:currentDomain,language:lang,policy_name:proc.title,description:proc.description||'',framework:selectedProcFramework,is_procedure:true})});
 if(!checkSession(res)){hideLoading();return}
-var result=await res.json();
+var start=await res.json();
+if(!start.task_id){Toast.error(start.error||'Failed');hideLoading();return}
+var result=null;
+for(var t=0;t<240&&!result;t++){
+  await new Promise(function(ok){setTimeout(ok,3000)});
+  try{
+    var sr=await fetch('/api/policy-status/'+start.task_id);
+    var st=await sr.json();
+    if(st.status==='done')result=st.result||{};
+    else if(st.status==='error')result={success:false,error:st.error};
+  }catch(_net){/* a dropped poll is retried */}
+}
+if(!result)result={success:false,error:isRtl?'انتهت مهلة الإنشاء. تحقق من مستنداتي.':'Generation timed out. Check My Documents.'};
 if(result.success){
 procedureData=cleanAILeaks(result.content,true);
 currentProcedureContent=procedureData;
 if(result.policy_id)window._lastProcedureId=result.policy_id;
-document.getElementById('procedure-title').textContent=name;
+document.getElementById('procedure-title').textContent=proc.title;
 document.getElementById('procedure-content').innerHTML=enhanceProcedureContent(grcPlainMarkdownToHTML(procedureData));wrapOutputTables(document.getElementById('procedure-content'));
 document.getElementById('procedure-output').classList.remove('hidden');
 document.getElementById('procedure-output').scrollIntoView({behavior:'smooth',block:'start'});
-Toast.success(isRtl?'\u062a\u0645 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0625\u062c\u0631\u0627\u0621':'Procedure generated');refreshUsageCounts();
+Toast.success(isRtl?'تم إنشاء الإجراء':'Procedure generated');refreshUsageCounts();warnIfIncomplete(result);
 }else{Toast.error(result.error||'Failed')}
-}catch(e){Toast.error(isRtl?'\u062e\u0637\u0623':'Error')}
+}catch(e){Toast.error(isRtl?'خطأ':'Error')}
 hideLoading();
 }
 
@@ -4042,16 +4062,16 @@ window.renderPublishabilityStrip = function(d){
             <div class="form-group">
                 <label style="font-size:0.85rem;font-weight:600;">{% if is_rtl %}النوع{% else %}Material Type{% endif %}</label>
                 <select id="tr-type" style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-sidebar);color:var(--text-primary);">
-                    <option value="training_deck">Training Deck (Slides)</option>
-                    <option value="tabletop">Tabletop Exercise Scenario</option>
+                    <option value="training_deck">{% if is_rtl %}عرض تدريبي (شرائح){% else %}Training Deck (Slides){% endif %}</option>
+                    <option value="tabletop">{% if is_rtl %}سيناريو تمرين الطاولة{% else %}Tabletop Exercise Scenario{% endif %}</option>
                 </select>
             </div>
             <div class="form-group">
                 <label style="font-size:0.85rem;font-weight:600;">{% if is_rtl %}الجمهور{% else %}Audience{% endif %}</label>
                 <select id="tr-audience" style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-sidebar);color:var(--text-primary);">
-                    <option value="board">Board of Directors / Executive Committee</option>
-                    <option value="staff" selected>General Staff (All Employees)</option>
-                    <option value="technical">IT / Security Technical Team</option>
+                    <option value="board">{% if is_rtl %}مجلس الإدارة / اللجنة التنفيذية{% else %}Board of Directors / Executive Committee{% endif %}</option>
+                    <option value="staff" selected>{% if is_rtl %}جميع الموظفين{% else %}General Staff (All Employees){% endif %}</option>
+                    <option value="technical">{% if is_rtl %}الفريق التقني / الأمني{% else %}IT / Security Technical Team{% endif %}</option>
                 </select>
             </div>
             <div class="form-group">
@@ -4083,9 +4103,11 @@ window.renderPublishabilityStrip = function(d){
             <div class="spinner" style="width:40px;height:40px;margin:0 auto 1rem;border:4px solid var(--border-color);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;"></div>
             <p style="color:var(--text-secondary);">{% if is_rtl %}جارٍ الإنشاء…{% else %}Generating…{% endif %}</p>
         </div>
-        <div id="tr-result-content" class="markdown-output" style="display:none;"></div>
+        <div id="tr-result-content" class="output-content grc-document-view" style="display:none;"></div>
         <div id="tr-result-actions" style="display:none;margin-top:1rem;display:flex;gap:0.75rem;">
             <button onclick="copyTrainingResult()" class="btn btn-secondary" style="padding:8px 18px;"><i class="fas fa-copy"></i> {% if is_rtl %}نسخ{% else %}Copy{% endif %}</button>
+            <button onclick="downloadTraining('docx')" class="btn btn-primary" style="padding:8px 18px;"><i class="fas fa-file-word"></i> Word</button>
+            <button onclick="downloadTraining('pdf')" class="btn btn-danger" style="padding:8px 18px;"><i class="fas fa-file-pdf"></i> PDF</button>
         </div>
     </div>
 </div>
@@ -4367,10 +4389,13 @@ async function pollTrTask() {
 }
 
 function showTrResult(content) {
+    const ttl = document.getElementById('tr-result-title');
+    ttl.textContent = ttl.textContent.replace(/^(?:جارٍ الإنشاء|Generating):\s*/, '');
     document.getElementById('tr-result-spinner').style.display = 'none';
     const el = document.getElementById('tr-result-content');
     el.style.display = 'block';
-    el.innerHTML = window.renderGRCMarkdown ? renderGRCMarkdown(content) : content.replace(/\n/g,'<br>');
+    el.innerHTML = grcPlainMarkdownToHTML(content || '');
+    wrapOutputTables(el);
     document.getElementById('tr-result-actions').style.display = 'flex';
 }
 
@@ -4380,10 +4405,24 @@ function showTrError(msg) {
     document.getElementById('tr-result-content').innerHTML = `<div style="color:#ef4444;padding:1rem;"><i class="fas fa-exclamation-triangle"></i> ${msg}</div>`;
 }
 
+function downloadTraining(fmt) {
+    if (!_trResultText) return;
+    window._currentArtifactId = null;
+    window._currentArtifactType = 'derived_report';
+    currentDocType = isRtl ? 'مادة تدريبية' : 'Training Material';
+    const title = (document.getElementById('tr-result-title').textContent || '').replace(/^[^:]*:\s*/, '');
+    downloadFile(_trResultText, (isRtl ? 'مادة_تدريبية_' : 'Training_') + title.replace(/[\\/:*?"<>|\s]+/g, '_'), fmt);
+}
+
 function copyTrainingResult() {
     navigator.clipboard.writeText(_trResultText).then(() => {
         if (window.showToast) showToast(IS_RTL_DOMAIN ? 'تم النسخ' : 'Copied!', 'success');
     });
+}
+
+function _trLabel(selectId, value) {
+    const o = [...document.getElementById(selectId).options].find(x => x.value === value);
+    return o ? o.text : (value || '');
 }
 
 async function loadTrainingList() {
@@ -4406,7 +4445,7 @@ async function loadTrainingList() {
                 <span style="font-size:1.5rem;">${typeIcon[m.material_type]||'📄'}</span>
                 <div style="flex:1;min-width:0;">
                     <div style="font-weight:600;font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escHtml(m.title)}</div>
-                    <div style="font-size:0.75rem;color:var(--text-secondary);">${_escHtml(m.material_type)} · ${_escHtml(m.audience)} · ${_escHtml(m.language.toUpperCase())}</div>
+                    <div style="font-size:0.75rem;color:var(--text-secondary);">${_escHtml(_trLabel('tr-type', m.material_type))} · ${_escHtml(_trLabel('tr-audience', m.audience))} · ${_escHtml(m.language.toUpperCase())}</div>
                 </div>
                 <div style="display:flex;gap:6px;">
                     <button onclick="viewTrainingMaterial(${parseInt(m.id,10)})" class="btn btn-secondary" style="padding:4px 10px;font-size:0.78rem;"><i class="fas fa-eye"></i></button>
@@ -4444,6 +4483,10 @@ document.addEventListener('DOMContentLoaded', function() {
             else if (tab === 'training') loadTrainingList();
         });
     });
+    const openTab = new URLSearchParams(location.search).get('tab');
+    if (openTab === 'assets') loadAssets();
+    else if (openTab === 'findings') loadFindings();
+    else if (openTab === 'training') loadTrainingList();
 });
 </script>
 {% endblock %}
