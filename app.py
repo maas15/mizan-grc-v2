@@ -2051,6 +2051,10 @@ def init_db():
                          ('selected_frameworks','TEXT')]:
         try: _c2.execute(f'ALTER TABLE strategies ADD COLUMN {_col} {_dflt}')
         except: pass
+    # The handoff pack reads key_gaps; without the column the query failed and
+    # the pack was written with no saved evidence at all.
+    try: _c2.execute('ALTER TABLE diagnostic_sessions ADD COLUMN key_gaps TEXT')
+    except sqlite3.OperationalError: pass
     _conn2.commit(); _conn2.close()
 
     # ── PHASE 3: EXECUTION QUALITY LAYER ─────────────────────────────────────
@@ -16051,7 +16055,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     if not provider:
         print(f"[AI] No provider configured — content_type={content_type}", flush=True)
-        if content_type == 'strategy':
+        if content_type in ('strategy', 'master'):
             raise RuntimeError(
                 "No AI provider is configured. "
                 "Please add a valid API key in admin settings and select an active provider."
@@ -16199,7 +16203,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     # Detect domain from prompt content
     detected_domain = None
-    domain_keywords = {
+    domain_keywords = {} if content_type == 'master' else {
         'Cyber Security': ['cybersecurity', 'cyber security', 'الأمن السيبراني', 'siem', 'soc ', 'csirt'],
         'Data Management': ['data management', 'data governance', 'إدارة البيانات', 'حوكمة البيانات', 'ndmo', 'pdpl', 'data quality'],
         'Artificial Intelligence': ['artificial intelligence', 'ai governance', 'الذكاء الاصطناعي', 'sdaia', 'ai ethics'],
@@ -16448,7 +16452,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
             _agg_to,
             f"all attempted providers exhausted; timeouts: {_to_summary}"
         )
-    if content_type == 'strategy':
+    if content_type in ('strategy', 'master'):
         raise RuntimeError(
             f"All AI providers failed. "
             f"Errors — {_error_detail}. "
@@ -20705,110 +20709,43 @@ def api_strategy_latest():
 _master_store: dict = {}
 
 
-def get_master_strategy_context(user_id):
-    """Pull gaps, KPIs, initiatives and risks from ALL six domains for master synthesis."""
-    DOMAINS = [
-        'Cyber Security', 'Data Management', 'Artificial Intelligence',
-        'Digital Transformation', 'Global Standards', 'Enterprise Risk Management'
-    ]
-    DOMAIN_LABELS = {
-        'Cyber Security':             'NCA Cybersecurity',
-        'Data Management':            'NDMO Data Management',
-        'Artificial Intelligence':    'SDAIA AI Governance',
-        'Digital Transformation':     'DGA Digital Transformation',
-        'Global Standards':           'Global Standards & Compliance',
-        'Enterprise Risk Management': 'COSO ERM',
-    }
-    FRAMEWORK_MAP = {
-        'Cyber Security':             'NCA ECC / NCA DCC / NCA TCC / NCA OSMACC / NCA CCC',
-        'Data Management':            'NDMO / PDPL',
-        'Artificial Intelligence':    'SDAIA AI Ethics / Saudi AI Strategy',
-        'Digital Transformation':     'DGA / Saudi Vision 2030 Digital Government',
-        'Global Standards':           'ISO 27001 / ISO 31000 / COBIT 2019 / GDPR / SOC 2',
-        'Enterprise Risk Management': 'COSO ERM 2017 / ISO 31000',
-    }
-    try:
-        conn = get_db()
-        ctx_parts = []
-        domain_summaries = {}
+def get_master_strategy_context(user_id, lang='en'):
+    """The user's latest strategy in each domain, with its own frameworks.
 
-        for domain in DOMAINS:
-            label = DOMAIN_LABELS[domain]
-            fw    = FRAMEWORK_MAP[domain]
-
-            gaps = conn.execute(
-                """SELECT title, description FROM project_tasks
-                   WHERE user_id=? AND domain=? AND category='gap_mitigation'
-                   AND source_type='ai_json_sync' ORDER BY id DESC LIMIT 6""",
-                (user_id, domain)
-            ).fetchall()
-            kpis = conn.execute(
-                """SELECT name, target_value, timeframe FROM kpis
-                   WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
-                   ORDER BY id DESC LIMIT 5""",
-                (user_id, domain)
-            ).fetchall()
-            inits = conn.execute(
-                """SELECT title FROM project_tasks
-                   WHERE user_id=? AND domain=? AND category='strategic_initiative'
-                   AND source_type='ai_json_sync' ORDER BY id DESC LIMIT 5""",
-                (user_id, domain)
-            ).fetchall()
-            risks = conn.execute(
-                """SELECT name FROM risk_register
-                   WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
-                   ORDER BY id DESC LIMIT 4""",
-                (user_id, domain)
-            ).fetchall()
-
-            if not gaps and not kpis and not inits and not risks:
-                # Try pulling from raw strategy content as fallback
-                raw = conn.execute(
-                    """SELECT content FROM strategies WHERE user_id=? AND domain=?
-                       ORDER BY created_at DESC LIMIT 1""",
-                    (user_id, domain)
-                ).fetchone()
-                if raw and raw['content']:
-                    domain_summaries[domain] = {
-                        'label': label, 'fw': fw,
-                        'has_data': True, 'raw_snippet': raw['content'][:2000],
-                        'gaps': [], 'kpis': [], 'inits': [], 'risks': []
-                    }
-                else:
-                    domain_summaries[domain] = {'label': label, 'fw': fw, 'has_data': False}
-                continue
-
-            domain_summaries[domain] = {
-                'label': label, 'fw': fw, 'has_data': True,
-                'gaps':  [r['title'] for r in gaps],
-                'kpis':  [(r['name'], r['target_value'], r['timeframe']) for r in kpis],
-                'inits': [r['title'] for r in inits],
-                'risks': [r['name']  for r in risks],
-            }
-
-        # Build structured context block
-        for domain, d in domain_summaries.items():
-            if not d['has_data']:
-                continue
-            block = [f"\n{'='*50}", f"DOMAIN: {d['label']} | Framework: {d['fw']}"]
-            if d.get('gaps'):
-                block.append("Key Gaps: " + " | ".join(d['gaps']))
-            if d.get('kpis'):
-                block.append("North Star KPIs: " + " | ".join(
-                    f"{k[0]} → target {k[1]} by {k[2]}" for k in d['kpis']))
-            if d.get('inits'):
-                block.append("Strategic Initiatives: " + " | ".join(d['inits']))
-            if d.get('risks'):
-                block.append("Top Risks: " + " | ".join(d['risks']))
-            if d.get('raw_snippet'):
-                block.append("Strategy Excerpt:\n" + d['raw_snippet'])
-            ctx_parts.append('\n'.join(block))
-
-        return '\n'.join(ctx_parts), domain_summaries
-
-    except Exception as e:
-        print(f"get_master_strategy_context error: {e}", flush=True)
-        return '', {}
+    Returns ``(domains, org_name, sector)``. Domains without a strategy are
+    left out: the plan covers what exists, not a fixed list of five.
+    """
+    domains, org_name, sector = [], '', ''
+    conn = get_db()
+    for name in ('Cyber Security', 'Data Management', 'Artificial Intelligence',
+                 'Digital Transformation', 'Global Standards',
+                 'Enterprise Risk Management'):
+        row = _latest_strategy_row(conn, user_id, name)
+        content = str((row['content'] if row else '') or '').strip()
+        if len(content) < 200:
+            continue
+        keys = row.keys()
+        try:
+            frameworks = json.loads(row['selected_frameworks'] or '[]')
+        except (TypeError, ValueError, IndexError, KeyError):
+            frameworks = []
+        domains.append({
+            'domain': name,
+            'label': domain_display_name(name, 'ar' if lang == 'ar' else 'en'),
+            'frameworks': [str(f) for f in frameworks or []],
+            'content': content,
+            'created': str(row['created_at'] or '') if 'created_at' in keys else '',
+            'org_name': str(row['org_name'] or '').strip(),
+            'sector': str(row['sector'] or '').strip(),
+        })
+    for d in sorted(domains, key=lambda d: d['created'], reverse=True):
+        if not org_name and d['org_name'] != 'The Organization':
+            org_name = d['org_name']
+        sector = sector or d['sector']
+    share = 60000 // max(1, len(domains))
+    for d in domains:
+        d['material'] = d.pop('content')[:share]
+    return domains, org_name, sector
 
 
 @app.route('/api/generate-master-strategy-async', methods=['POST'])
@@ -20881,195 +20818,44 @@ def api_master_strategy_status(task_id):
 @app.route('/api/generate-master-strategy', methods=['POST'])
 @login_required
 def api_generate_master_strategy():
-    """Generate the Master Integrated Resilience Plan across all 5 domains."""
-    import datetime
-    data     = request.json or {}
-    org_name = data.get('org_name', 'The Organization').strip() or 'The Organization'
-    sector   = data.get('sector', 'Government').strip()
-    lang     = data.get('language', 'en')
-    user_id  = session.get('user_id')
+    """Merge the user's strategies into one plan."""
+    from release_engine_v3 import supporting_prompts as _sp
+    data    = request.json or {}
+    lang    = data.get('language', 'en')
+    user_id = session.get('user_id')
 
-    domain_context, domain_summaries = get_master_strategy_context(user_id)
-
-    # Count how many domains have data
-    domains_with_data = [d for d, v in domain_summaries.items() if v.get('has_data')]
-    if len(domains_with_data) < 2:
-        return jsonify({
-            'success': False,
-            'error': (
-                'At least 2 domain strategies must be generated before creating the '
-                'Master Resilience Plan. Please generate strategies for Cyber Security, '
-                'Data Management, AI Governance, Digital Transformation, and/or ERM first.'
-            )
-        }), 400
-
-    today_str = datetime.date.today().strftime('%d %B %Y')
-
-    prompt = f"""You are a Senior Strategy Partner at Deloitte, finalizing a "Strategic Resilience & Governance Master Plan" for {org_name}, a {sector} entity in Saudi Arabia.
-
-You have domain-specific strategy data from {len(domains_with_data)} GRC domains below. Synthesize them into a single, board-ready executive deliverable aligned to Saudi Vision 2030 and the Qiyas National Digital Transformation Measurement framework.
-
-{domain_context}
-
-{'='*50}
-DOCUMENT TO PRODUCE: "Strategic Resilience & Governance Master Plan"
-Date: {today_str} | Organization: {org_name} | Sector: {sector}
-{'='*50}
-
-Write exactly 5 sections separated by [SECTION]. Follow this structure PRECISELY:
-
-## 1. Executive Synthesis
-
-Start with the document header table:
-| | |
-|---|---|
-| **Document Title** | Strategic Resilience & Governance Master Plan |
-| **Organization** | {org_name} |
-| **Sector** | {sector} |
-| **Frameworks** | NCA ECC · NDMO · SDAIA · DGA · COSO ERM |
-| **Classification** | Confidential |
-| **Version** | 1.0 |
-| **Date** | {today_str} |
-
-Then write three bold-labeled paragraphs:
-
-**Strategic Mandate**
-
-[2-3 sentences. The unified transformation story: how {org_name} moves from siloed domain compliance to integrated institutional resilience. Frame this as a national-level imperative under Saudi Vision 2030's digital sovereignty objectives. Use language like "Principled Performance" and "Resilience-by-Design."]
-
-**The Governance Imperative**
-
-[2 sentences. Explain why five frameworks (NCA, NDMO, SDAIA, DGA, COSO ERM) must be treated as one integrated governance system — not five separate compliance checklists. Name the specific failure mode that occurs when they are siloed: duplicated controls, conflicting policies, and unmanaged cross-domain risks.]
-
-**Vision 2030 Alignment**
-
-[2 sentences. Explicitly link this Master Plan to two specific Saudi Vision 2030 objectives and the Qiyas measurement framework. Use terms like "Sovereign Data Integrity," "Ethical AI Stewardship," and "Digital Government Readiness."]
-
-[SECTION]
-
-## 2. Integrated Performance Dashboard
-
-### Strategic Health Indicators
-
-For each of the five domains below, write ONE paragraph of 3-4 sentences. Do NOT use bullet lists or tables in this section. Each paragraph must contain:
-- The **North Star Metric** (bold, specific, measurable — e.g., "**North Star: 95% NCA ECC compliance coverage**")
-- The **Resilience Interdependency** — how this domain's maturity directly enables another domain (e.g., "NDMO data classification is the structural prerequisite for NCA asset protection controls")
-- The **Maturity Projection** — a 12-to-24 month growth narrative specific to the gaps identified in the data above
-- Link to a specific Vision 2030 or Qiyas objective
-
-Write one paragraph each for:
-1. Cybersecurity Resilience (NCA Framework)
-2. Data Sovereignty & Governance (NDMO/PDPL)
-3. Ethical AI Stewardship (SDAIA)
-4. Digital Government Velocity (DGA)
-5. Enterprise Risk Intelligence (COSO ERM / ISO 31000)
-
-[SECTION]
-
-## 3. Governance Accountability Map
-
-### The Five Pillars of Integrated Resilience
-
-Write one paragraph (3-4 sentences) for each pillar using authoritative consultative language. Each paragraph must name which domain gaps it addresses and which framework requirement it satisfies.
-
-**Pillar 1: Command & Control** — Establishing unified steering committees that govern all five domains simultaneously. Address the "No Dedicated Department" gaps. Link to NCA ECC governance mandates and COSO ERM oversight requirements.
-
-**Pillar 2: The Data Core** — Treating data as a national sovereign asset and the foundation for trusted AI. Link NDMO classification gaps to NCA data protection and SDAIA AI ethics requirements.
-
-**Pillar 3: The Defensive Shield** — Protecting the digital transformation journey through integrated cybersecurity architecture. Show how NCA technical controls protect DGA digital infrastructure.
-
-**Pillar 4: Innovation Velocity** — Safely accelerating digital service delivery for Saudi citizens. Link SDAIA AI governance to DGA digital transformation and Vision 2030 citizen service objectives.
-
-**Pillar 5: Culture & Capability** — Building a workforce capable of operating all five domains simultaneously. Address training gaps across NCA, NDMO, and SDAIA frameworks.
-
-Then provide the Strategic RACI Matrix:
-
-### Strategic RACI Matrix
-
-| Strategic Activity | Executive Sponsor | CISO | CDO | CAIO / AI Lead | Chief Risk Officer |
-|---|---|---|---|---|---|
-| Unified Policy Harmonization (NCA + NDMO + SDAIA) | | | | | |
-| Cross-Domain Risk Identification (ERM-led) | | | | | |
-| Digital Infrastructure Readiness (DGA-aligned) | | | | | |
-| Incident Resilience & Crisis Response (Cyber/AI/Data) | | | | | |
-| Regulatory Compliance Reporting (All Frameworks) | | | | | |
-| Data Sovereignty & AI Ethics Oversight | | | | | |
-
-Fill each cell with R, A, C, or I. Every row must have exactly one R and one A.
-
-[SECTION]
-
-## 4. Implementation Velocity Roadmap
-
-### Phase 1: Foundation & Command (Months 1-6)
-
-[One sentence: the "so what" — what {org_name} will be capable of doing at the end of this phase that it cannot do today.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. Each activity closes gaps from at least 2 domains simultaneously. # column is 1, 2, 3, 4 only.)
-
-### Phase 2: Integration & Build (Months 6-18)
-
-[One sentence: the "so what" business outcome of Phase 2.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. # column is 1, 2, 3, 4 only.)
-
-### Phase 3: Optimization & Sovereignty (Months 18-36)
-
-[One sentence: the "so what" business outcome of Phase 3.]
-
-| # | Integrated Activity | Domains | Owner | Timeline | Deliverable |
-|---|---------------------|---------|-------|----------|-------------|
-(4 rows. # column is 1, 2, 3, 4 only.)
-
-[SECTION]
-
-## 5. Strategic Risk & Critical Success Factors
-
-### Top Cross-Domain Risks
-
-For each of the 3 risks below, write ONE "Consultative Mitigation" paragraph (not a table row). Each paragraph must:
-- Name the risk and its cross-domain impact (e.g., how a cybersecurity incident triggers NDMO breach notification AND SDAIA AI model failure)
-- Provide a specific mitigation with a named owner role
-- Reference the specific NCA/NDMO/SDAIA/DGA/COSO requirement it violates if unmitigated
-
-Risk 1: Talent Shortage & Capability Gap (affects all 5 domains simultaneously)
-Risk 2: Integration Failure & Technology Fragmentation (NCA/DGA/SDAIA systems not interoperable)
-Risk 3: Regulatory Timeline Compression (multiple framework deadlines converging)
-
-### Critical Success Factors
-
-| # | Factor | Why It Matters for {org_name} | Owner | 90-Day Action |
-|---|--------|-------------------------------|-------|---------------|
-(5 rows. Each factor is specific to the cross-domain context. # column is 1-5 only.)
-
-TONE & LANGUAGE REQUIREMENTS:
-- Use "Principled Performance," "Sovereign Data Integrity," "Ethical AI Stewardship," "Resilience-by-Design"
-- Every recommendation links to a specific Vision 2030 objective or Qiyas metric
-- Write as a Deloitte Senior Partner — authoritative, precise, no filler
-- Start ALL sections directly with content — no preamble like "Here is" or "Below is"
-"""
+    domains, org_name, sector = get_master_strategy_context(user_id, lang)
+    _asked = str(data.get('org_name') or '').strip()
+    if _asked and _asked != 'The Organization':
+        org_name = _asked
+    if len(domains) < 2:
+        return jsonify({'success': False, 'error': (
+            'ولّد استراتيجيتين على الأقل في مجالين مختلفين أولاً، ثم أنشئ الخطة المتكاملة.'
+            if lang == 'ar' else
+            'Generate strategies in at least two domains first, then create '
+            'the integrated plan.')}), 400
 
     try:
-        content = generate_ai_content(prompt, lang, content_type='strategy')
+        content, _complete = _generate_document(
+            _sp.master_prompt(lang, org_name=org_name, sector=sector,
+                              domains=domains), lang, 'master')
     except Exception as _me:
         print(f"[MASTER-STRATEGY] AI generation failed: {_me}", flush=True)
         return jsonify({'success': False, 'error': str(_me)}), 503
-    if not content:
-        return jsonify({'success': False, 'error': 'AI generation failed'}), 500
+    _adv_err = _ai_fallback_advisory_error(content, lang)
+    if _adv_err or not content.strip():
+        return jsonify({'success': False,
+                        'error': _adv_err or 'AI generation failed'}), 502
 
-    # Split into sections
-    import re as _re_master
-    raw_parts = _re_master.split(r'\[SECTION\]', content)
-    section_keys = ['executive', 'dashboard', 'governance', 'roadmap', 'risks']
-    sections = {}
-    for i, key in enumerate(section_keys):
-        sections[key] = raw_parts[i].strip() if i < len(raw_parts) else ''
-
-    return jsonify({'success': True, 'sections': sections, 'domains_included': domains_with_data})
+    sections = {k: _tidy_plain_document(v, 'derived_report', '', lang)
+                for k, v in _sp.split_master(content).items()}
+    return jsonify({
+        'success': True, 'sections': sections,
+        'complete': bool(_complete and all(sections.values())),
+        'title': _sp.master_title(lang), 'org_name': org_name,
+        'sector': sector,
+        'domains_included': [d['label'] for d in domains],
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -91664,6 +91450,37 @@ def set_language(lang):
 # EXCEL EXPORT
 # ============================================================================
 
+_EXCEL_AR = {
+    'Analytics Summary': 'ملخص التحليلات', 'Risk Register': 'سجل المخاطر',
+    'Document Inventory': 'قائمة الوثائق',
+    'COMPLIANCE SCORE SUMMARY': 'ملخص درجة الامتثال',
+    'MATURITY RADAR SCORES': 'درجات النضج',
+    'Metric': 'المقياس', 'Value': 'القيمة', 'Target': 'المستهدف',
+    'Status': 'الحالة', 'Overall Score': 'الدرجة الإجمالية',
+    'Good': 'جيد', 'Needs Improvement': 'يحتاج تحسيناً',
+    'Strategies': 'الاستراتيجيات', 'Policies': 'السياسات',
+    'Audits': 'التدقيق', 'Risk Assessments': 'تحليلات المخاطر',
+    'Domains Covered': 'المجالات المغطاة', 'Dimension': 'البعد',
+    'Score (1-5)': 'الدرجة (1-5)', 'Level': 'المستوى',
+    'Initial': 'مبدئي', 'Developing': 'قيد التطوير', 'Defined': 'محدد',
+    'Managed': 'مُدار', 'Optimized': 'محسّن', 'Governance': 'الحوكمة',
+    'Risk Management': 'إدارة المخاطر', 'Compliance': 'الامتثال',
+    'Technology': 'التقنية', 'Process': 'العمليات',
+    'Overall Average': 'المتوسط العام', 'Domain': 'المجال', 'Asset': 'الأصل',
+    'Threat': 'التهديد', 'Risk Level': 'مستوى الخطر', 'Date': 'التاريخ',
+    'Type': 'النوع', 'Title/Name': 'العنوان', 'Language': 'اللغة',
+    'Created': 'تاريخ الإنشاء', 'Strategy': 'استراتيجية', 'Policy': 'سياسة',
+    'Audit': 'تدقيق', 'ar': 'العربية', 'en': 'الإنجليزية',
+    'LOW': 'منخفض', 'MEDIUM': 'متوسط', 'HIGH': 'عالٍ', 'CRITICAL': 'حرج',
+}
+
+
+def _domain_name_ar(value):
+    """Arabic name of a domain, or the value itself."""
+    code = _DOMAIN_CODE_MAP.get(value)
+    return _DOMAIN_DISPLAY_AR.get(code, value) if code else value
+
+
 @app.route('/api/generate-excel', methods=['POST'])
 @login_required
 def api_generate_excel():
@@ -91800,7 +91617,7 @@ def api_generate_excel():
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
                     ws.cell(row=row, column=2, value=risk['domain']).border = thin_border
                     ws.cell(row=row, column=3, value=risk['asset_name']).border = thin_border
-                    ws.cell(row=row, column=4, value=risk['threat'][:100] if risk['threat'] else '').border = thin_border
+                    ws.cell(row=row, column=4, value=risk['threat'] or '').border = thin_border
                     ws.cell(row=row, column=5, value=risk['risk_level']).border = thin_border
                     ws.cell(row=row, column=6, value=risk['created_at'][:10] if risk['created_at'] else '').border = thin_border
             
@@ -91869,6 +91686,23 @@ def api_generate_excel():
                 ws.column_dimensions['E'].width = 10
                 ws.column_dimensions['F'].width = 12
     
+        # The page's language: labels translated, sheet right to left. Text
+        # the user entered is left as it is.
+        if session.get('lang') == 'ar' or data.get('language') == 'ar':
+            ws.title = _EXCEL_AR.get(ws.title, ws.title)
+            ws.sheet_view.rightToLeft = True
+            _user_cols = {'risks': (3, 4), 'documents': (4,)}.get(export_type, ())
+            for _r in ws.iter_rows():
+                for _c in _r:
+                    if (isinstance(_c.value, str)
+                            and (_c.row == 1 or _c.column not in _user_cols)):
+                        _c.value = (_EXCEL_AR.get(_c.value)
+                                    or _domain_name_ar(_c.value))
+                    if _c.value is not None and not _c.fill.fgColor.rgb.endswith('1D2B4F'):
+                        _c.alignment = Alignment(
+                            horizontal='right', vertical='center', wrap_text=True,
+                            readingOrder=2)
+
         # Save to BytesIO
         output = io.BytesIO()
         wb.save(output)
@@ -92292,31 +92126,21 @@ def api_task_stats():
 def api_strategy_readiness():
     """Return which domains have generated strategy data — used by Master Plan UI badges."""
     DOMAINS = [
-        ('Cyber Security',             'Cyber Security'),
-        ('Data Management',            'Data Management'),
-        ('Artificial Intelligence',    'AI Governance'),
-        ('Digital Transformation',     'Digital Transformation'),
-        ('Enterprise Risk Management', 'ERM'),
+        (d, domain_display_name(d, 'ar' if session.get('lang') == 'ar' else 'en'))
+        for d in ('Cyber Security', 'Data Management', 'Artificial Intelligence',
+                  'Digital Transformation', 'Global Standards',
+                  'Enterprise Risk Management')
     ]
     try:
         conn    = get_db()
         user_id = session['user_id']
         result  = []
         for db_domain, label in DOMAINS:
-            # Check strategies table for raw content
-            row = conn.execute(
-                'SELECT id FROM strategies WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
-                (user_id, db_domain)
-            ).fetchone()
-            # Also check project_tasks (populated by json_sync)
-            tasks = conn.execute(
-                "SELECT COUNT(*) FROM project_tasks WHERE user_id=? AND domain=? AND source_type='ai_json_sync'",
-                (user_id, db_domain)
-            ).fetchone()[0]
+            row = _latest_strategy_row(conn, user_id, db_domain)
             result.append({
                 'name':         label,
                 'domain':       db_domain,
-                'has_strategy': bool(row or tasks > 0),
+                'has_strategy': bool(row),
             })
         return jsonify({'domains': result})
     except Exception as e:
@@ -92582,7 +92406,7 @@ def api_podcast_generate():
 - م. نورة (المتحدث A): مديرة امتثال بخبرة عشر سنوات، تطرح الأسئلة وتناقش الجوانب العملية
 - د. خالد (المتحدث B): مستشار حوكمة ومخاطر وامتثال أول بخبرة خمس عشرة سنة، يشرح المفاهيم ويقدم الأمثلة
 
-مجال التخصص: {domain}
+مجال التخصص: {domain_display_name(domain, 'ar')}
 الأطر المرجعية: {fw_text_ar}
 
 {topic_outlines_ar.get(topic, topic_outlines_ar['strategy'])}
@@ -92597,11 +92421,11 @@ def api_podcast_generate():
 قواعد مهمة جداً:
 - هذا حوار تعليمي وليس محادثة عامة: يجب شرح كل مفهوم بوضوح مع أمثلة عملية
 - م. نورة تطرح أسئلة ذكية وتشارك تجاربها العملية وتطلب توضيحاً
-- د. خالد يشرح المفاهيم ويربطها بالأطر المرجعية ويعطي أمثلة من الواقع
+- د. خالد يشرح المفاهيم ويعطي أمثلة، ولا يذكر إطاراً مرجعياً إلا حيث يفيد الشرح
 - اكتب الحوار بالكامل باللغة العربية الفصحى الواضحة
 - اكتب أسماء الأطر والمعايير بالعربية وليس بالإنجليزية
 - لا تستخدم أي اختصارات إنجليزية مطلقاً
-- اذكر أمثلة حقيقية من بيئة العمل السعودية والخليجية
+- اذكر أمثلة من بيئة العمل السعودية والخليجية
 - كل سطر جملتان إلى أربع جمل مناسب للقراءة الصوتية الطبيعية
 - لا تستخدم رموز تعبيرية أو نجوم أو أقواس"""
         else:
@@ -92640,7 +92464,7 @@ Write a comprehensive educational dialogue between two experts:
 - Dr. Sarah (Speaker A): Senior GRC Strategist with 15 years experience — she explains concepts, provides frameworks, and gives examples. Female.
 - James (Speaker B): Compliance Director with 10 years experience — he asks smart questions, shares practical challenges, and discusses implementation. Male.
 
-Domain: {domain}
+Domain: {domain_display_name(domain, 'en')}
 Reference frameworks: {fw_text}
 
 {topic_outlines_en.get(topic, topic_outlines_en['strategy'])}
@@ -92653,48 +92477,23 @@ Respond with JSON ONLY, no extra text or backticks:
 ]}}
 
 Important rules:
-- This is EDUCATIONAL content for GRC professionals — thoroughly explain each concept with real examples
+- This is EDUCATIONAL content for GRC professionals — thoroughly explain each concept with examples
 - Dr. Sarah teaches and explains, James asks questions and shares practical experience
 - Cover ALL the numbered points above systematically — do not skip any
-- Reference specific frameworks and standards from the list
-- Include real-world examples and case studies
+- Name a framework from the list only where it helps explain the point; do not go through the list
+- Include practical examples
 - Each line should be 2-4 sentences — suitable for natural voice reading
 - Make it sound like a professional training session, not casual chat
 - No emojis, asterisks, or brackets in the text"""
         
-        ai_response = generate_ai_content(prompt, lang, content_type='podcast')
-        
-        if not ai_response:
-            return jsonify({'success': False, 'error': 'AI generation failed'}), 500
-        
-        import json as json_mod
-        clean = ai_response.strip()
-        if clean.startswith('```'):
-            clean = clean.split('\n', 1)[-1] if '\n' in clean else clean[3:]
-            if clean.endswith('```'):
-                clean = clean[:-3]
-            clean = clean.strip()
-        if clean.startswith('json'):
-            clean = clean[4:].strip()
-        
-        try:
-            result = json_mod.loads(clean)
-        except:
-            import re as re_mod
-            json_match = re_mod.search(r'\{[\s\S]*\}', clean)
-            if json_match:
-                try:
-                    result = json_mod.loads(json_match.group())
-                except:
-                    return jsonify({'success': False, 'error': 'Invalid response format'}), 500
-            else:
-                return jsonify({'success': False, 'error': 'Invalid response format'}), 500
-        
-        dialogue = result.get('dialogue', [])
-        if not dialogue or len(dialogue) < 5:
-            return jsonify({'success': False, 'error': 'Insufficient dialogue generated'}), 500
-        
-        return jsonify({'success': True, 'dialogue': dialogue})
+        from release_engine_v3 import supporting_prompts as _sp
+        result, _err = _ai_json(
+            prompt + _sp.education_rules(lang), lang, 'podcast',
+            _sp.clean_dialogue)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+
+        return jsonify({'success': True, 'dialogue': result['dialogue']})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -92731,7 +92530,7 @@ def api_awareness_generate_content():
 
 أجب بصيغة JSON فقط بدون أي نص إضافي أو backticks:
 {{"learning_points": [
-  "نقطة تعلم 1 مع تفاصيل عملية وأرقام محددة",
+  "نقطة تعلم 1 مع تفاصيل عملية",
   "نقطة تعلم 2 ...",
   ... (7-8 نقاط تعلم مفصلة وعملية)
 ],
@@ -92760,7 +92559,7 @@ Description: {module_desc}
 
 Respond with JSON ONLY, no extra text or backticks:
 {{"learning_points": [
-  "Learning point 1 with specific details, numbers, and practical examples",
+  "Learning point 1 with specific details and practical examples",
   "Learning point 2 ...",
   ... (7-8 detailed, actionable learning points)
 ],
@@ -92770,38 +92569,15 @@ Respond with JSON ONLY, no extra text or backticks:
   "correct_action": "Step-by-step correct action to take"
 }}}}
 
-Content must be different each time with real-world examples relevant to GRC professionals."""
+Content must be different each time with examples relevant to GRC professionals."""
         
-        ai_response = generate_ai_content(prompt, lang, content_type='training')
-        
-        if not ai_response:
-            return jsonify({'success': False, 'error': 'AI generation failed'}), 500
-        
-        # Parse JSON from AI response
-        import json as json_mod
-        clean = ai_response.strip()
-        if clean.startswith('```'):
-            clean = clean.split('\n', 1)[-1] if '\n' in clean else clean[3:]
-            if clean.endswith('```'):
-                clean = clean[:-3]
-            clean = clean.strip()
-        if clean.startswith('json'):
-            clean = clean[4:].strip()
-        
-        try:
-            result = json_mod.loads(clean)
-        except:
-            # Try to extract JSON from response
-            import re as re_mod
-            json_match = re_mod.search(r'\{[\s\S]*\}', clean)
-            if json_match:
-                try:
-                    result = json_mod.loads(json_match.group())
-                except:
-                    return jsonify({'success': False, 'error': 'Invalid AI response format'}), 500
-            else:
-                return jsonify({'success': False, 'error': 'Invalid AI response format'}), 500
-        
+        from release_engine_v3 import supporting_prompts as _sp
+        result, _err = _ai_json(
+            prompt + _sp.education_rules(lang), lang, 'training',
+            _sp.clean_quiz if content_type == 'quiz' else _sp.clean_lesson)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+
         return jsonify({'success': True, 'content': result})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -93386,7 +93162,7 @@ _DIAGNOSTIC_QUESTIONS = {
         "Is emerging risk identification (cyber, geopolitical, climate) integrated?",
     ],
     'Global Standards': [
-        "Which international standards is the organisation currently pursuing (ISO 27001, ISO 42001, etc.)?",
+        "Are the international standards to pursue decided and approved?",
         "Is a gap assessment against target standards completed?",
         "Is there a certification roadmap with target dates?",
         "Are internal audit cycles aligned to standard requirements?",
@@ -93418,7 +93194,55 @@ _DIAGNOSTIC_QUESTIONS_AR = {
         "هل اتفاقيات مشاركة البيانات مع أطراف ثالثة مراجعة لامتثال PDPL؟",
         "هل معالجة طلبات حقوق الأفراد (الوصول، التصحيح، الحذف) تعمل فعلياً؟",
     ],
+    'Artificial Intelligence': [
+        "هل يوجد إطار رسمي لحوكمة الذكاء الاصطناعي أو سياسة لأخلاقياته؟",
+        "هل نماذج الذكاء الاصطناعي موثقة (بطاقات النماذج، بيانات قابلية التفسير)؟",
+        "هل يُقيَّم الالتزام بمبادئ أخلاقيات الذكاء الاصطناعي الصادرة عن سدايا رسمياً؟",
+        "هل يوجد سجل لمخاطر الذكاء الاصطناعي يشمل التحيز والانحراف والهجمات العدائية؟",
+        "هل ضوابط التدخل البشري محددة للقرارات عالية المخاطر؟",
+        "هل تُراجع بيانات التدريب من حيث الجودة والتحيز والموافقة؟",
+        "هل يوجد إجراء للاستجابة لحوادث الذكاء الاصطناعي وإخفاقاته؟",
+        "هل تُراجع اتفاقيات موردي النماذج والأطراف الثالثة رسمياً؟",
+    ],
+    'Digital Transformation': [
+        "هل توجد استراتيجية تحول رقمي رسمية معتمدة من مجلس الإدارة؟",
+        "هل يوجد مدير أو مكتب للتحول الرقمي؟",
+        "هل خطط تحديث الأنظمة القديمة محددة؟",
+        "هل يجري تقييم المهارات الرقمية وتطويرها؟",
+        "هل تُطبَّق منهجيات العمل الرشيقة أو DevSecOps في التنفيذ؟",
+        "هل تُتابع مؤشرات الخدمات الرقمية وتُرفع إلى القيادة؟",
+        "هل إدارة التغيير جزء من مشاريع التحول؟",
+        "هل مخاطر التحول الرقمي مدرجة في سجل المخاطر المؤسسي؟",
+    ],
+    'Enterprise Risk Management': [
+        "هل يوجد بيان رسمي لشهية المخاطر معتمد من مجلس الإدارة؟",
+        "هل يوجد سجل مخاطر مؤسسي يُحدَّث بانتظام؟",
+        "هل توجد لجنة للمخاطر أو هيكل حوكمة رسمي لها؟",
+        "هل المنهجية المطبقة متوافقة مع COSO ERM أو ISO 31000؟",
+        "هل المخاطر الرئيسية مرتبطة بالأهداف الاستراتيجية؟",
+        "هل تُرفع تقارير المخاطر إلى مجلس الإدارة كل ربع سنة؟",
+        "هل تُتابع خطط معالجة المخاطر وتُوثق أدلتها؟",
+        "هل تُرصد المخاطر الناشئة (السيبرانية، الجيوسياسية، المناخية)؟",
+    ],
+    'Global Standards': [
+        "هل المعايير الدولية المستهدفة محددة ومعتمدة؟",
+        "هل اكتمل تقييم الفجوات مقابل المعايير المستهدفة؟",
+        "هل توجد خارطة طريق للشهادات بتواريخ مستهدفة؟",
+        "هل دورات التدقيق الداخلي متوافقة مع متطلبات المعايير؟",
+        "هل تُجرى مراجعة الإدارة وفق متطلبات المعايير؟",
+        "هل متابعة الإجراءات التصحيحية رسمية؟",
+        "هل جرى التعاقد مع جهات تقييم أو منح شهادات؟",
+        "هل توجد مصفوفة تربط الضوابط المشتركة بين المعايير لتجنب التكرار؟",
+    ],
 }
+
+
+def _diagnostic_questions(domain, lang):
+    """The questions of a domain, whichever name the page sends."""
+    name = domain_display_name(domain, 'en')
+    questions = (_DIAGNOSTIC_QUESTIONS_AR if lang == 'ar'
+                 else _DIAGNOSTIC_QUESTIONS)
+    return questions.get(name) or _DIAGNOSTIC_QUESTIONS.get(name, [])
 
 
 @app.route('/api/diagnostic/run', methods=['POST'])
@@ -93464,68 +93288,41 @@ def api_diagnostic_run():
         except Exception as _me:
             print(f"[DIAG] org memory load (non-fatal): {_me}", flush=True)
 
-        # Build answered questions summary for AI
-        q_list = (_DIAGNOSTIC_QUESTIONS_AR if lang == 'ar' else _DIAGNOSTIC_QUESTIONS).get(domain, _DIAGNOSTIC_QUESTIONS.get(domain, []))
-        answered_summary = ''
-        for idx, q in enumerate(q_list):
-            ans = answers.get(str(idx), 'unknown')
-            answered_summary += f"  Q{idx+1}: {q}\n  Answer: {ans}\n\n"
-
-        maturity_labels = {
-            'initial': 'Initial (1) — Ad-hoc, reactive',
-            'developing': 'Developing (2) — Some processes exist',
-            'defined': 'Defined (3) — Documented and standardised',
-            'managed': 'Managed (4) — Measured and controlled',
-            'optimized': 'Optimized (5) — Continuously improving',
+        from release_engine_v3 import supporting_prompts as _sp
+        q_list = _diagnostic_questions(domain, lang)
+        _maturity_names = {
+            'initial': ('مبدئي (1)', 'Initial (1)'),
+            'developing': ('قيد التطوير (2)', 'Developing (2)'),
+            'defined': ('محدد وموثق (3)', 'Defined (3)'),
+            'managed': ('مُدار ومُقاس (4)', 'Managed (4)'),
+            'optimized': ('محسّن باستمرار (5)', 'Optimized (5)'),
         }
-        maturity_desc = maturity_labels.get(maturity, maturity)
+        diag_prompt = _sp.diagnostic_prompt(
+            lang, domain=domain_display_name(domain, 'ar' if lang == 'ar' else 'en'),
+            org_name='' if org_name == 'The Organization' else (org_name or ''),
+            sector=sector or '',
+            maturity=_maturity_names.get(
+                maturity, (maturity, maturity))[0 if lang == 'ar' else 1],
+            frameworks=fw_str, challenges=challenges or '',
+            memory=_mem_enrichment.strip(), questions=q_list, answers=answers)
+        _coverage, _grade = _sp.score_answers(answers, len(q_list))
 
-        if lang == 'ar':
-            diag_prompt = (
-                f"أنت مستشار GRC كبير من Big4. أجرِ تشخيصاً هيكلياً لـ {org_name} في مجال {domain}.\n\n"
-                f"القطاع: {sector} | النضج: {maturity_desc} | الأطر: {fw_str}\n"
-                f"التحديات: {challenges}\n"
-                f"{_mem_enrichment}\n\n"
-                f"إجابات الأسئلة التشخيصية:\n{answered_summary}\n\n"
-                "أنتج النتائج بصيغة JSON فقط بدون markdown:\n"
-                '{"summary":"...","confidence_score":75,"key_gaps":["gap1","gap2"],'
-                '"key_assumptions":["assumption1"],"key_unknowns":["unknown1"],'
-                '"missing_evidence":["evidence1"],"recommended_next_questions":["q1"],'
-                '"diagnostic_grade":"B","urgency":"high"}'
-            )
-        else:
-            diag_prompt = (
-                f"You are a Big4 senior GRC partner. Conduct a structured diagnostic for {org_name} in {domain}.\n\n"
-                f"Sector: {sector} | Maturity: {maturity_desc} | Frameworks: {fw_str}\n"
-                f"Stated challenges: {challenges}\n"
-                f"{_mem_enrichment}\n\n"
-                f"Answered diagnostic questions:\n{answered_summary}\n\n"
-                "Return ONLY valid JSON, no markdown fences:\n"
-                '{"summary":"...","confidence_score":75,"key_gaps":["gap1","gap2"],'
-                '"key_assumptions":["assumption1"],"key_unknowns":["unknown1"],'
-                '"missing_evidence":["evidence1"],"recommended_next_questions":["q1"],'
-                '"diagnostic_grade":"B","urgency":"high"}'
-            )
+        def _diag_ok(value):
+            if not value or len(str(value.get('summary') or '')) < 40:
+                return None
+            for _k in ('key_gaps', 'key_assumptions', 'key_unknowns',
+                       'missing_evidence', 'recommended_next_questions'):
+                _v = value.get(_k)
+                value[_k] = [str(x).strip() for x in (
+                    _v if isinstance(_v, list) else []) if str(x or '').strip()]
+            return value
 
-        raw = generate_ai_content(diag_prompt, language=lang, task_type='generate', content_type='diagnostic')
-        # Strip markdown fences if present
-        import re as _re_diag
-        raw = _re_diag.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=_re_diag.MULTILINE).strip()
-
-        try:
-            result = json.loads(raw)
-        except Exception:
-            result = {
-                'summary': raw[:500] if raw else 'Diagnostic could not be parsed.',
-                'confidence_score': 50,
-                'key_gaps': [],
-                'key_assumptions': [],
-                'key_unknowns': [],
-                'missing_evidence': [],
-                'recommended_next_questions': [],
-                'diagnostic_grade': 'C',
-                'urgency': 'medium',
-            }
+        result, _err = _ai_json(diag_prompt, lang, 'diagnostic', _diag_ok)
+        if not result:
+            return jsonify({'success': False, 'error': _err}), 502
+        # Both come from the user's answers, not from the model.
+        result['confidence_score'] = _coverage
+        result['diagnostic_grade'] = _grade
 
         # Persist diagnostic session
         conn = get_db()
@@ -93533,15 +93330,16 @@ def api_diagnostic_run():
             '''INSERT INTO diagnostic_sessions
                (user_id, domain, sector, org_name, maturity_level, generation_mode,
                 diagnostic_data, summary, confidence_score,
-                key_assumptions, key_unknowns, missing_evidence)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+                key_assumptions, key_unknowns, missing_evidence, key_gaps)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
             (session['user_id'], domain, sector, org_name, maturity, generation_mode,
              json.dumps(answers, ensure_ascii=False),
              result.get('summary', ''),
              result.get('confidence_score', 50),
              json.dumps(result.get('key_assumptions', []), ensure_ascii=False),
              json.dumps(result.get('key_unknowns', []), ensure_ascii=False),
-             json.dumps(result.get('missing_evidence', []), ensure_ascii=False))
+             json.dumps(result.get('missing_evidence', []), ensure_ascii=False),
+             json.dumps(result.get('key_gaps', []), ensure_ascii=False))
         )
         diagnostic_id = cur.lastrowid
         conn.commit()
@@ -93559,8 +93357,7 @@ def api_diagnostic_questions():
     """Return domain-specific diagnostic questions."""
     domain = request.args.get('domain', 'Cyber Security')
     lang = request.args.get('language', 'en')
-    q_map = _DIAGNOSTIC_QUESTIONS_AR if lang == 'ar' else _DIAGNOSTIC_QUESTIONS
-    questions = q_map.get(domain, _DIAGNOSTIC_QUESTIONS.get(domain, []))
+    questions = _diagnostic_questions(domain, lang)
     return jsonify({'success': True, 'questions': questions, 'domain': domain})
 
 
@@ -95966,67 +95763,36 @@ def api_handoff_pack():
         review_ctx  = ctx['review_findings']
         eg_ctx      = ctx['evidence_gaps']
 
-        scope_note = (
-            '- Items marked ⚠️ REQUIRE HUMAN REVIEW — AI cannot finalize these without practitioner judgment.\n'
-            '- Items marked ✅ are AI-generated and reviewed but benefit from senior sign-off.\n'
-            '- Items marked ❓ are unresolved and need evidence collection before closing.\n\n'
-        )
-
-        if lang == 'ar':
-            prompt = (
-                f"أنتج حزمة تسليم استشارية كاملة بمستوى Big4 لـ {org_name} في مجال {domain}، قطاع {sector}.\n\n"
-                f"{diag_ctx}\n{org_mem_ctx}\n"
-                f"درجة قابلية النشر: {publishability}%\n"
-                f"القضايا غير المحلولة: {unresolved}\n"
-                f"ملخص الوثيقة: {doc_summary[:600]}\n\n"
-                "أنتج الحزمة التالية بالتفصيل الكامل:\n"
-                "## 1. ملخص التشخيص والوضع الراهن\n"
-                "## 2. لقطة مستوى النضج\n"
-                "## 3. مستوى الثقة والقيود\n"
-                "## 4. القضايا غير المحلولة (مع ❓)\n"
-                "## 5. الأدلة المفقودة (مع ❓)\n"
-                "## 6. محاور المخاطر التنظيمية\n"
-                "## 7. سجل القرارات\n"
-                "## 8. سجل الافتراضات\n"
-                "## 9. أسئلة ورشة العمل مع أصحاب المصلحة\n"
-                "## 10. المقابلات المطلوبة وأولويات الاستقصاء\n"
-                "## 11. خطة العمل الاستشاري المقترحة (مع ⚠️ للبنود التي تحتاج مراجعة بشرية)\n"
-                "## 12. تسلسل مسارات العمل والأولويات\n"
-                "## 13. تقدير النطاق الاستشاري\n"
-                "## 14. البنود التي لا يجب على الذكاء الاصطناعي إنهاؤها دون مراجعة بشرية (⚠️)\n"
-            )
-        else:
-            prompt = (
-                f"Generate a complete Big4-grade Consultant Handoff Pack 2.0 for {org_name} "
-                f"in {domain}, {sector} sector.\n\n"
-                f"{diag_ctx}\n{org_mem_ctx}\n"
-                f"{scope_note}"
-                f"Publishability Score: {publishability}%\n"
-                f"Unresolved Issues: {unresolved}\n"
-                f"Document Summary: {doc_summary[:600]}\n\n"
-                "Produce the following in full consulting-grade detail:\n"
-                "## 1. Diagnostic Summary & Current-State Snapshot\n"
-                "## 2. Maturity Assessment Snapshot\n"
-                "## 3. Confidence Level & Limitations\n"
-                "## 4. Unresolved Issues Log (❓ each item)\n"
-                "## 5. Missing Evidence Register (❓ each gap)\n"
-                "## 6. Regulatory Risk Themes\n"
-                "## 7. Decision Log\n"
-                "## 8. Assumptions Log\n"
-                "## 9. Stakeholder Workshop Questions (role-specific)\n"
-                "## 10. Required Interviews & Investigation Priorities\n"
-                "## 11. Recommended Consulting Workplan (⚠️ items needing human review)\n"
-                "## 12. Workstream Sequencing & Priorities\n"
-                "## 13. Consultant Scope Estimate\n"
-                "## 14. Items AI Must NOT Finalize Without Human Review (⚠️ list)\n"
-            )
-
-        content = generate_ai_content(prompt, language=lang, task_type='generate', content_type='handoff')
+        from release_engine_v3 import supporting_prompts as _sp
+        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        _document = str((_row['content'] if _row else '') or doc_summary or '')
+        if unresolved:
+            org_mem_ctx += '\n' + '; '.join(str(u) for u in unresolved[:10])
+        _evidence = '\n'.join(x for x in (
+            diag_ctx, org_mem_ctx, tr_ctx, review_ctx, eg_ctx) if x).strip()
+        if not _evidence and len(_document) < 200:
+            return jsonify({'success': False, 'error': (
+                'ولّد الاستراتيجية أو أجرِ التشخيص أولاً؛ حزمة التسليم تُبنى عليهما.'
+                if lang == 'ar' else
+                'Generate the strategy or run the diagnostic first: the '
+                'handoff pack is built from them.')}), 400
+        content, _complete = _generate_document(
+            _sp.handoff_prompt(
+                lang, domain=domain_display_name(
+                    domain, 'ar' if lang == 'ar' else 'en'),
+                org_name=('' if org_name == 'The Organization'
+                          else (org_name or '')),
+                sector=sector or '', evidence=_evidence,
+                document=_document[:24000]),
+            lang, 'handoff')
+        _adv_err = _ai_fallback_advisory_error(content, lang)
+        if _adv_err or not content.strip():
+            return jsonify({'success': False,
+                            'error': _adv_err or 'AI generation failed'}), 502
+        content = _tidy_plain_document(content, 'derived_report', domain, lang)
         return jsonify({
-            'success': True, 'content': content,
+            'success': True, 'content': content, 'complete': _complete,
             'domain': domain, 'org_name': org_name,
-            'publishability_score': publishability,
-            'sections': 14
         })
 
     except Exception as e:
@@ -96623,6 +96389,46 @@ def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
     if not getattr(_AI_ANSWER, 'cut', False):
         return content, True
     return _dp.cut_to_whole(content), False
+
+
+def _domain_names(domain):
+    """Every name a domain is stored under: pages save the name in their URL,
+    English or Arabic."""
+    code = normalize_domain(domain)
+    return sorted({k for k, v in _DOMAIN_CODE_MAP.items() if v == code}
+                  | {str(domain or '')})
+
+
+def _latest_strategy_row(conn, user_id, domain):
+    names = _domain_names(domain)
+    return conn.execute(
+        'SELECT * FROM strategies WHERE user_id = ? AND domain IN ('
+        + ','.join('?' * len(names)) + ') ORDER BY created_at DESC, id DESC '
+        'LIMIT 1', (user_id, *names)).fetchone()
+
+
+def _ai_json(prompt, lang, content_type, check):
+    """An AI answer as checked JSON; asked for once more when it is not usable.
+
+    Returns ``(value, error)``.
+    """
+    from release_engine_v3.supporting_prompts import parse_json_answer
+    note = ''
+    for _attempt in range(2):
+        text = str(generate_ai_content(
+            prompt + note, lang, content_type=content_type) or '')
+        advisory = _ai_fallback_advisory_error(text, lang)
+        if advisory:
+            return None, advisory
+        value = check(parse_json_answer(text))
+        if value:
+            return value, ''
+        note = ('\n\nأجب بـ JSON صحيح ومكتمل فقط، بنصوص أقصر.'
+                if str(lang or '').startswith('ar') else
+                '\n\nAnswer with valid, complete JSON only, using shorter texts.')
+    return None, ('تعذّر إنشاء المحتوى كاملاً. أعد المحاولة.'
+                  if str(lang or '').startswith('ar')
+                  else 'The content could not be completed. Please try again.')
 
 
 def _incomplete_note(val, lang):
