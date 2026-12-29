@@ -738,7 +738,7 @@ function profileDownloadDoc(type, id, lang) {
             language: lang||d.language||'en',
             artifact_type: type,
             artifact_id: id,
-            generation_mode: 'consulting',
+            generation_mode: d.generation_mode || 'drafting',
             domain: d.domain || ''
         };
         fetch('/api/generate-docx-async',{method:'POST',headers:headers,body:JSON.stringify(payload)})

@@ -474,7 +474,8 @@
       if (_pureSourceToken(v)) errors.push('التكرار');
     }
     if (key === 'source') {
-      if (!_sourceLike(v)) errors.push('مصدر');
+      // any named source is valid: an Arabic register, a tool, a system
+      if (!_sourceLike(v) && !/[\u0600-\u06FF]/.test(v) && v.length < 3) errors.push('مصدر');
       if (isFreqToken(v)) errors.push('مصدر');
     }
     if (key === 'owner') {

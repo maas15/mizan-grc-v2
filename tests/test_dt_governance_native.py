@@ -708,12 +708,13 @@ def _check_governance_front_matter(doc, status_label):
         "نوع الوثيقة", "القطاع", "التصنيف", "الإصدار", "الحالة", "تاريخ الإعداد", "أعد بواسطة"]
     values = [row.cells[1].text for row in rows]
     assert values[:5] == ["نموذج الحوكمة", "بلدي", "سري", "1.0", status_label]
-    assert re.fullmatch(r"[0-9]{2} [^\W\d_]+ [0-9]{4}", values[5])
+    assert re.fullmatch(r"[0-9]{1,2} [ء-ي]+ [0-9]{4}", values[5])
     assert values[6] == "منصة ميزان GRC"
     for row in rows:
         label, value = (cell.paragraphs[0] for cell in row.cells)
         check(label, True, "start")
-        ltr = (label.text in ("الإصدار", "تاريخ الإعداد")
+        # the date is in Arabic words, so it reads right to left
+        ltr = (label.text in ("الإصدار",)
                or (label.text == "الحالة" and status_label.isascii()))
         check(value, not ltr, "right" if ltr else "start")
         if ltr:
@@ -843,8 +844,8 @@ def _check_governance_pdf_status(raw, label):
     pytest.param("docx", False, "draft", "مسودة", id="docx"),
     pytest.param("pdf", False, "draft", "مسودة", id="pdf"),
     pytest.param("docx", True, "draft", "مسودة", id="docx-varied-headings"),
-    pytest.param("docx", False, "final", "Final", id="docx-final"),
-    pytest.param("pdf", False, "final", "Final", id="pdf-final"),
+    pytest.param("docx", False, "final", "نهائية", id="docx-final"),
+    pytest.param("pdf", False, "final", "نهائية", id="pdf-final"),
     pytest.param("docx", False, None, "مسودة", id="docx-missing"),
     pytest.param("pdf", False, None, "مسودة", id="pdf-missing"),
     pytest.param("docx", False, "legacy_hold", "Legacy Hold", id="docx-legacy"),
@@ -951,7 +952,7 @@ def test_owned_saved_governance_delivery_and_reuse(
             with closing(app.get_db_direct()) as conn, conn:
                 conn.execute("UPDATE strategies SET artifact_status='reviewed' WHERE id=? AND user_id=?",
                              (record, owner))
-            reuse_label = "Reviewed"
+            reuse_label = "مُراجَعة"
         save_sections(dict(reversed(list(native_sections.items()))))
         reuse = post(client, route, payload)
         observations["reuse_status"] = reuse.status_code

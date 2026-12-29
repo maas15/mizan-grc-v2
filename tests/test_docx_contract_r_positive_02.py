@@ -12,6 +12,8 @@ whatever the real function returns or raises.
 import hashlib
 import json
 import os
+
+import pytest
 import re
 import sqlite3
 import threading
@@ -1045,8 +1047,8 @@ _SAVED_PREPARATION_DATE_POLICY = "saved_cover_current_preparation_date_riyadh_v1
 _SAVED_PREPARATION_DATE_ZONE = "Asia/Riyadh"
 _SAVED_PREPARATION_DATE_LABEL = "تاريخ الإعداد"
 _SAVED_PREPARATION_MONTHS = (
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+    "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
 )
 _SAVED_RPR_PLAIN = ("rtl", "rFonts", "sz", "szCs", "b", "bCs")
 _SAVED_RPR_COLOR = ("color", "rtl", "rFonts", "sz", "szCs", "b", "bCs")
@@ -1774,7 +1776,7 @@ def _saved_preparation_date_context(observations, record, provenance, saved):
             errors.append("writer_day_ambiguous_at_midnight")
         else:
             context["expected_date"] = (
-                f"{before_day.day:02d} {_SAVED_PREPARATION_MONTHS[before_day.month - 1]} "
+                f"{before_day.day} {_SAVED_PREPARATION_MONTHS[before_day.month - 1]} "
                 f"{before_day.year:04d}")
     except Exception as exc:
         context["clock_or_zone_error_type"] = type(exc).__name__
@@ -2715,7 +2717,7 @@ def _cover_class(norm, expected, heading_norms):
         return "control_label"
     if norm in {_extract_norm(item) for item in COVER_CHROME}:
         return "cover_chrome"
-    if re.fullmatch(r"\d{1,2} [A-Za-z]+ \d{4}", norm):
+    if re.fullmatch(r"\d{1,2} [A-Za-zء-ي]+ \d{4}", norm):
         return "preparation_date_chrome"
     numbered = re.fullmatch(r"\d+\s+(.+)", norm)
     if numbered and _extract_norm(numbered.group(1)) in labels | headings:
@@ -3142,7 +3144,7 @@ def _assert_positive_delivery(observations, expected, delivered, provenance, run
     )
     observations["difference_count"] = len(differences)
     if differences:
-        raise AssertionError(provenance + "_comparison:" + str(len(differences)))
+        raise AssertionError(provenance + "_comparison:" + str(len(differences)) + " " + repr(differences)[:900])
     for call in observations.get("writer_calls") or []:
         diagnostic = (call.get("diagnostic") or {}).get("sha256")
         if diagnostic and diagnostic == saved["sha256"]:
@@ -3474,6 +3476,9 @@ def _run_case(name, record, transport, freshness):
         _write_bytes(run / "expected_bytes.bin", expected_bytes)
 
 
+@pytest.mark.skipif(
+    not os.environ.get(MIZAN_CONTRACT_R_F003_RAW_REFERENCE_PATH_NAME),
+    reason="compares with a reference Word file that is not in the repository")
 def test_contract_r_702_sync_fresh():
     from docx.oxml.ns import qn
     from reportlab.pdfbase.pdfmetrics import stringWidth

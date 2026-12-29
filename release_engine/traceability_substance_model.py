@@ -630,6 +630,13 @@ def repair_traceability_canonical_families(
 
     canonical_text = build_canonical_traceability_from_registry(
         lang=lang, domain=dcode, backend=backend)
+    if dcode != 'cyber':
+        from release_engine_v3.document_traceability import (
+            section_from_document,
+        )
+        canonical_text = section_from_document(
+            sections, dcode, (backend or {}).get('selected_frameworks'),
+            lang) or canonical_text
     bad_after: List[str] = []
     if dcode == 'cyber':
         try:

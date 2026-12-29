@@ -131,6 +131,7 @@
             <button class="hf active" data-filter="all">{% if is_rtl %}الكل{% else %}All{% endif %}</button>
             <button class="hf" data-filter="strategy">{% if is_rtl %}استراتيجية{% else %}Strategy{% endif %}</button>
             <button class="hf" data-filter="policy">{% if is_rtl %}سياسة{% else %}Policy{% endif %}</button>
+            <button class="hf" data-filter="procedure">{% if is_rtl %}إجراء{% else %}Procedure{% endif %}</button>
             <button class="hf" data-filter="audit">{% if is_rtl %}تدقيق{% else %}Audit{% endif %}</button>
             <button class="hf" data-filter="risk">{% if is_rtl %}مخاطر{% else %}Risk{% endif %}</button>
         </div>
@@ -142,19 +143,19 @@
             <div class="doc-info">
                 <div class="title">{{ doc.title }}
                     {%- set st = doc.artifact_status or 'draft' %}
-                    <span class="doc-status-badge status-{{ st }}" title="{{ st }}">
+                    <span class="doc-status-badge status-{{ st }}" title="{{ doc.status_label }}">
                         {%- if st == 'final' %}🏆
                         {%- elif st == 'publishable' %}✅
                         {%- elif st == 'reviewed' %}🔍
                         {%- elif st == 'rejected' %}❌
                         {%- elif st == 'requires_consultant' %}👤
                         {%- elif st == 'requires_evidence' %}❓
-                        {%- else %}📝{% endif %} {{ st|replace('_',' ')|title }}
+                        {%- else %}📝{% endif %} {{ doc.status_label }}
                     </span>
                     {%- if doc.publishability_score is not none %}
                     {%- set sc = doc.publishability_score|int %}
                     {%- set sc_color = '#10b981' if sc >= 70 else ('#f59e0b' if sc >= 50 else '#ef4444') %}
-                    <span class="pub-score-mini" style="background:{{ sc_color }};" title="Publishability: {{ sc }}%">{{ sc }}</span>
+                    <span class="pub-score-mini" style="background:{{ sc_color }};" title="{% if is_rtl %}درجة فحص البنية{% else %}Structure check score{% endif %}: {{ sc }}%">{{ sc }}</span>
                     {%- endif %}
                 </div>
                 <div class="meta">
@@ -165,9 +166,9 @@
                 </div>
             </div>
             <div class="doc-actions" onclick="event.stopPropagation()">
-                <button onclick="viewDocument('{{ doc.type }}', {{ doc.id }})" title="View"><i class="fas fa-eye"></i></button>
+                <button onclick="viewDocument('{{ doc.type }}', {{ doc.id }})" title="{% if is_rtl %}عرض{% else %}View{% endif %}"><i class="fas fa-eye"></i></button>
                 <button onclick="openTraceabilityFromHistory('{{ doc.type }}', {{ doc.id }})" title="{% if is_rtl %}خريطة التتبع{% else %}Traceability Map{% endif %}" style="color:var(--primary);"><i class="fas fa-project-diagram"></i></button>
-                <button onclick="deleteDocument('{{ doc.type }}', {{ doc.id }}, this)" class="btn-del" title="Delete"><i class="fas fa-trash"></i></button>
+                <button onclick="deleteDocument('{{ doc.type }}', {{ doc.id }}, this)" class="btn-del" title="{% if is_rtl %}حذف{% else %}Delete{% endif %}"><i class="fas fa-trash"></i></button>
             </div>
         </div>
         {% endfor %}
@@ -284,13 +285,15 @@ function viewDocument(type, id){
             w.document.write('<div id="doc-body">'+renderedHTML+'</div>');
             w.document.write('<script>');
             w.document.write('var rawMd='+JSON.stringify(content)+';');
-            w.document.write('var _docType="'+type+'";var _docId='+id+';');
+            w.document.write('var _docType="'+type+'";var _docId='+id+';var _docMode='+JSON.stringify(d.generation_mode||'drafting')+';');
+            w.document.write('var _ar='+(isRtlDoc?'true':'false')+';');
+            w.document.write('function _why(m){if(!_ar)return m;if(/not been (saved and )?reviewed|"reviewed" state|artifact status/.test(m))return "الوثيقة لم تُعتمد للنشر بعد. أكمل مراجعة الجودة ثم اعتمدها.";if(/traceability/.test(m))return "لا توجد سجلات تتبّع لهذه الوثيقة.";return m;}');
             w.document.write('function downloadDoc(fmt){');
             w.document.write('  var csrfToken=window.historyExportCsrfToken||"";');
-            w.document.write('  if(!csrfToken){alert("Export blocked: reload the history page and try again.");return;}');
+            w.document.write('  if(!csrfToken){alert(_ar?"أعد تحميل صفحة المستندات ثم حاول مرة أخرى.":"Export blocked: reload the history page and try again.");return;}');
             w.document.write('  var asyncEp=fmt==="pdf"?"/api/generate-pdf-async":"/api/generate-docx-async";');
             w.document.write('  var payload={content:rawMd,filename:"'+type+'_'+id+'",language:"'+docLang+'",');
-            w.document.write('    artifact_type:_docType,artifact_id:_docId,generation_mode:"consulting"};');
+            w.document.write('    artifact_type:_docType,artifact_id:_docId,generation_mode:_docMode};');
             w.document.write('  fetch(asyncEp,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":csrfToken},body:JSON.stringify(payload)})');
             w.document.write('  .then(function(r){');
             w.document.write('    if(r.status===403){return r.json().then(function(e){throw new Error(e.error||"Export blocked");})}');
@@ -301,16 +304,16 @@ function viewDocument(type, id){
             w.document.write('    if(!d.task_id)throw new Error("No task started");');
             w.document.write('    var tries=0;');
             w.document.write('    function poll(){');
-            w.document.write('      tries++;if(tries>90){alert("Export timed out");return;}');
+            w.document.write('      tries++;if(tries>90){alert(_ar?"استغرق التصدير وقتاً أطول من المتوقع. حاول مرة أخرى.":"Export timed out");return;}');
             w.document.write('      fetch("/api/export-status/"+d.task_id).then(function(r){return r.json()}).then(function(s){');
             w.document.write('        if(s.status==="done"){window.location.href="/api/export-download/"+d.task_id;}');
-            w.document.write('        else if(s.status==="error"){alert("Export failed: "+(s.error||"unknown"));}');
+            w.document.write('        else if(s.status==="error"){alert((_ar?"تعذّر التصدير: ":"Export failed: ")+_why(s.error||"unknown"));}');
             w.document.write('        else{setTimeout(poll,3000);}');
             w.document.write('      }).catch(function(){setTimeout(poll,3000);});');
             w.document.write('    }');
             w.document.write('    setTimeout(poll,3000);');
             w.document.write('  })');
-            w.document.write('  .catch(function(e){alert("Export blocked: "+e.message)})');
+            w.document.write('  .catch(function(e){alert((_ar?"تعذّر التصدير: ":"Export blocked: ")+_why(e.message))})');
             w.document.write('}');
             w.document.write('<\/script></body></html>');
             w.document.close();
@@ -321,7 +324,7 @@ function viewDocument(type, id){
 }
 /* Delete document */
 function deleteDocument(type, id, btn){
-    if(!confirm('Delete this document?')) return;
+    if(!confirm({% if is_rtl %}'هل تريد حذف هذه الوثيقة؟ لا يمكن التراجع عن الحذف.'{% else %}'Delete this document? This cannot be undone.'{% endif %})) return;
     fetch('/api/document/'+type+'/'+id,{method:'DELETE'}).then(function(r){return r.json()}).then(function(d){
         if(d.success){
             var item = btn.closest('.doc-item');

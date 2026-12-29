@@ -713,7 +713,8 @@ def _build_kpis_section(
             from release_engine_v3.generated_kpis import merge_generated_kpis
             _merged = merge_generated_kpis(
                 ai_kpis, kpi_registry, order,
-                default_owner=_domain_default_owner.get(dcode, ''))
+                default_owner=_domain_default_owner.get(dcode, ''),
+                domain=dcode)
         except Exception:  # noqa: BLE001
             _merged = None
     if _merged:
@@ -1334,6 +1335,13 @@ def compile_canonical_strategy_document(
             repairs.append('framework_selection:framework_scope_added')
     except Exception as _isms_err:  # noqa: BLE001
         repairs.append(f'framework_selection:isms_skipped:{_isms_err!s:.60}')
+
+    from release_engine_v3.document_traceability import section_from_document
+    _own_trace = section_from_document(
+        legacy, domain, backend.get('selected_frameworks'), lang)
+    if _own_trace:
+        legacy = dict(legacy, traceability=_own_trace)
+        repairs.append('traceability:rows_of_the_document')
 
     # The Arabic digital-transformation export prints the saved text letter for
     # letter, the marks of bold text included.

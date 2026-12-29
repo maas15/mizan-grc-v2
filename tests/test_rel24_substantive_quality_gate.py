@@ -179,21 +179,21 @@ class Rel24KPISubstanceTests(unittest.TestCase):
 
     def test_patch_sla_100_repaired(self):
         sections = _live_rel24_defect_sections()
-        out, diag = finalize_kpi_substance(sections, lang='ar', backend=_backend())
+        out, diag = finalize_kpi_substance(sections, lang='ar', domain='cyber', backend=_backend())
         self.assertNotIn('نسبة الترقيع الأمني خارج SLA', out['kpis'])
         self.assertEqual(diag['generic_formula_count'], 0)
         self.assertEqual(diag['invalid_metric_rows_after'], [])
 
     def test_dlp_percentage_on_count_repaired(self):
         sections = _live_rel24_defect_sections()
-        out, diag = finalize_kpi_substance(sections, lang='ar', backend=_backend())
+        out, diag = finalize_kpi_substance(sections, lang='ar', domain='cyber', backend=_backend())
         kpi = out['kpis']
         self.assertIn('حوادث تسرب', kpi)
         self.assertNotIn('≥95%', kpi.split('حوادث')[0] if 'حوادث' in kpi else kpi)
 
     def test_generic_formula_replaced(self):
         sections = _live_rel24_defect_sections()
-        out, diag = finalize_kpi_substance(sections, lang='ar', backend=_backend())
+        out, diag = finalize_kpi_substance(sections, lang='ar', domain='cyber', backend=_backend())
         self.assertEqual(diag['generic_formula_count'], 0)
 
 
@@ -209,14 +209,14 @@ class Rel24RiskTraceabilityTests(unittest.TestCase):
 
     def test_blank_dlp_gap_repaired(self):
         sections = _live_rel24_defect_sections()
-        out, diag = finalize_traceability_substance(sections, lang='ar')
+        out, diag = finalize_traceability_substance(sections, lang='ar', domain='cyber')
         self.assertTrue(diag['blank_gap_rows_before'] or diag['bad_mappings_before'])
         self.assertEqual(diag['blank_gap_rows_after'], [])
         self.assertIn('ضعف ضوابط منع تسرب البيانات', out['traceability'])
 
     def test_ecc_incident_wrong_soc_mapping_repaired(self):
         sections = _live_rel24_defect_sections()
-        out, diag = finalize_traceability_substance(sections, lang='ar')
+        out, diag = finalize_traceability_substance(sections, lang='ar', domain='cyber')
         self.assertEqual(diag['bad_mappings_after'], [])
         self.assertIn('غياب فريق الاستجابة للحوادث CSIRT', out['traceability'])
 

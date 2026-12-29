@@ -2759,6 +2759,7 @@ TRANSLATIONS = {
         "all_domains": "All Domains",
         "strategies": "Strategies",
         "policies": "Policies",
+        "procedures": "Procedures",
         "audits": "Audits",
         "risks": "Risk Analyses",
         "filter_by": "Filter by",
@@ -2964,6 +2965,7 @@ TRANSLATIONS = {
         "all_domains": "جميع المجالات",
         "strategies": "الاستراتيجيات",
         "policies": "السياسات",
+        "procedures": "الإجراءات",
         "audits": "التدقيقات",
         "risks": "تحليلات المخاطر",
         "filter_by": "تصفية حسب",
@@ -11167,6 +11169,8 @@ _GLOSSARY_ERM_TERMS = {'ISO31000', 'COSO_ERM', 'RISK_APPETITE',
                        'RISK_TREATMENT', 'INHERENT_RISK',
                        'RESIDUAL_RISK'}
 _GLOSSARY_STANDARDS_TERMS = {'ISO27001', 'ISO22301'}
+_GLOSSARY_FRAMEWORK_TERMS = {'ECC', 'NDMO', 'PDPL', 'SDAIA', 'DGA', 'ISO31000',
+                             'COSO_ERM', 'ISO27001', 'ISO22301'}
 
 _DOMAIN_GLOSSARY_FORBIDDEN = {
     'cyber':  (_GLOSSARY_DATA_TERMS | _GLOSSARY_AI_TERMS
@@ -13206,6 +13210,33 @@ _CYBER_DCC_CAP_LABELS = {
 }
 
 
+def _registry_traceability_matrix(selected_fws_keys, lang, domain_code):
+    """The registry's rows for the selected frameworks, or ``None``.
+
+    For the board-ready sealing step only. These fixed rows used to replace
+    the document's own gaps and initiatives everywhere, and named DCC in a
+    document written for ECC alone.
+    """
+    if not _PRCY28_VERSION_FLAGS.get('rel31'):
+        return None
+    from release_engine.traceability_substance_model import (
+        build_traceability_matrix_rows_from_registry,
+    )
+    from release_engine_v3.domain_codes import normalize_domain_code
+    code = normalize_domain_code(str(domain_code or ''), default='')
+    if not code:
+        return None
+
+    def words(v):
+        return re.sub(r'[^A-Z0-9]+', ' ', str(v).upper()).split()
+    chosen = words(' '.join(str(k) for k in (selected_fws_keys or [])))
+    out = build_traceability_matrix_rows_from_registry(lang=lang, domain=code)
+    for key in ('rows', 'informative_rows'):
+        out[key] = [r for r in out.get(key) or []
+                    if words(r[0]) and words(r[0])[-1] in chosen]
+    return out if out['rows'] else None
+
+
 def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
                                domain_code='cyber'):
     """Build the framework traceability matrix.
@@ -13295,20 +13326,6 @@ def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
                   'Related Gap', 'Initiative / Activity',
                   'Metric', 'Related Risk']
         dash = '—'
-
-    # REL3.3 — domain-gated registry rebuild. Never call the substance
-    # builder without an explicit domain (blank fails closed; cyber
-    # default here is only when the caller already resolved cyber).
-    if _PRCY28_VERSION_FLAGS.get('rel31') and (domain_code or '').strip():
-        from release_engine.traceability_substance_model import (
-            build_traceability_matrix_rows_from_registry,
-        )
-        from release_engine_v3.domain_codes import normalize_domain_code
-        _trace_dcode = normalize_domain_code(
-            str(domain_code or ''), default='')
-        if _trace_dcode:
-            return build_traceability_matrix_rows_from_registry(
-                lang=lang, domain=_trace_dcode)
 
     rows = []
     fws_with_caps = []
@@ -13873,7 +13890,8 @@ def _build_traceability_matrix(content_sections, selected_fws_keys, lang,
 def _build_document_control_rows(metadata, lang):
     """Return ``[(label, value)]`` pairs for the document-control table."""
     import datetime as _dt
-    today = _dt.date.today().strftime('%d %B %Y')
+    from release_engine_v3.plain_document import cover_date as _cover_date
+    today = _cover_date(_dt.date.today(), lang)
     org      = (metadata or {}).get('org_name')   or '—'
     sector   = (metadata or {}).get('sector')     or '—'
     domain_raw = (metadata or {}).get('domain')   or ''
@@ -14014,10 +14032,18 @@ def _build_appendices_block(selected_fws_keys, lang, content_sections=None,
         except Exception:  # noqa: BLE001 — defensive
             pass
 
+    # A standard or an authority is not a term of the domain: with frameworks
+    # selected, the glossary names only those the user chose or the text cites.
+    _chosen = re.sub(r'[^A-Z0-9]', '', ' '.join(
+        str(k) for k in (selected_fws_keys or [])).upper())
+
     for ac in domain_baseline:
         if ac in used_set:
             continue
         if ac in forbidden:
+            continue
+        if (_chosen and ac in _GLOSSARY_FRAMEWORK_TERMS
+                and re.sub(r'[^A-Z0-9]', '', ac) not in _chosen):
             continue
         for _ac, _ar, _en in _GLOSSARY_TERMS:
             if _ac == ac:
@@ -14542,6 +14568,31 @@ def _build_strategy_document_model(content, metadata=None, sections=None,
                   f'{_gov_reg_err}', flush=True)
     traceability     = _build_traceability_matrix(
         content_sections, fws_keys, lang_n, domain_code=_domain_code)
+    if lang_n == 'ar' and _domain_code == 'cyber':
+        # ``document_gap_links.trace_tables`` ties these rows to the gaps of
+        # the document; a framework the registry has no rows for keeps the
+        # rows read from the document.
+        _reg_trace = _registry_traceability_matrix(fws_keys, 'ar', 'cyber')
+        if _reg_trace:
+            _reg_words = {str(r[0]).split()[-1] for r in _reg_trace['rows']}
+            for _k in ('rows', 'informative_rows'):
+                _reg_trace[_k] = list(_reg_trace.get(_k) or []) + [
+                    r for r in traceability.get(_k) or []
+                    if not _reg_words & set(re.findall(r'[A-Z]+', str(r[0])))
+                    and '—' not in (r[2], r[3])
+                    and not str(r[3]).startswith('المرحلة')]
+            traceability = _reg_trace
+    elif lang_n == 'ar' and _domain_code in (
+            'data', 'ai', 'erm', 'global', 'dt'):
+        try:
+            from release_engine_v3.document_traceability import (
+                matrix_from_document,
+            )
+            traceability = matrix_from_document(
+                traceability, content_sections, _domain_code)
+        except Exception as _dt_err:  # noqa: BLE001
+            print(f'[EXPORT-DIAG] document_traceability_skipped: {_dt_err}',
+                  flush=True)
     appendices       = _build_appendices_block(
         _scope_fws, lang_n, content_sections=content_sections,
         domain_code=_domain_code)
@@ -17644,7 +17695,8 @@ def calculate_compliance_score(user_id):
         rows = conn.execute(f'SELECT DISTINCT domain FROM {table} WHERE user_id = ?', (user_id,)).fetchall()
         for row in rows:
             if row['domain']:
-                domains_covered.add(row['domain'])
+                # one domain, whichever language its name was saved in
+                domains_covered.add(domain_display_name(row['domain'], 'en'))
     
     
     # Calculate score (weighted)
@@ -17956,7 +18008,7 @@ def calculate_maturity_levels(user_id):
         rows = conn.execute(f'SELECT DISTINCT domain FROM {table} WHERE user_id = ?', (user_id,)).fetchall()
         for row in rows:
             if row['domain']:
-                domains.add(row['domain'])
+                domains.add(domain_display_name(row['domain'], 'en'))
     
     
     # Calculate maturity (1-5 scale)
@@ -17970,7 +18022,7 @@ def calculate_maturity_levels(user_id):
     compliance = min(1 + ((policies + audits) * 0.3), 5)
     
     # Technology: based on domain coverage (Cyber, AI, DT)
-    tech_domains = len([d for d in domains if any(x in d for x in ['Cyber', 'AI', 'Digital', 'سيبراني', 'ذكاء', 'رقمي'])])
+    tech_domains = len([d for d in domains if any(x in d for x in ['Cyber', 'Artificial Intelligence', 'Digital'])])
     technology = min(1 + (tech_domains * 1.3), 5)
     
     # Process: overall completeness
@@ -18174,6 +18226,16 @@ def api_recommendations():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+_HISTORY_WORDS_AR = {
+    'draft': 'مسودة', 'reviewed': 'مُراجَعة', 'publishable': 'صالحة للنشر',
+    'final': 'نهائية', 'rejected': 'مرفوضة',
+    'requires_consultant': 'تحتاج مستشاراً', 'requires_evidence': 'تحتاج أدلة',
+    'critical': 'حرج', 'high': 'عالٍ', 'medium': 'متوسط', 'low': 'منخفض',
+    'full': 'تدقيق شامل', 'controls': 'تدقيق الضوابط',
+    'compliance': 'تدقيق الامتثال',
+}
+
+
 @app.route('/history')
 @login_required
 def document_history():
@@ -18212,7 +18274,7 @@ def document_history():
     ''', (user_id,)).fetchall()
 
     risks = conn.execute('''
-        SELECT id, domain, asset_name, threat, risk_level, created_at, 'risk' as doc_type,
+        SELECT id, domain, asset_name, threat, risk_level, language, created_at, 'risk' as doc_type,
                artifact_status, publishability_score
         FROM risks WHERE user_id = ? ORDER BY created_at DESC
     ''', (user_id,)).fetchall()
@@ -18296,6 +18358,16 @@ def document_history():
             **_safe_status(r)
         })
     
+    # Stored codes in the words of the page's language
+    _words = _HISTORY_WORDS_AR if lang == 'ar' else {}
+    for d in all_documents:
+        d['subtitle'] = _words.get(str(d['subtitle']).lower(), d['subtitle'])
+        d['status_label'] = _words.get(
+            d['artifact_status'] or 'draft',
+            (d['artifact_status'] or 'draft').replace('_', ' ').title())
+        if d['domain']:
+            d['domain'] = domain_display_name(d['domain'], lang)
+
     # Sort by date descending
     all_documents.sort(key=lambda x: x['created_at'] or '', reverse=True)
     
@@ -18505,6 +18577,10 @@ def api_get_document(doc_type, doc_id):
             'artifact_status':     doc['artifact_status'] if 'artifact_status' in keys else 'draft',
             'publishability_score': doc['publishability_score'] if 'publishability_score' in keys else None,
             'reviewer_notes':      doc['reviewer_notes'] if 'reviewer_notes' in keys else None,
+            # The mode the document was generated in: its export follows the
+            # rule of that mode, wherever the export is started.
+            'generation_mode':     (doc['generation_mode'] if 'generation_mode' in keys
+                                    else None) or 'drafting',
         }
 
     if doc_type == 'strategy':
@@ -18566,7 +18642,7 @@ def api_get_document(doc_type, doc_id):
                 'document_title': doc['document_title'] if 'document_title' in _doc_keys else '',
                 **_status_fields(doc)
             })
-    elif doc_type == 'policy':
+    elif doc_type in ('policy', 'procedure'):
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
             content = _tidy_plain_document(doc['content']) if doc['content'] else doc['content']
@@ -18584,7 +18660,7 @@ def api_get_document(doc_type, doc_id):
             content = _tidy_plain_document(
                 doc['analysis'], 'risk', doc['domain'],
                 doc['language'] if 'language' in doc.keys() else 'en') if doc['analysis'] else doc['analysis']
-            return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en'})
+            return jsonify({'success': True, 'content': content, 'domain': doc['domain'], 'language': doc['language'] if 'language' in doc.keys() else 'en', **_status_fields(doc)})
     
     return jsonify({'success': False, 'error': 'Document not found'}), 404
 
@@ -18603,7 +18679,7 @@ def api_update_document(doc_type, doc_id):
     try:
         if doc_type == 'strategy':
             conn.execute('UPDATE strategies SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
-        elif doc_type == 'policy':
+        elif doc_type in ('policy', 'procedure'):
             conn.execute('UPDATE policies SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
         elif doc_type == 'audit':
             conn.execute('UPDATE audits SET content = ? WHERE id = ? AND user_id = ?', (new_content, doc_id, user_id))
@@ -18619,6 +18695,7 @@ def api_update_document(doc_type, doc_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/document/<doc_type>/<int:doc_id>', methods=['DELETE'])
 @login_required
 def api_delete_document(doc_type, doc_id):
     """Delete a specific document."""
@@ -18628,6 +18705,7 @@ def api_delete_document(doc_type, doc_id):
     table_map = {
         'strategy': 'strategies',
         'policy': 'policies',
+        'procedure': 'policies',
         'audit': 'audits',
         'risk': 'risks'
     }
@@ -18682,7 +18760,7 @@ def api_share_document(doc_type, doc_id):
                      else strategy_document_title(doc['domain'] or '', doc['language'] or 'en'))
             domain = doc['domain']
             language = doc['language']
-    elif doc_type == 'policy':
+    elif doc_type in ('policy', 'procedure'):
         doc = conn.execute('SELECT * FROM policies WHERE id = ? AND user_id = ?', (doc_id, user_id)).fetchone()
         if doc:
             content = doc['content']
@@ -18702,7 +18780,7 @@ def api_share_document(doc_type, doc_id):
             content = doc['analysis']
             title = doc['asset_name'] or 'Risk Analysis'
             domain = doc['domain']
-            language = 'en'
+            language = doc['language'] or 'en'
     
     if not content:
         return jsonify({'success': False, 'error': 'Document not found'}), 404
@@ -20433,6 +20511,9 @@ def api_strategy_latest():
             row['document_type'] if 'document_type' in _row_keys else None)
         _cj = _json_sl.loads(_content_json_raw) if _content_json_raw else None
         _sj = _json_sl.loads(_sections_json_raw) if _sections_json_raw else None
+        _kept = _latest_written_strategy(row, _cj, attempts)
+        if _kept is not None:
+            return _kept
         if not _row_document_type and isinstance(_sj, dict):
             _row_document_type = _sj.get('_document_type')
         if not _row_document_type and isinstance(_cj, dict):
@@ -20836,9 +20917,9 @@ def api_generate_master_strategy():
             'the integrated plan.')}), 400
 
     try:
-        content, _complete = _generate_document(
+        content, _complete = _generate_master_text(
             _sp.master_prompt(lang, org_name=org_name, sector=sector,
-                              domains=domains), lang, 'master')
+                              domains=domains), lang, user_id)
     except Exception as _me:
         print(f"[MASTER-STRATEGY] AI generation failed: {_me}", flush=True)
         return jsonify({'success': False, 'error': str(_me)}), 503
@@ -22573,10 +22654,10 @@ def _gap_guide_steps_en(gap_type, domain, fw_short, name):
             f'| 6 | Independent audit and {_f} compliance verification | {_d} Team | Month 7 | Final audit report |',
         ],
         'awareness': [
-            f'| 1 | Measure current security awareness level (survey + baseline test) | {_d} Team | Month 1 | Baseline awareness report |',
+            f'| 1 | Measure current awareness level (survey + baseline test) | {_d} Team | Month 1 | Baseline awareness report |',
             f'| 2 | Design targeted training programme aligned with {_f} requirements | {_d} Lead | Months 1–2 | Approved training plan |',
             f'| 3 | Deliver awareness sessions and specialised training for all staff | {_d} Team | Months 2–5 | Training attendance records |',
-            f'| 4 | Conduct simulation exercises (phishing / social engineering) | {_d} Lead | Months 4–6 | Exercise result reports |',
+            f'| 4 | Conduct practical exercises{" (phishing / social engineering)" if "cyber" in str(_d).lower() else ""} | {_d} Lead | Months 4–6 | Exercise result reports |',
             f'| 5 | Measure programme impact and compare against baseline | {_d} Team | Months 5–6 | Impact measurement report |',
             f'| 6 | Update content and certify compliance with {_f} requirements | {_d} Lead | Month 7 | Updated content + compliance certificate |',
         ],
@@ -41233,9 +41314,12 @@ def _prcy87_build_acceptance_snapshot(
         secs.get('kpis', '') or '', lang_n)[1]
     trace_rows = []
     try:
-        trace_rows = _build_traceability_matrix(
-            secs, selected_frameworks or [], lang_n, domain_code='cyber').get(
-            'rows') or []
+        trace_rows = (
+            _registry_traceability_matrix(
+                selected_frameworks, lang_n, 'cyber')
+            or _build_traceability_matrix(
+                secs, selected_frameworks or [], lang_n,
+                domain_code='cyber')).get('rows') or []
         trace_rows, tr_diag = _prcy87_polish_traceability_rows(
             trace_rows, lang_n)
     except Exception as _te:  # noqa: BLE001
@@ -41339,8 +41423,10 @@ def _prcy87_executive_strategy_quality_polish(
         agg['kpi'] = kpi_diag
 
     try:
-        trace = _build_traceability_matrix(
-            sections, fws, lang_n, domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(fws, lang_n, 'cyber')
+            or _build_traceability_matrix(
+                sections, fws, lang_n, domain_code='cyber'))
         polished_rows, tr_diag = _prcy87_polish_traceability_rows(
             trace.get('rows') or [], lang_n)
         trace['rows'] = polished_rows
@@ -48623,9 +48709,11 @@ def _prcy68_validate_traceability_dcc_mapping(
     if not _prcy68_dcc_selected(selected_frameworks):
         return True
     try:
-        trace = _build_traceability_matrix(
-            sections or {}, selected_frameworks, lang,
-            domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(selected_frameworks, lang, 'cyber')
+            or _build_traceability_matrix(
+                sections or {}, selected_frameworks, lang,
+                domain_code='cyber'))
     except Exception:  # noqa: BLE001
         return True
     for r in (trace or {}).get('rows') or []:
@@ -49085,9 +49173,11 @@ def _prcy70_traceability_invalid_cells(sections, selected_frameworks, lang='ar')
     if not _prcy68_dcc_selected(selected_frameworks):
         return []
     try:
-        trace = _build_traceability_matrix(
-            sections or {}, selected_frameworks, lang,
-            domain_code='cyber')
+        trace = (
+            _registry_traceability_matrix(selected_frameworks, lang, 'cyber')
+            or _build_traceability_matrix(
+                sections or {}, selected_frameworks, lang,
+                domain_code='cyber'))
     except Exception:  # noqa: BLE001
         return []
     invalid = []
@@ -63679,29 +63769,14 @@ def api_generate_strategy():
 ---
 #### دليل تنفيذ الفجوة رقم 1: {"غياب " + _org_struct_detail_ar.split('.')[0] if _has_no_org_ar else "[اسم الفجوة الأولى من الجدول]"}
 
-**الإجراءات الفورية (0-30 يوم):**
-
-| الخطوة | الإجراء التقني/التنظيمي | المسؤول | المخرج |
-|--------|------------------------|---------|--------|
-{"| 1 | تقييم الهيكل التنظيمي الحالي مقابل متطلبات " + frameworks_ar + " وتوثيق الوضع الراهن | الإدارة التنفيذية | تقرير تقييم الوضع الحالي |" if _has_no_org_ar else ""}
-(أنشئ 3 صفوف: خطوات فورية محددة وقابلة للتنفيذ خاصة بهذه الفجوة تحديداً. اذكر الأنظمة أو الأدوات التقنية إذا كانت المبادرة تقنية. لا خلايا فارغة.)
-
-**أهداف المدى القصير (1-6 أشهر):**
-
-| الخطوة | الإجراء التقني/التنظيمي | المسؤول | المخرج القابل للقياس |
-|--------|------------------------|---------|---------------------|
-{"| 1 | تصميم الهيكل التنظيمي المقترح وإقراره رسمياً مع تحديد الصلاحيات وخطوط التقارير | الإدارة التنفيذية | الهيكل التنظيمي المعتمد وخطابات التعيين |" if _has_no_org_ar else ""}
-(أنشئ 3 صفوف: بناء الحل التقني/التنظيمي ومأسسته. المخرج قابل للقياس ويذكر معيار النجاح. لا خلايا فارغة.)
-
-**أهداف المدى المتوسط (6-24 شهراً):**
-
-| الخطوة | الإجراء التقني/التنظيمي | المسؤول | المخرج القابل للقياس |
-|--------|------------------------|---------|---------------------|
-(أنشئ 3 صفوف: تحسين وتوسيع وقياس الأثر الاستراتيجي. كل خطوة تحدد المعيار الذي يُقبله مجلس الإدارة دليلاً على إغلاق الفجوة. لا خلايا فارغة.)
+| الخطوة | الإجراء | المسؤول | الإطار الزمني | الناتج |
+|--------|---------|---------|----------------|--------|
+{"| 1 | تقييم الهيكل التنظيمي الحالي مقابل متطلبات " + frameworks_ar + " وتوثيق الوضع الراهن | الإدارة التنفيذية | 1-30 يوماً | تقرير تقييم الوضع الحالي |" if _has_no_org_ar else ""}
+(5 صفوف مرتبة زمنياً من أول 30 يوماً إلى 24 شهراً. كل خطوة تخص هذه الفجوة تحديداً وتذكر الوحدة أو النظام المعني، والناتج وثيقة أو سجل أو قياس محدد. الخطوة الأخيرة تثبت الإغلاق. لا خلايا فارغة.)
 
 **الأدلة المطلوبة:** ☐ (3 أدلة محددة وملموسة تُثبت إغلاق هذه الفجوة أمام الجهات التنظيمية ومجلس الإدارة)
 
-(تابع مع الفجوة رقم 2، 3، إلخ — دليل واحد لكل فجوة بالمراحل الثلاث.)
+(تابع مع الفجوة رقم 2، 3، إلخ — دليل واحد لكل فجوة.)
 
 [SECTION]
 
@@ -63746,19 +63821,7 @@ def api_generate_strategy():
 - الصيغة معادلة رياضية محددة وليس وصفاً
 - القيمة المستهدفة واقعية لمنظمة بنضج {maturity} تحقق الهدف في الإطار الزمني المحدد
 
-### أدلة تقييم المؤشرات
-
-دليل تقييم واحد لكل مؤشر — كل دليل فريد ومحدد لذلك المؤشر.
-
----
-#### دليل تقييم المؤشر رقم 1: [اسم المؤشر الأول من الجدول]
-| الخطوة | الإجراء | الأداة/النظام | المسؤول | المخرج |
-|--------|---------|---------------|---------|--------|
-(4 صفوف: جمع البيانات، الاحتساب، التحقق، إعداد التقرير. كل خطوة تسمي أداة ومسؤول محدد. لا خلايا فارغة.)
-
-**صيغة الاحتساب:** [المعادلة الرياضية الكاملة]
-
-(تابع مع المؤشر رقم 2، 3، إلخ.)
+(اكتفِ بالجدول: يبني النظام أدلة تقييم المؤشرات منه.)
 
 [SECTION]
 
@@ -63782,14 +63845,7 @@ def api_generate_strategy():
 ### المخاطر الرئيسية
 | # | المخاطر | الاحتمالية | التأثير | خطة المعالجة | المالك |
 |---|---------|-----------|--------|-------------|--------|
-(6 مخاطر خاصة بوضع هذه المنظمة. خطة التخفيف قابلة للتنفيذ وليست عامة. لا خلايا فارغة.)
-
----
-
-تنبيه هام — كتلة المزامنة المخفية:
-بعد انتهاء الوثيقة بالكامل، أضف كتلة مخفية لتكامل النظام.
-الصيغة: <json_sync>{{"initiatives":[{{"title":"...","pillar":"..."}}],"gaps":[{{"name":"...","priority":"high","description":"..."}}],"kpis":[{{"name":"...","target":"...","timeframe":"...","formula":"(A÷B)×100","data_source":"..."}}],"risks":[{{"name":"...","likelihood":"...","impact":"..."}}]}}</json_sync>
-املأها بالبيانات الفعلية من استراتيجيتك أعلاه. حقل formula يجب أن يحتوي الصيغة الرياضية الفعلية من جدول المؤشرات. هذه الكتلة تُعالج آلياً وتُزال من العرض."""
+(6 مخاطر خاصة بوضع هذه المنظمة. خطة التخفيف قابلة للتنفيذ وليست عامة. لا خلايا فارغة.)"""
         else:
             # Map domain to context description
             domain_context = {
@@ -64390,25 +64446,26 @@ EXAMPLE WRONG ROW: | 1 | Deploy monitoring solution | Team | Month 6 | Approved 
 ## 6. Key Performance Indicators
 
 ### KPIs:
-| # | KPI Description | Target Value | Calculation Formula | Justification | Timeframe |
-|---|-----------------|--------------|---------------------|---------------|-----------|
+| # | KPI Description | Type | Target Value | Calculation Formula | Data Source | Owner | Frequency | Timeframe |
+|---|-----------------|------|--------------|---------------------|-------------|-------|-----------|-----------|
 (Generate exactly ONE KPI per strategic objective from Section 1. STRICT COLUMN RULES:
   - Column "#": Row number only: 1, 2, 3... NEVER put the KPI name here.
   - Column "KPI Description": The SHORT NAME of the KPI (e.g. "Governance Structure Completeness Rate"). NEVER blank.
   - Column "Target Value": Specific target (e.g. "100%", "≤ 24 hours"). NEVER blank.
   - Column "Calculation Formula": A real mathematical expression e.g. "(Filled Roles ÷ Total Required Roles) × 100". NEVER a description.
-  - Column "Justification": Why this KPI matters to THIS organization. NEVER blank.
+  - Column "Type": KPI, or KRI for a risk indicator.
+  - Column "Data Source": the register, report or system of THIS organization that holds the data. NEVER blank.
+  - Column "Owner": one role title. NEVER blank.
+  - Column "Frequency": Weekly, Monthly or Quarterly. NEVER blank.
   - Column "Timeframe": e.g. "6 months". NEVER blank.
-KPIs must measure gap closure, not process activity. NO empty cells. ALL 6 columns required per row.)
+KPIs must measure gap closure, not process activity. NO empty cells. ALL 9 columns required per row.)
 
 CRITICAL KPI RULES:
 - KPIs measure outcomes, not activities ("% of critical assets with approved classification" not "classification policy approved")
 - Formula must be a specific mathematical expression — never a description
 - Target value must be realistic for a {maturity} maturity organization achieving it by the stated timeframe
 - NEVER put the KPI name in the # column — # is for row numbers ONLY
-- WRONG (KPI name in # column): | AI Governance Structure Completeness Rate | 100% | (Filled ÷ Total) × 100 | Closes Gap #1 | 6 months |
-- WRONG (timeframe in # column): | 6 months | AI Governance Rate | 100% | (Filled ÷ Total) × 100 | Closes Gap #1 | 12 months |
-- CORRECT: | 1 | AI Governance Structure Completeness Rate | 100% | (Filled Roles ÷ Total Required Roles) × 100 | Closes Gap #1 — governance structure is the prerequisite for all SDAIA controls | 6 months |
+- CORRECT: | 1 | Governance Structure Completeness Rate | KPI | 100% | (Filled Roles ÷ Total Required Roles) × 100 | Approved organisation chart | HR Director | Quarterly | 6 months |
 
 ### KPI Assessment Guidelines
 
@@ -64478,14 +64535,7 @@ CORRECT: | 2 | Regulatory Interpretation Alignment | Consistent {fw_short} appli
 |---|------|------------|--------|-----------------|-------|
 (6 risks — specific to THIS organization's situation. Mitigation must be actionable, not generic. NO empty cells.
 WRONG: | 1 | Implementation Delays | Medium |  |  |  |
-CORRECT: | 1 | AI Governance Implementation Delays | Medium | High | Establish dedicated PMO with weekly executive reporting and milestone-based resource allocation | PMO Lead |)
-
----
-
-IMPORTANT — HIDDEN SYNC BLOCK:
-After the entire document, append a hidden block for system integration.
-Format: <json_sync>{{"initiatives":[{{"title":"...","pillar":"..."}}],"gaps":[{{"name":"...","priority":"high","description":"..."}}],"kpis":[{{"name":"...","target":"...","timeframe":"...","formula":"(A÷B)×100","data_source":"..."}}],"risks":[{{"name":"...","likelihood":"...","impact":"..."}}]}}</json_sync>
-Populate with the ACTUAL data from your strategy above. The "formula" field must contain the real mathematical formula from the KPI table. This block is machine-parsed and will be stripped from display."""
+CORRECT: | 1 | AI Governance Implementation Delays | Medium | High | Establish dedicated PMO with weekly executive reporting and milestone-based resource allocation | PMO Lead |)"""
             # ── end of else: technical strategy prompt ──────────────────────
 
         # ── Structured logging before main AI call ───────────────────────────
@@ -64521,7 +64571,8 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
                           f"{_np_terms}", flush=True)
             except Exception as _np_e:  # noqa: BLE001 — never block generation
                 print(f"[STRATEGY-DIAG] prompt_neutralize_skipped: {_np_e}", flush=True)
-            content = generate_ai_content(prompt, lang, content_type='strategy')
+            content = _generate_strategy_text(
+                prompt, lang, in_parts=not is_board_summary)
             org_facts.remember_draft(content)
         except Exception as _gen_exc:
             _elapsed = round(_time_mod.perf_counter() - _t0, 2)
@@ -64558,6 +64609,13 @@ Populate with the ACTUAL data from your strategy above. The "formula" field must
             _is_quota = 'quota' in _advisory_err.lower() or 'حد الاستخدام' in _advisory_err
             return jsonify({'success': False, 'error': _advisory_err,
                             'limit_reached': bool(_is_quota)}), 503
+
+        # An English strategy that came back complete is saved as written.
+        if (lang == 'en' and _document_type == 'strategy'
+                and not is_board_summary):
+            _written = _save_written_strategy(content, prompt, data, domain)
+            if _written is not None:
+                return _written
 
         # ── STEP 2: Big-4 Narrative Synthesis — DISABLED ────────────────────
         # This second AI call was causing request timeouts on Render (30 s proxy
@@ -79236,7 +79294,10 @@ def api_generate_pdf_async():
     if _rel3611_ctx:
         if _rel3611_ctx.get('strategy_id'):
             _art_id_a = _rel3611_ctx['strategy_id']
-            data['strategy_id'] = _rel3611_ctx['strategy_id']
+            # The number of a policy, audit or risk analysis is not a strategy
+            # number: sent as one, it met whichever strategy carries it.
+            if _art_type_a not in _EXPORT_OWNER_TABLES:
+                data['strategy_id'] = _rel3611_ctx['strategy_id']
             data['artifact_id'] = _rel3611_ctx['strategy_id']
         lang = _rel3611_ctx.get('lang') or lang
     try:
@@ -79477,6 +79538,7 @@ def api_generate_pdf_async():
                       'document_type': _rel33_export_document_type(_art_type_inner),
                       'generation_mode': _gen_mode_inner,
                       'strategy_id': (
+                          None if _art_type_a in _EXPORT_OWNER_TABLES else
                           _export_numeric_sid_pdf or _export_strategy_id_pdf),
                       'risk_id': _export_risk_id_pdf,
                       # PR-5B.8S — forward selected frameworks so the
@@ -79985,7 +80047,7 @@ def _arabic_governance_cover_status(status):
 
     if not status or status == 'draft':
         return 'مسودة'
-    return do_title(status.replace('_', ' '))
+    return _HISTORY_WORDS_AR.get(status) or do_title(status.replace('_', ' '))
 
 
 def _saved_governance_binding(snapshot, cover):
@@ -80124,6 +80186,7 @@ def _saved_strategy_pdf_response(bound, filename):
     if not bound.get('saved_cover'):
         return jsonify(error='Saved PDF cover metadata unavailable'), 422
     cover = dict(bound['saved_cover'])
+    cover['artifact_status'] = _arabic_governance_cover_status(cover['artifact_status'])
     domain = bound['domain_display']
     try:
         _enforce_export_domain_isolation_from_text(
@@ -80257,7 +80320,10 @@ def api_generate_docx_async():
     if _rel3611_ctx:
         if _rel3611_ctx.get('strategy_id'):
             _art_id_a = _rel3611_ctx['strategy_id']
-            data['strategy_id'] = _rel3611_ctx['strategy_id']
+            # The number of a policy, audit or risk analysis is not a strategy
+            # number: sent as one, it met whichever strategy carries it.
+            if _art_type_a not in _EXPORT_OWNER_TABLES:
+                data['strategy_id'] = _rel3611_ctx['strategy_id']
             data['artifact_id'] = _rel3611_ctx['strategy_id']
         lang = _rel3611_ctx.get('lang') or lang
     try:
@@ -80867,6 +80933,8 @@ def _strategy_display_content(content, row):
       made the viewer print the rows as one long line of pipes.
     * The saved text names the domain's default frameworks; the viewer shows
       the frameworks the user selected, as the exported files do."""
+    if _written_strategy_sections(row):
+        return content
     text = _MD_TABLE_GAP_RE.sub(r'\1\n', str(content or ''))
     try:
         from release_engine_v3.framework_selection_projection import (
@@ -80919,6 +80987,39 @@ def _sections_as_viewer(strategy_id, sections):
         return sections
 
 
+_PLAIN_EXPORT_LABELS = {
+    'policy': ('وثيقة سياسة', 'Policy Document'),
+    'procedure': ('وثيقة إجراء', 'Procedure Document'),
+    'audit': ('تقرير التدقيق', 'Audit Report'),
+    'risk': ('تحليل المخاطر', 'Risk Analysis'),
+}
+
+
+def _fill_saved_plain_export_context(data, kind):
+    """The same for a policy, procedure, audit or risk analysis opened from
+    "My documents": without its domain and document type the export took it
+    for a strategy with missing sections and refused it."""
+    try:
+        doc_id = int(data.get('artifact_id') or 0)
+    except (TypeError, ValueError):
+        return data
+    uid = session.get('user_id')
+    if not doc_id or not uid:
+        return data
+    row = get_db().execute(
+        f'SELECT domain, language FROM {_EXPORT_OWNER_TABLES[kind]} '
+        'WHERE id = ? AND user_id = ?', (doc_id, uid)).fetchone()
+    if not row:
+        return data
+    out = dict(data)
+    if not str(out.get('domain') or '').strip() and row['domain']:
+        out['domain'] = row['domain']
+    if not str(out.get('doc_type') or '').strip():
+        ar = str(out.get('language') or row['language'] or '').lower().startswith('ar')
+        out['doc_type'] = _PLAIN_EXPORT_LABELS[kind][0 if ar else 1]
+    return out
+
+
 def _fill_saved_strategy_export_context(data):
     """Complete an export request from the saved strategy it refers to.
 
@@ -80928,7 +81029,10 @@ def _fill_saved_strategy_export_context(data):
     try:
         if not isinstance(data, dict):
             return data
-        if str(data.get('artifact_type') or 'strategy').strip().lower() != 'strategy':
+        _kind = str(data.get('artifact_type') or 'strategy').strip().lower()
+        if _kind in _EXPORT_OWNER_TABLES:
+            return _fill_saved_plain_export_context(data, _kind)
+        if _kind != 'strategy':
             return data
         try:
             sid = int(data.get('artifact_id') or data.get('strategy_id') or 0)
@@ -80953,7 +81057,7 @@ def _fill_saved_strategy_export_context(data):
             sel = _selected_frameworks_of_saved_strategy(row)
             if sel:
                 out['selected_frameworks'] = sel
-        return out
+        return _written_strategy_export(out, row)
     except Exception as _ctx_e:  # noqa: BLE001
         print(f'[EXPORT-DIAG] saved_strategy_context_skipped: {_ctx_e}',
               flush=True)
@@ -82106,11 +82210,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             'January', 'February', 'March', 'April', 'May', 'June',
             'July', 'August', 'September', 'October', 'November', 'December',
         )
-        today = (
-            f'{_saved_cover_prepared_date.day:02d} '
-            f'{_saved_cover_month_names[_saved_cover_prepared_date.month - 1]} '
-            f'{_saved_cover_prepared_date.year:04d}'
-        )
+        from release_engine_v3.plain_document import cover_date as _cover_date
+        today = _cover_date(_saved_cover_prepared_date, 'ar')
         bar_p = doc.add_paragraph()
         bar_run = bar_p.add_run(fields['org_name'])
         bar_run.bold = True
@@ -82294,7 +82395,8 @@ def _build_docx_bytes(content, filename, lang, org_name='', sector='', doc_type=
             ) from _saved_cover_draw_exc
     else:
         try:
-            _today_docx = _dt_docx.date.today().strftime('%d %B %Y')
+            from release_engine_v3.plain_document import cover_date as _cover_date
+            _today_docx = _cover_date(_dt_docx.date.today(), lang)
             _org_display = org_name.strip() if org_name and org_name.strip() else 'The Organization'
             _sector_display = sector.strip() if sector and sector.strip() else '—'
             if _docx_plain:
@@ -85386,7 +85488,9 @@ def _sanitize_pdf_story(story):
     for fl in (story or []):
         if fl is None:
             continue
-        if Spacer is not None and isinstance(fl, Spacer):
+        # a conditional page break is a Spacer without a width; it is no blank
+        if (Spacer is not None and isinstance(fl, Spacer)
+                and type(fl).__name__ != 'CondPageBreak'):
             try:
                 _w_raw = getattr(fl, 'width', None)
                 _h_raw = getattr(fl, 'height', None)
@@ -86015,6 +86119,48 @@ def api_generate_pdf():
                         return text
                 arabic_reshaper = _FallbackReshaper()
 
+        # An organisation's Arabic name inside an English file: Helvetica has
+        # no Arabic letters and drew black squares.
+        _AR_RUN = re.compile(
+            '[\u0600-\u06ff\ufb50-\ufefc]+(?:[ \u200e\u200f]+'
+            '[\u0600-\u06ff\ufb50-\ufefc]+)*')
+        _latin_ar_font = None
+        if not is_arabic and _AR_RUN.search(
+                f'{content} {org_name_pdf} {sector_pdf} {doc_type_pdf}'):
+            try:
+                _latin_ar_font = _ensure_arabic_pdf_font(required=True)
+            except Exception as _laf_e:  # noqa: BLE001
+                print(f'[FONT-REG] Arabic name in an English file: {_laf_e}',
+                      flush=True)
+
+        def _shape_run(txt):
+            import arabic_reshaper as _ar_run
+            from bidi.algorithm import get_display as _gd_run
+            return _gd_run(_ar_run.reshape(txt), base_dir='R')
+
+        def _draw_latin(cv, x, y, txt, font, size, right=False):
+            """drawString for English pages; Arabic words get their font."""
+            txt = str(txt or '')
+            if _latin_ar_font is None or not _AR_RUN.search(txt):
+                cv.setFont(font, size)
+                (cv.drawRightString if right else cv.drawString)(x, y, txt)
+                return
+            runs, at = [], 0
+            ar_font = _latin_ar_font[1 if 'Bold' in font else 0]
+            for m in _AR_RUN.finditer(txt):
+                if m.start() > at:
+                    runs.append((txt[at:m.start()], font))
+                runs.append((_shape_run(m.group(0)), ar_font))
+                at = m.end()
+            if at < len(txt):
+                runs.append((txt[at:], font))
+            if right:
+                x -= sum(cv.stringWidth(t, f, size) for t, f in runs)
+            for t, f in runs:
+                cv.setFont(f, size)
+                cv.drawString(x, y, t)
+                x += cv.stringWidth(t, f, size)
+
         # Direction marks (U+200E / U+200F) steer the bidi algorithm — e.g.
         # they keep "≤ 4" from being mirrored into "≥ 4" inside an Arabic
         # sentence — but the PDF font draws them as a thin bar. They have
@@ -86312,6 +86458,12 @@ def api_generate_pdf():
             parts = _re_pp.split(r'\*\*(.+?)\*\*', text)
             esc = lambda t: (t.replace('&', '&amp;').replace('<', '&lt;')
                              .replace('>', '&gt;'))
+            if _latin_ar_font is not None:
+                _esc_latin = esc
+                esc = lambda t: _AR_RUN.sub(
+                    lambda m: f'<font name="{_latin_ar_font[0]}">'
+                              f'{_shape_run(m.group(0))}</font>',
+                    _esc_latin(t))
             if not is_arabic:
                 out = ''.join(
                     f'<b>{esc(t)}</b>' if k % 2 else esc(t)
@@ -86974,7 +87126,8 @@ def api_generate_pdf():
         # BIG-4 COVER PAGE  (full-page canvas draw — no story elements)
         # ══════════════════════════════════════════════════════════════════
         import datetime
-        _cover_today = datetime.date.today().strftime('%d %B %Y')
+        from release_engine_v3.plain_document import cover_date as _cover_date
+        _cover_today = _cover_date(datetime.date.today(), lang)
         _pdf_plain = (
             not _is_strategy_pdf_local
             and _is_plain_document_export(domain_pdf, lang, _art_type_p))
@@ -87143,7 +87296,7 @@ def api_generate_pdf():
                     pass
                 c.drawRightString(pw - 30, _mid_y + 26, _cover_org_draw)
             else:
-                c.drawString(30, _mid_y + 26, _cover_org_draw)
+                _draw_latin(c, 30, _mid_y + 26, _cover_org_draw, 'Helvetica', 12)
 
             # ── Metadata panel ────────────────────────────────────────────
             _meta_y = ph * 0.30
@@ -87208,7 +87361,11 @@ def api_generate_pdf():
                         _disp_val = _gd2(_ar2.reshape(_disp_val))
                     except Exception:
                         pass
-                c.drawString(_cx, _cy - 14, _disp_val[:30])
+                if is_arabic:
+                    c.drawString(_cx, _cy - 14, _disp_val[:30])
+                else:
+                    _draw_latin(c, _cx, _cy - 14, _disp_val[:30],
+                                'Helvetica-Bold', 9)
 
             # ── Classification banner ─────────────────────────────────────
             c.setFillColor(_HC('#7F1D1D'))
@@ -90141,7 +90298,8 @@ def api_generate_pdf():
                             table_data, available_width,
                             lambda _t: _sw_cells(
                                 arabic_reshaper.reshape(_t) if is_arabic else _t,
-                                _cell_f, 10), _CELL_PADDING + 3)
+                                _cell_f, 7.5 if col_count >= 8 else 10),
+                            13 if col_count >= 8 else _CELL_PADDING + 3)
                     # If table is empty / degenerate, fall back to equal distribution
                     if not col_widths:
                         col_widths = [available_width / max(col_count, 1)] * col_count
@@ -90213,7 +90371,13 @@ def api_generate_pdf():
 
                     # KPMG typography standard: 10pt for all body text including table cells
                     # For wide tables (7+ cols) use 9pt minimum to fit content on page
-                    if col_count >= 7:
+                    _cell_side = 12
+                    if _pdf_plain and col_count >= 8:
+                        # nine columns: whole words need smaller type
+                        _cell_font_size = 7.5
+                        _cell_leading   = 10
+                        _cell_side = 5
+                    elif col_count >= 7:
                         _cell_font_size = 9.0
                         _cell_leading   = 12
                     elif col_count == 6:
@@ -90265,6 +90429,10 @@ def api_generate_pdf():
                         splitLongWords=0 if is_arabic else 1,
                         wordWrap=None if is_arabic else 'CJK',
                     )
+                    if _pdf_plain:
+                        # the columns are at least as wide as their longest
+                        # word, so words stay whole ("Confirm/ed")
+                        cell_style.wordWrap = header_cell_style.wordWrap = None
                     
                     wrapped_data = []
                     for row_idx, row in enumerate(table_data):
@@ -90281,7 +90449,7 @@ def api_generate_pdf():
                                 wrapped_row.append(Paragraph(
                                     _plain_pdf_markup(
                                         cell_text, '', _pl_cs,
-                                        room=col_widths[col_idx] - 25)
+                                        room=col_widths[col_idx] - 2 * _cell_side - 1)
                                     if cell_text else '', _pl_cs))
                                 continue
                             if cell_text:
@@ -90371,8 +90539,8 @@ def api_generate_pdf():
                         ('TOPPADDING',    (0, 1), (-1, -1), 6),
                         ('BOTTOMPADDING', (0, 1), (-1, -1), 6),
                         # L/R padding (must match smart engine's _CELL_PADDING/2 = 12pt)
-                        ('LEFTPADDING',   (0, 0), (-1, -1), 12),
-                        ('RIGHTPADDING',  (0, 0), (-1, -1), 12),
+                        ('LEFTPADDING',   (0, 0), (-1, -1), _cell_side),
+                        ('RIGHTPADDING',  (0, 0), (-1, -1), _cell_side),
                         # Outer box
                         ('BOX',           (0, 0), (-1, -1), 0.5, _B4_RULE),
                         # Horizontal dividers between body rows
@@ -90435,7 +90603,10 @@ def api_generate_pdf():
             if _pdf_plain and line.startswith('#'):
                 # A heading needs room for something under it.
                 from reportlab.platypus import CondPageBreak as _CondBreak
-                story.append(_CondBreak(1.7 * inch))
+                # a heading keeps the start of what it introduces; a section
+                # heading is usually followed by another one and a table
+                story.append(_CondBreak(
+                    (2.2 if line.startswith('###') else 3.1) * inch))
 
             if line.startswith('#### '):
                 raw_text = line[5:]
@@ -90651,6 +90822,10 @@ def api_generate_pdf():
         if _pdf_plain:
             _doc_title_footer = _pdf_plain_title or _cover_domain_label
             _today_footer = _plain.cover_date(_dt.date.today(), lang)
+        elif is_arabic:
+            from release_engine_v3.plain_document import cover_date as _cd_ar
+            _doc_title_footer = _cover_domain_label
+            _today_footer = _cd_ar(_dt.date.today(), lang)
 
         def _on_page(canvas_obj, doc_obj):
             """Big4-style running header and footer on every page after cover."""
@@ -90705,7 +90880,8 @@ def api_generate_pdf():
             else:
                 canvas_obj.drawString(_lm, _bar_y + 9, _hdr_title)
                 canvas_obj.setFont(_hdr_regular, 7.5)
-                canvas_obj.drawRightString(_rm, _bar_y + 9, _hdr_org)
+                _draw_latin(canvas_obj, _rm, _bar_y + 9, _hdr_org,
+                            _hdr_regular, 7.5, right=True)
 
             # ── Footer: orange rule + classification / page / date ────────────
             _footer_rule_y = 22
@@ -90713,7 +90889,7 @@ def api_generate_pdf():
             canvas_obj.rect(_lm, _footer_rule_y, _rm - _lm, 1, fill=1, stroke=0)
             canvas_obj.setFillColor(_GRAY_C)
             canvas_obj.setFont('Helvetica', 7)
-            if is_arabic and _pdf_plain:
+            if is_arabic:
                 canvas_obj.setFont(_hdr_regular, 7)
                 canvas_obj.drawRightString(
                     _rm, _footer_rule_y - 10,
@@ -91558,7 +91734,12 @@ def set_language(lang):
 # EXCEL EXPORT
 # ============================================================================
 
+_EXCEL_SCORE_NOTE = (
+    'The score follows the number of documents produced on the platform. It is '
+    'not a measurement of compliance with a framework.')
 _EXCEL_AR = {
+    _EXCEL_SCORE_NOTE: ('تتبع الدرجة عدد الوثائق المنتَجة على المنصة، وليست '
+                        'قياساً للامتثال لإطار معيّن.'),
     'Analytics Summary': 'ملخص التحليلات', 'Risk Register': 'سجل المخاطر',
     'Document Inventory': 'قائمة الوثائق',
     'COMPLIANCE SCORE SUMMARY': 'ملخص درجة الامتثال',
@@ -91578,7 +91759,7 @@ _EXCEL_AR = {
     'Threat': 'التهديد', 'Risk Level': 'مستوى الخطر', 'Date': 'التاريخ',
     'Type': 'النوع', 'Title/Name': 'العنوان', 'Language': 'اللغة',
     'Created': 'تاريخ الإنشاء', 'Strategy': 'استراتيجية', 'Policy': 'سياسة',
-    'Audit': 'تدقيق', 'ar': 'العربية', 'en': 'الإنجليزية',
+    'Audit': 'تدقيق', 'Procedure': 'إجراء', 'Risk Analysis': 'تحليل مخاطر', 'ar': 'العربية', 'en': 'الإنجليزية',
     'LOW': 'منخفض', 'MEDIUM': 'متوسط', 'HIGH': 'عالٍ', 'CRITICAL': 'حرج',
 }
 
@@ -91648,12 +91829,15 @@ def api_generate_excel():
                     cell.border = thin_border
             
                 metrics = [
-                    ('Overall Score', f"{compliance['score']}%", '80%', 'Good' if compliance['score'] >= 60 else 'Needs Improvement'),
-                    ('Strategies', compliance['strategies'], '5', '✓' if compliance['strategies'] >= 3 else '✗'),
-                    ('Policies', compliance['policies'], '10', '✓' if compliance['policies'] >= 5 else '✗'),
-                    ('Audits', compliance['audits'], '5', '✓' if compliance['audits'] >= 3 else '✗'),
-                    ('Risk Assessments', compliance['risks'], '10', '✓' if compliance['risks'] >= 5 else '✗'),
-                    ('Domains Covered', compliance['domains_covered'], '5', '✓' if compliance['domains_covered'] >= 3 else '✗'),
+                    ('Overall Score', f"{compliance['score']}%", '80%', 'Good' if compliance['score'] >= 80 else 'Needs Improvement'),
+                ] + [
+                    # the counts at which the score gives full marks
+                    (name, compliance[key], target,
+                     '✓' if compliance[key] >= target else '✗')
+                    for name, key, target in (
+                        ('Strategies', 'strategies', 6), ('Policies', 'policies', 10),
+                        ('Audits', 'audits', 6), ('Risk Assessments', 'risks', 10),
+                        ('Domains Covered', 'domains_covered', 5))
                 ]
             
                 for row, (metric, value, target, status) in enumerate(metrics, 4):
@@ -91662,6 +91846,11 @@ def api_generate_excel():
                     ws.cell(row=row, column=3, value=target).border = thin_border
                     ws.cell(row=row, column=4, value=status).border = thin_border
             
+                ws['A10'] = _EXCEL_SCORE_NOTE
+                ws.merge_cells('A10:D10')
+                ws.row_dimensions[10].height = 45
+                ws['A10'].alignment = cell_alignment
+
                 # Maturity Section
                 ws['A12'] = 'MATURITY RADAR SCORES'
                 ws['A12'].font = Font(bold=True, size=14, color="1D2B4F")
@@ -91754,21 +91943,24 @@ def api_generate_excel():
                 row = 2
             
                 # Strategies
-                strategies = conn.execute('SELECT domain, org_name, language, created_at FROM strategies WHERE user_id = ?', (user_id,)).fetchall()
+                strategies = conn.execute('SELECT domain, org_name, document_title, language, created_at FROM strategies WHERE user_id = ?', (user_id,)).fetchall()
                 for s in strategies:
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
                     ws.cell(row=row, column=2, value='Strategy').border = thin_border
                     ws.cell(row=row, column=3, value=s['domain']).border = thin_border
-                    ws.cell(row=row, column=4, value=s['org_name']).border = thin_border
+                    ws.cell(row=row, column=4, value=' — '.join(x for x in (
+                        s['document_title'] or strategy_document_title(
+                            s['domain'] or '', s['language'] or 'en'),
+                        s['org_name']) if x)).border = thin_border
                     ws.cell(row=row, column=5, value=s['language']).border = thin_border
                     ws.cell(row=row, column=6, value=s['created_at'][:10] if s['created_at'] else '').border = thin_border
                     row += 1
             
                 # Policies
-                policies = conn.execute('SELECT domain, policy_name, language, created_at FROM policies WHERE user_id = ?', (user_id,)).fetchall()
+                policies = conn.execute('SELECT domain, policy_name, language, created_at, COALESCE(is_procedure, 0) AS is_procedure FROM policies WHERE user_id = ?', (user_id,)).fetchall()
                 for p in policies:
                     ws.cell(row=row, column=1, value=row-1).border = thin_border
-                    ws.cell(row=row, column=2, value='Policy').border = thin_border
+                    ws.cell(row=row, column=2, value='Procedure' if p['is_procedure'] else 'Policy').border = thin_border
                     ws.cell(row=row, column=3, value=p['domain']).border = thin_border
                     ws.cell(row=row, column=4, value=p['policy_name']).border = thin_border
                     ws.cell(row=row, column=5, value=p['language']).border = thin_border
@@ -91785,10 +91977,20 @@ def api_generate_excel():
                     ws.cell(row=row, column=5, value=a['language']).border = thin_border
                     ws.cell(row=row, column=6, value=a['created_at'][:10] if a['created_at'] else '').border = thin_border
                     row += 1
-            
-            
+
+                # Risk analyses
+                for k in conn.execute(
+                        'SELECT domain, asset_name, language, created_at '
+                        'FROM risks WHERE user_id = ?', (user_id,)).fetchall():
+                    for col, value in enumerate((
+                            row - 1, 'Risk Analysis', k['domain'],
+                            k['asset_name'], k['language'],
+                            (k['created_at'] or '')[:10]), 1):
+                        ws.cell(row=row, column=col, value=value).border = thin_border
+                    row += 1
+
                 ws.column_dimensions['A'].width = 5
-                ws.column_dimensions['B'].width = 12
+                ws.column_dimensions['B'].width = 16
                 ws.column_dimensions['C'].width = 20
                 ws.column_dimensions['D'].width = 35
                 ws.column_dimensions['E'].width = 10
@@ -92602,7 +92804,7 @@ Important rules:
         
         from release_engine_v3 import supporting_prompts as _sp
         result, _err = _ai_json(
-            prompt + _sp.education_rules(lang), lang, 'podcast',
+            prompt + _sp.education_rules(lang) + _nca_names(prompt, lang), lang, 'podcast',
             _sp.clean_dialogue)
         if not result:
             return jsonify({'success': False, 'error': _err}), 502
@@ -92687,7 +92889,7 @@ Content must be different each time with examples relevant to GRC professionals.
         
         from release_engine_v3 import supporting_prompts as _sp
         result, _err = _ai_json(
-            prompt + _sp.education_rules(lang), lang, 'training',
+            prompt + _sp.education_rules(lang) + _nca_names(prompt, lang), lang, 'training',
             _sp.clean_quiz if content_type == 'quiz' else _sp.clean_lesson)
         if not result:
             return jsonify({'success': False, 'error': _err}), 502
@@ -93976,6 +94178,231 @@ def _take_gap_guides(text):
     return re.sub(r'\n-{3,}\s*$', '', ''.join(rest).rstrip()).rstrip(), guides
 
 
+def _generate_strategy_text(prompt, lang, in_parts=True):
+    """The first draft of a strategy, its parts asked for side by side.
+
+    A part that fails is left to the completeness pass, which asks for the
+    missing sections; when none succeeds the error of the first is raised.
+    """
+    from release_engine_v3.strategy_prompt_rules import (
+        PARTS, join_parts, part_prompt)
+    if not in_parts or prompt.count('[SECTION]') < 6:
+        return generate_ai_content(prompt, lang, content_type='strategy')
+    from concurrent.futures import ThreadPoolExecutor
+    user_id = session.get('user_id')
+
+    def _ask(keys):
+        return _generate_document(
+            part_prompt(prompt, keys, lang), lang, 'strategy',
+            user_id=user_id, rounds=1)[0]
+
+    answers, errors = [], []
+    task_id = _strategy_heartbeat_begin_ai_call(section='strategy')
+    try:
+        with ThreadPoolExecutor(max_workers=len(PARTS)) as pool:
+            jobs = [(keys, pool.submit(_ask, keys)) for keys in PARTS]
+            for keys, job in jobs:
+                try:
+                    text = job.result()
+                    if _ai_fallback_advisory_error(text, lang):
+                        return text     # quota message: shown as it is
+                    answers.append((keys, text))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+                    print(f'[STRATEGY] part {keys} failed: {exc}', flush=True)
+                if task_id:
+                    _strategy_heartbeat_begin_ai_call(section='strategy')
+    finally:
+        _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+    if not answers and errors:
+        raise errors[0]
+    return join_parts(answers, _section_of_heading)
+
+
+def _save_written_strategy(content, prompt, data, domain):
+    """Save an English strategy as the model wrote it and answer the page.
+
+    A section that is missing, cut off or thin is asked for again on its own,
+    twice at most. Returns ``None`` when a section stays unusable; the older
+    repair path then takes the answer.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from release_engine_v3 import confidence_basis, org_facts
+    from release_engine_v3 import written_strategy as _ws
+    from release_engine_v3.strategy_prompt_rules import part_prompt
+    if prompt.count('[SECTION]') < 6:
+        return None
+    user_id = session['user_id']
+    sections = _ws.split(content, _section_of_heading)
+    bad = _ws.problems(sections)
+    for _round in range(2):
+        if not bad:
+            break
+        print(f'[STRATEGY-EN] asking again for {bad}', flush=True)
+
+        def _again(item):
+            key, why = item
+            ask = part_prompt(prompt, (key,), 'en') + (
+                f' An earlier answer for this section could not be used ({why}): '
+                'write it complete, with every table filled.')
+            return key, _generate_document(
+                ask, 'en', 'strategy', user_id=user_id, rounds=1)[0]
+        _strategy_heartbeat_begin_ai_call(section='strategy')
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for key, text in pool.map(_again, bad.items()):
+                    got = _ws.split(text, _section_of_heading).get(key)
+                    if got and (key not in sections or key not in
+                                _ws.problems(dict(sections, **{key: got}))):
+                        sections[key] = got
+        except Exception as exc:  # noqa: BLE001
+            print(f'[STRATEGY-EN] second request failed: {exc}', flush=True)
+        finally:
+            _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+        bad = _ws.problems(sections)
+    if bad:
+        print(f'[STRATEGY-EN] not complete, older path: {bad}', flush=True)
+        return None
+    try:
+        confidence_basis.grade_section(
+            sections, org_facts.current() or {}, 'en')
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-EN] confidence not graded: {exc}', flush=True)
+    _bump_stage('save_gate')
+    frameworks = [str(f) for f in (
+        data.get('frameworks') or data.get('selected_frameworks') or [])]
+    title = strategy_document_title(domain, 'en')
+    sections = {k: sections[k] for k in _ws.ORDER}
+    text = _ws.document(sections)
+    content_json = _sections_to_json(
+        sections, domain=domain, lang='en', title=title)
+    if isinstance(content_json, dict):
+        content_json['selected_frameworks'] = frameworks
+        content_json['frameworks'] = frameworks
+    saved = dict(sections)
+    saved['_contract_meta'] = {'domain': domain, 'as_written': True}
+    mode = data.get('generation_mode', 'drafting')
+    conn = get_db()
+    cur = conn.execute(
+        '''INSERT INTO strategies
+           (user_id, domain, org_name, sector, content, language,
+            document_title, sections_json, content_json, generation_mode,
+            diagnostic_id, artifact_status, publishability_score,
+            selected_frameworks)
+           VALUES (?, ?, ?, ?, ?, 'en', ?, ?, ?, ?, ?, ?, ?, ?)''',
+        (user_id, data.get('domain'), data.get('org_name'),
+         data.get('sector'), text, title,
+         json.dumps(saved, ensure_ascii=False),
+         json.dumps(content_json, ensure_ascii=False), mode,
+         data.get('diagnostic_id'), 'reviewed', 80,
+         json.dumps(frameworks, ensure_ascii=False)))
+    strategy_id = cur.lastrowid
+    conn.commit()
+    print(f'[STRATEGY-EN] saved as written id={strategy_id} '
+          f'chars={len(text)}', flush=True)
+    try:
+        _auto_capture_traceability(user_id, strategy_id, data, sections,
+                                   data.get('diagnostic_id'), mode)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-EN] traceability skipped: {exc}', flush=True)
+    log_action(user_id, 'generate_strategy', {
+        'domain': data.get('domain'), 'org_name': data.get('org_name'),
+        'sector': data.get('sector'), 'language': 'en'})
+    pipe, where = {}, data.get('domain', 'General')
+    for name, key, extract in (
+            ('initiatives', 'pillars', pipe_initiatives_to_tasks),
+            ('gaps', 'gaps', pipe_gaps_to_tasks),
+            ('roadmap', 'roadmap', pipe_roadmap_to_tasks),
+            ('kpis', 'kpis', pipe_kpis_to_tasks)):
+        try:
+            pipe[name] = len(extract(sections[key], user_id, where) or ())
+        except Exception as exc:  # noqa: BLE001
+            pipe[name] = 0
+            print(f'[STRATEGY-EN] tasks from {key} skipped: {exc}', flush=True)
+    return jsonify({
+        'success': True, 'sections': sections, 'content_json': content_json,
+        'strategy_id': strategy_id, 'pipe': pipe,
+        'partial_sections': None, 'missing_sections': None})
+
+
+def _written_strategy_sections(row):
+    """Sections of a saved strategy that is kept as written, or ``None``."""
+    from release_engine_v3 import written_strategy as _ws
+    try:
+        sections = json.loads(row['sections_json'] or '')
+    except (TypeError, ValueError, KeyError, IndexError):
+        return None
+    return _ws.cleaned(sections) if _ws.is_as_written(sections) else None
+
+
+def _latest_written_strategy(row, content_json, attempts):
+    """The page's answer for a saved strategy that is kept as written."""
+    sections = _written_strategy_sections(row)
+    if not sections:
+        return None
+    from release_engine_v3.written_strategy import document
+    return jsonify({
+        'success': True, 'id': row['id'], 'strategy_id': row['id'],
+        'sections': sections, 'content_json': content_json,
+        'domain': row['domain'], 'language': row['language'],
+        'document_title': row['document_title'] or '',
+        'recovery_attempts': attempts, 'content': document(sections),
+        'canonical_source': 'as_written'})
+
+
+def _written_strategy_export(data, row):
+    """Export request of a strategy kept as written: its text is the
+    document, like a policy. The approval rule of its mode still applies."""
+    from release_engine_v3 import written_strategy as _ws
+    sections = _written_strategy_sections(row)
+    if not sections:
+        return data
+    mode = row['generation_mode'] or 'drafting'
+    title = strategy_document_title(row['domain'] or '', 'en')
+    text = _ws.document(sections, title)
+    if not _enforce_export_gate('strategy', row['id'], text, mode,
+                                row['user_id']).get('allowed'):
+        return data
+    out = dict(data)
+    out.update(content=text, language='en', artifact_type='derived_report',
+               document_type='derived_report', doc_type='Strategic Plan',
+               artifact_id=None, strategy_id=None, generation_mode='drafting',
+               org_name=out.get('org_name') or row['org_name'] or '',
+               sector=out.get('sector') or row['sector'] or '',
+               domain=row['domain'] or out.get('domain') or '')
+    return out
+
+
+def _generate_in_parts(prompt, lang, user_id, kind, parts, joiner):
+    """A long document, its numbered sections written side by side. In one
+    answer it runs past the size limit and takes minutes."""
+    from concurrent.futures import ThreadPoolExecutor
+    from release_engine_v3 import supporting_prompts as _sp
+
+    def _ask(numbers):
+        return _generate_document(
+            _sp.master_part_prompt(prompt, numbers, lang, total), lang, kind,
+            user_id=user_id, rounds=2)
+    total = sum(len(p) for p in parts)
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        answers = list(pool.map(_ask, parts))
+    for text, _done in answers:
+        if _ai_fallback_advisory_error(text, lang):
+            return text, False
+    found = {}
+    for numbers, (text, _done) in zip(parts, answers):
+        for n, body in _sp.numbered_sections(text).items():
+            if n in numbers:
+                found[n] = body
+    return (joiner.join(found[n] for n in sorted(found)),
+            len(found) == total and all(done for _t, done in answers))
+
+
+def _generate_master_text(prompt, lang, user_id):
+    return _generate_in_parts(prompt, lang, user_id, 'master',
+                              ((1, 2), (3,), (4,), (5,)), '\n\n[SECTION]\n\n')
+
+
 def _section_of_heading(line):
     """The strategy section a level-two heading names, or ``None``."""
     if not re.match(r'^\s*##(?!#)', line or ''):
@@ -94890,6 +95317,11 @@ def _canonical_content_from_db(artifact_type: str, artifact_id, user_id: int,
     if not _row:
         return ''
     _row_keys = _row.keys() if hasattr(_row, 'keys') else []
+    if artifact_type == 'strategy':
+        _as_written = _written_strategy_sections(_row)
+        if _as_written:
+            from release_engine_v3.written_strategy import document
+            return document(_as_written)
 
     if artifact_type == 'risk':
         _risk_prep = _rel33_prepare_risk_export_content(
@@ -95213,7 +95645,10 @@ def _enforce_export_gate(artifact_type: str, artifact_id, content: str,
     #   the only gate. This path does NOT apply to saved artifacts — those
     #   go through Layer 3 where publishable/final is required.
     if not artifact_id:
-        if generation_mode in ('consulting', 'assurance'):
+        # A derived report (handoff pack, integrated plan) has no record to
+        # review in any mode, so the mode of the strategy does not hold it.
+        if (generation_mode in ('consulting', 'assurance')
+                and artifact_type != 'derived_report'):
             return {
                 'allowed': False,
                 'reason': ('Export blocked — document has not been saved and reviewed. '
@@ -95489,7 +95924,12 @@ def _validate_document_any_type(content: str, doc_type: str, lang: str = 'en') -
             if any(kw in ' '.join(hdrs_norm) for kw in ('roadmap', 'phase', 'timeline', 'خارطة', 'المرحلة')):
                 for row in real:
                     # Roadmap row must have owner/accountable field
-                    has_owner = any(
+                    _own = next((k for k, h in enumerate(hdrs_norm) if any(
+                        w in h for w in ('owner', 'responsible', 'مالك', 'مسؤول'))), None)
+                    has_owner = (
+                        _own is not None and _own < len(row)
+                        and _norm(row[_own]) not in ('', '—', '-', 'tbd')
+                    ) or any(
                         any(kw in _norm(cell) for kw in ('ciso', 'cdo', 'cro', 'team', 'head', 'manager', 'office', 'مدير', 'فريق', 'رئيس'))
                         for cell in row[2:]
                     )
@@ -95592,6 +96032,11 @@ def _validate_document_any_type(content: str, doc_type: str, lang: str = 'en') -
     hdg_positions = [m.start() for m in hdg_re.finditer(content)]
     for idx in range(len(hdg_positions) - 1):
         section_text = content[hdg_positions[idx]:hdg_positions[idx+1]].strip()
+        # A title over a heading of a lower level holds the parts below it.
+        _lvl = len(section_text) - len(section_text.lstrip('#'))
+        _next = content[hdg_positions[idx+1]:hdg_positions[idx+1]+6]
+        if len(_next) - len(_next.lstrip('#')) > _lvl:
+            continue
         if len(section_text) < 60:
             issues.append('Empty or near-empty section heading detected')
             score -= 8; break
@@ -95962,7 +96407,7 @@ def api_handoff_pack():
                 if lang == 'ar' else
                 'Generate the strategy or run the diagnostic first: the '
                 'handoff pack is built from them.')}), 400
-        content, _complete = _generate_document(
+        content, _complete = _generate_in_parts(
             _sp.handoff_prompt(
                 lang, domain=domain_display_name(
                     domain, 'ar' if lang == 'ar' else 'en'),
@@ -95970,11 +96415,16 @@ def api_handoff_pack():
                           else (org_name or '')),
                 sector=sector or '', evidence=_evidence,
                 document=_document[:24000]),
-            lang, 'handoff')
+            lang, session['user_id'], 'handoff',
+            ((1, 2), (3, 4), (5, 6), (7, 8)), '\n\n')
         _adv_err = _ai_fallback_advisory_error(content, lang)
         if _adv_err or not content.strip():
             return jsonify({'success': False,
                             'error': _adv_err or 'AI generation failed'}), 502
+        if not re.match(r'#\s', content.lstrip()):
+            content = _sp.handoff_title(
+                lang, '' if org_name == 'The Organization' else org_name
+            ) + '\n\n' + content.lstrip()
         content = _tidy_plain_document(content, 'derived_report', domain, lang)
         return jsonify({
             'success': True, 'content': content, 'complete': _complete,
@@ -96536,6 +96986,11 @@ def _generate_ai_content_for_user(user_id, prompt, language='en',
             _worker_session['user_id'] = user_id
         return generate_ai_content(
             prompt, language, task_type=task_type, content_type=content_type)
+
+
+def _nca_names(prompt, lang):
+    from release_engine_v3.document_prompts import nca_names
+    return nca_names(prompt, lang)
 
 
 def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
@@ -98392,7 +98847,7 @@ def _build_training_prompt(data):
                 f'Minimum 1000 words.'
             )
     from release_engine_v3.document_prompts import training_rules
-    prompt += '\n' + training_rules(lang)
+    prompt += '\n' + training_rules(lang) + _nca_names(prompt, lang)
     return prompt
 
 

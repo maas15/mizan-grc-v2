@@ -61,7 +61,8 @@ class StrategyPromptExampleTests(unittest.TestCase):
             'sector': 'Government', 'frameworks': frameworks,
             'maturity': 'initial', 'doc_subtype': 'technical',
             'generation_mode': 'drafting'})
-        self.assertEqual(len(seen), 1, 'the main AI call must be reached')
+        # one request per part of the document, same rules in each
+        self.assertEqual(len(seen), 4, 'the main AI calls must be reached')
         return seen[0]
 
     def test_forbidden_terms_remain_only_in_prohibitions(self):

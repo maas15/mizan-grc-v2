@@ -328,7 +328,7 @@
                         <tbody id="risk-register-body"><tr><td colspan="10" style="text-align:center;padding:2rem;color:#888;"><i class="fas fa-info-circle"></i> {% if is_rtl %}لا توجد مخاطر مسجلة.{% else %}No risks registered.{% endif %}</td></tr></tbody>
                     </table>
                 </div>
-                <div id="risk-appetite-output" class="hidden" style="margin-top:1.5rem;background:var(--card-bg);border-radius:12px;padding:1.5rem;border:1px solid var(--border-color);"><h4><i class="fas fa-balance-scale"></i> {% if is_rtl %}بيان شهية المخاطر{% else %}Risk Appetite Statement{% endif %}</h4><div id="risk-appetite-content" class="output-content"></div><div class="download-buttons" style="margin-top:1rem;"><button class="btn btn-primary" onclick="downloadRiskAppetite('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadRiskAppetite('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
+                <div id="risk-appetite-output" class="hidden" style="margin-top:1.5rem;background:var(--card-bg);border-radius:12px;padding:1.5rem;border:1px solid var(--border-color);"><h4><i class="fas fa-balance-scale"></i> {% if is_rtl %}بيان شهية المخاطر{% else %}Risk Appetite Statement{% endif %}</h4><div id="risk-appetite-content" class="output-content plain-doc"></div><div class="download-buttons" style="margin-top:1rem;"><button class="btn btn-primary" onclick="downloadRiskAppetite('docx')"><i class="fas fa-file-word"></i> Word</button><button class="btn btn-danger" onclick="downloadRiskAppetite('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
             </div>
         </div>
         <!-- Tasks Management Tab (domain-scoped) -->
@@ -1421,6 +1421,9 @@ function updateStrategyProgressFromPoll(s){
     ? (s.stage_label_ar || s.stage_label_en || s.stage || '')
     : (s.stage_label_en || s.stage_label_ar || s.stage || '');
   if(pct !== null){
+    // each call to the model starts its own estimate: never show less than before
+    pct = Math.max(pct, window._strategyShownPct || 0);
+    window._strategyShownPct = pct;
     _strategyProgressBackendDriven = true;
     if(_strategyProgressTimer){
       clearTimeout(_strategyProgressTimer);
@@ -1879,6 +1882,7 @@ try{
   }
   /* Start progress animation */
   _strategyProgressBackendDriven = false;
+  window._strategyShownPct = 0;
   startStrategyProgressAnimation();
   /* ── Poll strategy-status until done ──────────────────────────────────────
      PR-5B.8B Section D: stall-aware polling. Backend now publishes per-stage
@@ -2597,7 +2601,7 @@ async function _gatedDownload(artifactType, artifactId, content, filename, fmt) 
       var gd = await gr.json();
       if (!gd.allowed) {
         Toast.error(isRtl
-          ? 'التصدير محظور: ' + (gd.reason || 'يرجى مراجعة الجودة أولاً')
+          ? 'التصدير محظور: ' + gateReasonAr(gd.reason || 'يرجى مراجعة الجودة أولاً')
           : 'Export blocked: ' + (gd.reason || 'Run Quality Review first'));
         return;
       }
@@ -2666,7 +2670,7 @@ if(fmt==='docx'){
   fetch('/api/generate-docx-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang,org_name:currentOrgName||'',sector:currentSector||'',doc_type:currentDocType||'Strategy Document',domain:currentDomain||'',selected_frameworks:(window._currentSelectedFrameworks||[]),artifact_id:window._currentArtifactId||null,strategy_id:(_isGenericExportType(window._currentArtifactType)?null:(window._lastStrategyId||window._currentArtifactId||null)),artifact_type:window._currentArtifactType||'strategy',generation_mode:_advisoryMode||'drafting'})})
   .then(function(r){return r.json()})
   .then(function(d){
-    if(d.error){removeBadge();Toast.error(isRtl?'التصدير محظور: '+d.error:'Export blocked: '+d.error);return}
+    if(d.error){removeBadge();Toast.error(isRtl?'التصدير محظور: '+gateReasonAr(d.error):'Export blocked: '+d.error);return}
     if(!d.task_id){removeBadge();Toast.error(isRtl?'خطأ في بدء التحميل':'Export start failed');return}
     var tid=d.task_id;var tries=0;var maxTries=120;/* poll up to 6 min */
     function poll(){
@@ -2694,7 +2698,7 @@ if(fmt==='pdf'){
   fetch('/api/generate-pdf-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,filename:name,language:lang,org_name:currentOrgName||'',sector:currentSector||'',doc_type:currentDocType||'Strategy Document',domain:currentDomain||'',selected_frameworks:(window._currentSelectedFrameworks||[]),artifact_id:window._currentArtifactId||null,strategy_id:(_isGenericExportType(window._currentArtifactType)?null:(window._lastStrategyId||window._currentArtifactId||null)),artifact_type:window._currentArtifactType||'strategy',generation_mode:_advisoryMode||'drafting'})})
   .then(function(r){return r.json()})
   .then(function(d){
-    if(d.error){removeBadge();Toast.error(isRtl?'التصدير محظور: '+d.error:'Export blocked: '+d.error);return}
+    if(d.error){removeBadge();Toast.error(isRtl?'التصدير محظور: '+gateReasonAr(d.error):'Export blocked: '+d.error);return}
     if(!d.task_id){removeBadge();Toast.error(isRtl?'خطأ في بدء التحميل':'Export start failed');return}
     var tid=d.task_id;var tries=0;var maxTries=120;
     function pollPdf(){
@@ -3116,7 +3120,7 @@ function renderPodcastDialogue(){
         var cls=line.speaker==='A'?'host-a':'host-b';
         var name=line.speaker==='A'?hostAName:hostBName;
         var icon=line.speaker==='A'?'fa-user-tie':'fa-user-graduate';
-        html+='<div class="podcast-line '+cls+'" id="podcast-line-'+i+'" style="opacity:.4;transition:opacity .3s"><div class="host-name"><i class="fas '+icon+'"></i> '+name+'</div><div>'+line.text+'</div></div>';
+        html+='<div class="podcast-line '+cls+'" id="podcast-line-'+i+'" style="opacity:1;transition:opacity .3s"><div class="host-name"><i class="fas '+icon+'"></i> '+name+'</div><div>'+line.text+'</div></div>';
     });
     document.getElementById('podcast-dialogue').innerHTML=html;
 }
@@ -3245,7 +3249,7 @@ function speakLine(){
 }
 
 function pausePodcast(){podcastPlaying=false;try{speechSynthesis.cancel()}catch(e){}clearAvatarSpeaking();document.querySelector('#podcast-play-btn i').className='fas fa-play'}
-function stopPodcast(){podcastPlaying=false;podcastIdx=-1;try{speechSynthesis.cancel()}catch(e){}clearAvatarSpeaking();document.querySelector('#podcast-play-btn i').className='fas fa-play';document.querySelectorAll('.podcast-line').forEach(function(el){el.classList.remove('active');el.style.opacity='.4'});document.getElementById('podcast-progress').style.width='0%';document.getElementById('podcast-line-counter').textContent='0/'+(podcastLines.length||0);var nn=document.getElementById('podcast-no-voice-notice');if(nn)nn.remove();if(podcastLines.length)document.getElementById('speech-bubble').innerHTML='<span style="color:rgba(255,255,255,.5);font-size:.85rem"><i class="fas fa-play-circle" style="margin-'+(isRtl?'left':'right')+':.4rem"></i>'+(isRtl?'اضغط تشغيل لبدء النقاش':'Press play to start the discussion')+'</span>'}
+function stopPodcast(){podcastPlaying=false;podcastIdx=-1;try{speechSynthesis.cancel()}catch(e){}clearAvatarSpeaking();document.querySelector('#podcast-play-btn i').className='fas fa-play';document.querySelectorAll('.podcast-line').forEach(function(el){el.classList.remove('active');el.style.opacity="1"});document.getElementById('podcast-progress').style.width='0%';document.getElementById('podcast-line-counter').textContent='0/'+(podcastLines.length||0);var nn=document.getElementById('podcast-no-voice-notice');if(nn)nn.remove();if(podcastLines.length)document.getElementById('speech-bubble').innerHTML='<span style="color:rgba(255,255,255,.5);font-size:.85rem"><i class="fas fa-play-circle" style="margin-'+(isRtl?'left':'right')+':.4rem"></i>'+(isRtl?'اضغط تشغيل لبدء النقاش':'Press play to start the discussion')+'</span>'}
 function setPodcastSpeed(v){podcastSpeed=parseFloat(v)}
 /* Preload voices */
 if(typeof speechSynthesis!=='undefined'){speechSynthesis.getVoices();speechSynthesis.onvoiceschanged=function(){speechSynthesis.getVoices()}}
@@ -3355,7 +3359,7 @@ function renderDiagnosticResult(d) {
     +'</div>'
     +'<p class="diag-summary">'+d.summary+'</p>'
     +(gaps?'<div class="diag-section"><strong><i class="fas fa-exclamation-circle"></i> '+(isRtl?'الفجوات الرئيسية':'Key Gaps')+'</strong><ul>'+gaps+'</ul></div>':'')
-    +(unknowns?'<div class="diag-section"><strong><i class="fas fa-question-circle"></i> '+(isRtl?'مجاهيل رئيسية':'Key Unknowns')+'</strong><ul>'+unknowns+'</ul></div>':'')
+    +(unknowns?'<div class="diag-section"><strong><i class="fas fa-question-circle"></i> '+(isRtl?'معلومات ناقصة يلزم توفيرها':'Key Unknowns')+'</strong><ul>'+unknowns+'</ul></div>':'')
     +'<div class="diag-actions-inline">'
     +'<button class="btn btn-primary btn-sm" onclick="document.getElementById(\'strategy-form\').dispatchEvent(new Event(\'submit\',{bubbles:true}))"><i class="fas fa-magic"></i> '+(isRtl?'توليد الاستراتيجية':'Generate Strategy')+'</button>'
     +'<button class="btn btn-ghost btn-sm" onclick="generateHandoffPack()"><i class="fas fa-briefcase"></i> '+(isRtl?'حزمة تسليم':'Handoff Pack')+'</button>'
@@ -3533,6 +3537,18 @@ function clearCoachingSession() {
 }
 
 /* ── Handoff Pack ────────────────────────────────────────────────────────── */
+function gateReasonAr(r) {
+  r = String(r || '');
+  if(/not been saved and reviewed/.test(r)) return 'الوثيقة لم تُحفظ ولم تُراجع بعد. احفظها وأكمل مراجعة الجودة، ثم اعتمدها للنشر.';
+  if(/has not been reviewed/.test(r)) return 'الوثيقة لم تُراجع بعد. شغّل مراجعة الجودة ثم اعتمدها للنشر.';
+  if(/"reviewed" state/.test(r)) return 'الوثيقة مُراجَعة ولم تُعتمد للنشر. اعتمدها من شريط حالة الوثيقة ثم صدّرها.';
+  if(/structural issues/.test(r)) return 'في الوثيقة مشاكل في البنية. شغّل مراجعة الجودة لمعرفتها وإصلاحها.';
+  if(/artifact not found/.test(r)) return 'لم يُعثر على الوثيقة المحفوظة.';
+  if(/no traceability/.test(r)) return 'لا توجد سجلات تتبّع لهذه الوثيقة. أعد توليدها في الوضع الاستشاري أو وضع ضمان الجودة.';
+  if(/artifact status/.test(r)) return 'حالة الوثيقة لا تسمح بالتصدير. عالج الملاحظات المفتوحة ثم اعتمدها للنشر.';
+  return r;
+}
+
 async function generateHandoffPack() {
   var form = document.getElementById('strategy-form');
   var fd = form ? new FormData(form) : null;
@@ -3562,7 +3578,7 @@ async function generateHandoffPack() {
       +'<button class="btn btn-danger btn-sm" data-act="pdf"><i class="fas fa-file-pdf"></i> PDF</button>'
       +'<button class="btn btn-outline btn-sm" data-act="copy"><i class="fas fa-copy"></i> '+(isRtl?'نسخ':'Copy')+'</button>'
       +'<button class="btn btn-outline btn-sm" data-act="close" aria-label="'+(isRtl?'إغلاق':'Close')+'">&times;</button></div>'
-      +'<div id="handoff-content" class="output-content">'+grcPlainMarkdownToHTML(d.content)+'</div></div>';
+      +'<div id="handoff-content" class="output-content plain-doc">'+grcPlainMarkdownToHTML(d.content)+'</div></div>';
     overlay.addEventListener('click', function(ev){
       var b = ev.target.closest('[data-act]');
       if(ev.target === overlay || (b && b.dataset.act === 'close')){ overlay.remove(); return; }
@@ -4126,7 +4142,7 @@ window.renderPublishabilityStrip = function(d){
             <div class="spinner" style="width:40px;height:40px;margin:0 auto 1rem;border:4px solid var(--border-color);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;"></div>
             <p style="color:var(--text-secondary);">{% if is_rtl %}جارٍ الإنشاء…{% else %}Generating…{% endif %}</p>
         </div>
-        <div id="tr-result-content" class="output-content grc-document-view" style="display:none;"></div>
+        <div id="tr-result-content" class="output-content grc-document-view plain-doc" style="display:none;"></div>
         <div id="tr-result-actions" style="display:none;margin-top:1rem;display:flex;gap:0.75rem;">
             <button onclick="copyTrainingResult()" class="btn btn-secondary" style="padding:8px 18px;"><i class="fas fa-copy"></i> {% if is_rtl %}نسخ{% else %}Copy{% endif %}</button>
             <button onclick="downloadTraining('docx')" class="btn btn-primary" style="padding:8px 18px;"><i class="fas fa-file-word"></i> Word</button>

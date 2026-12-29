@@ -58,7 +58,7 @@ SUBJECTS: Dict[str, Sequence[Subject]] = {
         ('data_governance_framework', r'حوكمة|سياس|لجنة|هيكل|أدوار|مكتب', 'data_governance', 0, 'compliance'),
     ),
     'dt': (
-        ('change_management', r'تغيير|مقاومة|تبني\s+(?:ال|لل|بال|ل|ب)?موظف', 'digital_governance', 3, 'awareness'),
+        ('change_management', r'تغيير|مقاومة|عزوف|(?:تبني|استخدام|إقبال|التزام)\s+(?:ال|لل|بال|ل|ب)?(?:موظف|أطباء|طبيب|ممرض|كوادر|عاملين|فرق|مستخدمين)', 'digital_governance', 3, 'awareness'),
         ('digital_workforce', r'مهارات|كفاءات|كوادر|تدريب|موظف', 'agile_delivery', 3, 'resource_capacity'),
         ('integration_apis', r'تكامل|تكامل(?:ة)?|ربط|واجهات|API|تبادل|منفصلة|معزولة', 'api_integration', 2,
          'capabilities'),

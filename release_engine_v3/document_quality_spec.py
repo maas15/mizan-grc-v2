@@ -1369,7 +1369,8 @@ def _evaluate_canonical_sections(
         trace_bad = []
         trace_report = build_traceability_mapping_report(blob, domain=_dcode)
         missing_trace = [r['family'] for r in trace_report if not r.get('passed')]
-        trace_ok = len(missing_trace) <= 2
+        from release_engine_v3.document_traceability import traces_every_gap
+        trace_ok = len(missing_trace) <= 2 or traces_every_gap(sections)
         if not trace_ok:
             blockers.extend(
                 f'trace_family_missing:{f}' for f in missing_trace[:6])

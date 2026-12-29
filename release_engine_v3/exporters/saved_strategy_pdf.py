@@ -207,7 +207,8 @@ def render_saved_pdf(content, cover, font):
 
     story.append(band(cover['org_name'], header, HEADER))
     story.append(band(cover['document_title'], heading, NAVY))
-    date = datetime.now(ZoneInfo('Asia/Riyadh')).strftime('%d %B %Y')
+    from release_engine_v3.plain_document import cover_date
+    date = cover_date(datetime.now(ZoneInfo('Asia/Riyadh')), 'ar')
     story.append(band(cover['domain_display'], body, '#EDF4F6'))
     story.append(Spacer(1, 8))
     controls = [['نوع الوثيقة', 'القطاع', 'الحالة', 'تاريخ الإعداد'],
@@ -233,11 +234,12 @@ def render_saved_pdf(content, cover, font):
             item.keepWithNext = True
         else:
             item = band(block['text'], body, '#FFFFFF')
-        story.append(item)
+        # Space after the block, not a spacer: a spacer that did not fit went to
+        # a new page alone, the next heading and table then asked for a fresh
+        # page of their own, and the blank page left between refused the file.
         if block['kind'] != 'heading':
-            story.append(Spacer(1, 5))
-    if isinstance(story[-1], Spacer):
-        story.pop()
+            item.spaceAfter = 5
+        story.append(item)
 
     def footer(canvas, document):
         canvas.saveState()

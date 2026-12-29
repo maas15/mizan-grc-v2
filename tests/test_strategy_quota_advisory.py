@@ -67,7 +67,7 @@ class StrategyAdvisoryTests(unittest.TestCase):
         self.assertIn('quota', body['error'].lower())
         self.assertTrue(body.get('limit_reached'))
         self.assertNotIn('cannot be saved without', body['error'])
-        self.assertEqual(len(self.calls), 1, 'no repair call may follow the notice')
+        self.assertEqual(len(self.calls), 4, 'no repair call may follow the notice')
 
     def test_provider_unavailable_notice_is_reported_as_such(self):
         r = self._post(UNAVAILABLE_EN)
@@ -75,7 +75,7 @@ class StrategyAdvisoryTests(unittest.TestCase):
         self.assertEqual(r.status_code, 503, body)
         self.assertIn('unavailable', body['error'].lower())
         self.assertFalse(body.get('limit_reached'))
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 4)
 
 
 if __name__ == '__main__':

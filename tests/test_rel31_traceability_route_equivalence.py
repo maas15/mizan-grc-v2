@@ -166,7 +166,7 @@ class TraceabilityCanonicalRepairTests(unittest.TestCase):
 
     def test_06_dcc_mappings_exact_after_repair(self):
         repaired, diag = repair_traceability_canonical_families(
-            _bad_trace_sections(), lang='ar')
+            _bad_trace_sections(), lang='ar', domain='cyber')
         text = repaired['traceability']
         self.assertIn(
             TRACE_CANONICAL_REGISTRY['data_classification']['expected_gap'], text)
@@ -176,7 +176,7 @@ class TraceabilityCanonicalRepairTests(unittest.TestCase):
 
     def test_07_ecc_mappings_exact_after_repair(self):
         repaired, _ = repair_traceability_canonical_families(
-            _bad_trace_sections(), lang='ar')
+            _bad_trace_sections(), lang='ar', domain='cyber')
         text = repaired['traceability']
         self.assertIn(
             TRACE_CANONICAL_REGISTRY['ecc_incident_response']['expected_gap'], text)
@@ -187,7 +187,7 @@ class TraceabilityCanonicalRepairTests(unittest.TestCase):
         buf = StringIO()
         with redirect_stdout(buf):
             repair_traceability_canonical_families(
-                _bad_trace_sections(), lang='ar')
+                _bad_trace_sections(), lang='ar', domain='cyber')
         self.assertIn('[REL3-TRACEABILITY-CANONICAL-REPAIR]', buf.getvalue())
         m = re.search(
             r'\[REL3-TRACEABILITY-CANONICAL-REPAIR\] (\{.*\})', buf.getvalue())

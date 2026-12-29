@@ -4,6 +4,7 @@ Staging: the unified task register showed the formula as the KPI target,
 turned the formula table and assessment steps into KPI tasks, and held no
 initiative, gap or roadmap task from Arabic strategies.
 """
+import re
 import os
 
 os.environ.setdefault('TESTING', '1')
@@ -33,8 +34,8 @@ def test_arabic_kpis_carry_target_formula_frequency_and_owner():
     assert len(tasks) == 3  # the formula table adds nothing
     assert tasks[0]['title'] == 'متوسط زمن اكتشاف الحوادث'
     assert tasks[0]['description'].split('\n') == [
-        'KPI', 'Target: أقل من 4 ساعات', 'Formula: مجموع الأزمنة / عدد الحوادث',
-        'Frequency: شهري']
+        'KPI', 'المستهدف: أقل من 4 ساعات', 'صيغة الاحتساب: مجموع الأزمنة / عدد الحوادث',
+        'التكرار: شهري']
     assert tasks[0]['owner'] == 'مدير SOC'
 
 
@@ -89,7 +90,7 @@ def test_every_domain_yields_all_task_kinds(domain, lang):
         'document_type': 'strategy'}).legacy_sections
     kpis = rows.kpi_tasks(s['kpis'])
     assert len(kpis) >= 10
-    assert all('Target: ' in t['description'] for t in kpis)
+    assert all(re.search('(?:Target|المستهدف): ', t['description']) for t in kpis)
     assert len(rows.gap_tasks(s['gaps'])) == 10
     assert len(rows.roadmap_tasks(s['roadmap'])) >= 10
     assert len(rows.initiative_tasks(s['pillars'])) == 12
@@ -107,5 +108,5 @@ def test_pipes_store_the_extracted_rows():
         conn.execute('DELETE FROM project_tasks WHERE id IN (?, ?, ?)', ids)
         conn.commit()
     assert row['title'] == 'نضج الحوكمة' and row['owner'] == 'CISO'
-    assert 'Target: ≥ 90%' in row['description']
+    assert 'المستهدف: ≥ 90%' in row['description']
     assert (row['category'], row['source_type']) == ('kpi', 'ai_strategy')
