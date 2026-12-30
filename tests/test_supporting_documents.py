@@ -253,3 +253,15 @@ def test_inventory_lists_every_type_and_counts_a_domain_once(client):
     ws = load_workbook(io.BytesIO(client.send(
         '/api/generate-excel', {'type': 'analytics'}).data)).active
     assert 'وليست' in ws['A10'].value and ws['A12'].value == 'درجات النضج'
+
+
+def test_technical_training_names_the_specialists_of_its_topic():
+    for domain, words in (('Global Standards', 'المختصون الفنيون'),
+                          ('Cyber Security', 'والأمن السيبراني'),
+                          ('الأمن السيبراني', 'والأمن السيبراني')):
+        prompt = A._build_training_prompt({
+            'domain': domain, 'language': 'ar', 'audience': 'technical',
+            'topic': 'إغلاق الإجراءات التصحيحية'})
+        assert words in prompt, domain
+    assert 'IT / Security' not in A._build_training_prompt({
+        'domain': 'Global Standards', 'audience': 'technical', 'topic': 'CAPA'})

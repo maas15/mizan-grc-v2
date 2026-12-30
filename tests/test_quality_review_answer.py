@@ -28,3 +28,32 @@ def test_an_answer_cut_at_its_size_limit_keeps_its_whole_issues():
 def test_no_verdict_is_made_up():
     for raw in ('', 'تعذر', '{"a":1}', '{"overall_score":', '[]', '{}'):
         assert q.parse(raw) is None, raw
+
+
+def test_the_document_clean_up_leaves_data_alone(monkeypatch):
+    """«في الختام نتمنى …» in an issue removed the rest of the line, quotes
+    and brackets included, and the review of a whole strategy was lost."""
+    import json
+
+    import app
+    said = {'overall_score': 78, 'issues': [
+        {'section': '5', 'issue': 'الأشهر (2-6 من المرحلة) تخالف القسم 2'},
+        {'section': '1', 'issue': 'في الختام نتمنى عبارة زائدة | # | س |'}]}
+    seen = {}
+
+    def provider(system, prompt, language='en'):
+        seen['system'] = system
+        return seen['answer']
+    monkeypatch.setattr(app, 'get_ai_provider', lambda *a: 'anthropic')
+    monkeypatch.setattr(app, '_generate_anthropic', provider)
+    for text in (json.dumps(said, ensure_ascii=False),
+                 json.dumps(said, ensure_ascii=False, indent=2),
+                 '```json\n' + json.dumps(said, ensure_ascii=False) + '\n```'):
+        seen['answer'] = text
+        got = q.parse(app.generate_ai_content('x', 'ar', content_type='review'))
+        assert got['issues'] == said['issues']
+    assert 'MARKDOWN TABLE' not in seen['system']
+    seen['answer'] = '[SECTION]\n\n## 1. الرؤية\n\nنص.\n\nنتطلع للعمل معكم'
+    got = app.generate_ai_content('x', 'ar', content_type='strategy')
+    assert 'نتطلع' not in got and '## 1. الرؤية' in got
+    assert 'MARKDOWN TABLE' in seen['system']

@@ -2594,13 +2594,7 @@ function downloadStrategy(fmt){
       })
     }).then(function(r){return r.json();}).then(function(gd){
       if(!gd.allowed){
-        var msg = gd.reason || '';
-        if(msg.indexOf('reviewed') !== -1){
-          msg = isRtl
-            ? '\u062a\u0645\u062a \u0627\u0644\u0645\u0631\u0627\u062c\u0639\u0629 \u2014 \u0627\u0644\u062a\u0635\u062f\u064a\u0631 \u0645\u062d\u0638\u0648\u0631 \u062d\u062a\u0649 \u062a\u0631\u0642\u064a\u0629 \u0627\u0644\u0648\u062b\u064a\u0642\u0629 \u0625\u0644\u0649 \u0645\u0633\u062a\u0648\u0649 "\u0642\u0627\u0628\u0644\u0629 \u0644\u0644\u0646\u0634\u0631". \u0627\u0633\u062a\u062e\u062f\u0645 \u0632\u0631 "\u062a\u0639\u064a\u064a\u0646 \u0643\u0646\u0647\u0627\u0626\u064a" \u0644\u0644\u062a\u0631\u0642\u064a\u0629.'
-            : 'Review complete \u2014 export blocked until artifact is promoted to Publishable. Use the \u201cMark Final\u201d button in the status bar.';
-        }
-        Toast.error(isRtl ? '\u0627\u0644\u062a\u0635\u062f\u064a\u0631 \u0645\u062d\u0638\u0648\u0631: '+msg : 'Export blocked: '+msg);
+        Toast.error((isRtl ? 'التصدير محظور: ' : 'Export blocked: ') + gateReason(gd));
         return;
       }
       _assemble();
@@ -2631,9 +2625,7 @@ async function _gatedDownload(artifactType, artifactId, content, filename, fmt) 
       });
       var gd = await gr.json();
       if (!gd.allowed) {
-        Toast.error(isRtl
-          ? 'التصدير محظور: ' + gateReasonAr(gd.reason || 'يرجى مراجعة الجودة أولاً')
-          : 'Export blocked: ' + (gd.reason || 'Run Quality Review first'));
+        Toast.error((isRtl ? 'التصدير محظور: ' : 'Export blocked: ') + gateReason(gd));
         return;
       }
     } catch(ge) {
@@ -3583,11 +3575,26 @@ function clearCoachingSession() {
 }
 
 /* ── Handoff Pack ────────────────────────────────────────────────────────── */
+/* Why the export is closed and what opens it. A saved document starts as
+   "reviewed" before anyone reviews it, and the "Mark Final" button that the
+   old message named is shown only after a review. */
+function gateReason(gd) {
+  var waiting = gd.status === 'reviewed' || gd.status === 'draft';
+  if(!waiting) return isRtl ? gateReasonAr(gd.reason) : (gd.reason || 'Run the quality review first.');
+  var now = isRtl ? ' ولتنزيل نسخة عمل الآن اختر وضع «صياغة سريعة».' : ' To download a working copy now, pick the Drafting mode.';
+  if(gd.score && gd.score < 70) return (isRtl
+    ? 'درجة المراجعة '+Math.round(gd.score)+'% وأقل المطلوب 70%. عالج الملاحظات ثم أعد المراجعة.'
+    : 'the review score is '+Math.round(gd.score)+'% and 70% is needed. Fix the issues and review again.') + now;
+  return (isRtl
+    ? 'هذا الوضع يشترط مراجعة الجودة. اضغط زر المراجعة أسفل الوثيقة؛ عند 70% فأكثر يُفتح التصدير تلقائياً.'
+    : 'this mode needs the quality review. Press the review button below the document; at 70% or more the export opens by itself.') + now;
+}
+
 function gateReasonAr(r) {
   r = String(r || '');
   if(/not been saved and reviewed/.test(r)) return 'الوثيقة لم تُحفظ ولم تُراجع بعد. احفظها وأكمل مراجعة الجودة، ثم اعتمدها للنشر.';
   if(/has not been reviewed/.test(r)) return 'الوثيقة لم تُراجع بعد. شغّل مراجعة الجودة ثم اعتمدها للنشر.';
-  if(/"reviewed" state/.test(r)) return 'الوثيقة مُراجَعة ولم تُعتمد للنشر. اعتمدها من شريط حالة الوثيقة ثم صدّرها.';
+  if(/"reviewed" state/.test(r)) return 'هذا الوضع يشترط مراجعة الجودة بدرجة 70% فأكثر. اضغط زر المراجعة أسفل الوثيقة ثم صدّرها.';
   if(/structural issues/.test(r)) return 'في الوثيقة مشاكل في البنية. شغّل مراجعة الجودة لمعرفتها وإصلاحها.';
   if(/artifact not found/.test(r)) return 'لم يُعثر على الوثيقة المحفوظة.';
   if(/no traceability/.test(r)) return 'لا توجد سجلات تتبّع لهذه الوثيقة. أعد توليدها في الوضع الاستشاري أو وضع ضمان الجودة.';

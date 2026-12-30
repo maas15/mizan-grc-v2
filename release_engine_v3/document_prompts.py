@@ -417,10 +417,10 @@ Add the expected residual score after treatment. Number the sections in order. E
 def training_rules(lang):
     if str(lang or '').startswith('ar'):
         return '''
-ابدأ بعنوان المادة في سطر يبدأ بعلامة #، واجعل كل بند من القائمة أعلاه عنواناً رئيسياً (## 1. ...) بعنوان معبّر عن محتواه لا «الموضوع 1». التزم بالموضوع والجمهور المحددين، واستخدم لغة تناسبهم. السيناريوهات أمثلة تدريبية: قل ذلك ولا تنسبها إلى المنظمة. كل صف في الجدول بعدد أعمدة العنوان، ولا تستخدم الرمز | خارج الجداول ولا كتل الكود. أكمل المادة حتى آخر بند.
+ابدأ بعنوان المادة في سطر يبدأ بعلامة #، واجعل كل بند من القائمة أعلاه عنواناً رئيسياً (## 1. ...) بعنوان معبّر عن محتواه لا «الموضوع 1». التزم بالموضوع والجمهور المحددين، واستخدم لغة تناسبهم. السيناريوهات أمثلة تدريبية: قل ذلك ولا تنسبها إلى المنظمة. ميّز ما يشترطه المعيار أو النظام فعلاً عن الممارسة الجيدة ولا تنسب الثانية إليه، ولا تذكر رقم بند لست متأكداً منه. لا تذكر جهة أعدت المادة ولا فريقاً لم يرد في الجمهور أو الموضوع. كل صف في الجدول بعدد أعمدة العنوان، ولا تستخدم الرمز | خارج الجداول ولا كتل الكود. أكمل المادة حتى آخر بند.
 '''
     return '''
-Start with the title on a line beginning with #, and make each item of the list above a main heading (## 1. ...) named after its content, not "Topic 1". Keep to the given topic and audience and use language that suits them. Scenarios are training examples: say so and do not attribute them to the organisation. Every table row has as many cells as the header; never use the | character outside tables, and no code blocks. Finish the material to its last item.
+Start with the title on a line beginning with #, and make each item of the list above a main heading (## 1. ...) named after its content, not "Topic 1". Keep to the given topic and audience and use language that suits them. Scenarios are training examples: say so and do not attribute them to the organisation. Keep what the standard or law really requires apart from good practice, do not attribute the second to it, and give no clause number you are not certain of. Name no author of the material and no team that the audience or topic does not mention. Every table row has as many cells as the header; never use the | character outside tables, and no code blocks. Finish the material to its last item.
 '''
 
 

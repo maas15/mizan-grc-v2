@@ -16159,6 +16159,12 @@ def _resolve_provider_timeout_excs(provider: str):
     return tuple(excs)
 
 
+# An answer that is data and not a document: the document clean-up removed
+# sentences from it to the end of the line, and with them its closing quotes.
+_JSON_ANSWER = re.compile(r'^\s*(?:```(?:json)?\s*)?(?:\{\s*["}]|\[\s*[\[{\]"])')
+_JSON_CONTENT = frozenset({'review', 'gap_diagnosis', 'diagnostic'})
+
+
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None):
     """Generate content using the user's preferred AI provider.
     
@@ -16391,7 +16397,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    system_prompt += table_format_rule
+    if content_type not in _JSON_CONTENT:
+        system_prompt += table_format_rule
 
     # ── Grounding: no invented organisational facts ──
     # A generated vision cited "asset register INV-01" and "eight critical
@@ -16415,7 +16422,10 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "- BIG-4 TONE: Write as a Deloitte/PwC Senior Partner. "
         "Every sentence must carry strategic weight. No filler text. No redundant summaries."
     )
-    system_prompt += silence_rule
+    system_prompt += (
+        '\n\nThe answer is one JSON value and nothing else: no heading, no '
+        'Markdown and no text before or after it.'
+        if content_type in _JSON_CONTENT else silence_rule)
     
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -16540,7 +16550,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     if result:
         # Clean AI response to remove any instruction artifacts
-        result = clean_ai_response(result)
+        if not _JSON_ANSWER.match(result):
+            result = clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -98235,6 +98246,21 @@ _AUDIENCE_LABELS_AR = {
     'technical': 'فريق تقنية المعلومات والأمن السيبراني',
 }
 
+_SPECIALISTS = {
+    'ar': 'المختصون الفنيون في هذا الموضوع بحسب صياغته',
+    'en': 'The technical specialists of this topic, as it is worded',
+}
+
+
+def _training_audience(audience, domain, lang):
+    """The audience in words. The technical team is the security team only in
+    cyber security: a quality course was addressed to it as well."""
+    if audience == 'technical' and normalize_domain(domain) != 'cyber':
+        return _SPECIALISTS['ar' if lang == 'ar' else 'en']
+    return (_AUDIENCE_LABELS_AR if lang == 'ar' else _AUDIENCE_LABELS).get(
+        audience, audience)
+
+
 def _build_training_prompt(data):
     """Build training deck or tabletop exercise prompt."""
     lang            = data.get('language', 'en')
@@ -98246,7 +98272,7 @@ def _build_training_prompt(data):
     topic           = data.get('topic', domain)
 
     if lang == 'ar':
-        audience_label = _AUDIENCE_LABELS_AR.get(audience, audience)
+        audience_label = _training_audience(audience, data.get('domain'), lang)
         if material_type == 'tabletop':
             prompt = (
                 f'أنت خبير GRC. أنشئ سيناريو تمرين طاولة (Tabletop Exercise) كاملاً '
@@ -98277,12 +98303,12 @@ def _build_training_prompt(data):
                 f'4. **الموضوع 2** — شريحة كاملة\n'
                 f'5. **الموضوع 3** — شريحة كاملة\n'
                 f'6. **سيناريو عملي** — مثال واقعي أو دراسة حالة\n'
-                f'7. **نقاط التقييم الذاتي** — 5 أسئلة للتحقق من الفهم\n'
+                f'7. **نقاط التقييم الذاتي** — 5 أسئلة للتحقق من الفهم مع إجاباتها النموذجية\n'
                 f'8. **خلاصة وخطوات تالية** — ملخص وإجراءات مقترحة\n'
                 f'الحد الأدنى 1000 كلمة.'
             )
     else:
-        audience_label = _AUDIENCE_LABELS.get(audience, audience)
+        audience_label = _training_audience(audience, data.get('domain'), lang)
         if material_type == 'tabletop':
             prompt = (
                 f'You are a Big4-grade GRC consultant. Create a complete Tabletop Exercise scenario '
