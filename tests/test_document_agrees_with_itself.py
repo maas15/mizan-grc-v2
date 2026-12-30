@@ -145,3 +145,13 @@ def test_the_procedure_list_is_a_suggestion_without_a_minimum():
         assert '15' not in text and '35' in text
     page = open('templates/domain.html', encoding='utf8').read()
     assert 'Mandatory Procedures' not in page and 'الإلزامية' not in page
+
+
+def test_a_reference_is_written_as_the_files_print_it(app_module):
+    """The Word and PDF files drop square brackets, and the reference ran into
+    the sentence before it."""
+    from release_engine_v3.document_prompts import policy_prompt
+    assert 'round parentheses' in policy_prompt('P', 'PDPL', 'PDPL', 'X', 'en')
+    assert 'هلاليين' in policy_prompt('P', 'PDPL', 'PDPL', 'X', 'ar')
+    clause = 'Data is kept as long as needed. (PDPL — Purpose)'
+    assert app_module._prepare_final_render_text(clause, 'en') == clause
