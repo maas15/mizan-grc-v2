@@ -398,6 +398,10 @@ const Progress = {
         if (fill) { fill.style.animation = 'none'; fill.offsetHeight; fill.style.animation = ''; }
         if (pct)  pct.textContent = '0%';
         window._strategyShownPct = 0;
+        // the last strategy left its own stage and time here
+        const sub = document.getElementById('progress-subtitle');
+        if (sub) sub.textContent = isRtl ? 'إنشاء وثيقة GRC احترافية'
+                                         : 'Generating professional GRC document';
 
         el.classList.add('active');
 

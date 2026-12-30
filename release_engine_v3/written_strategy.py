@@ -301,6 +301,71 @@ def trace_section(answer: str, sections: Dict[str, str],
                      + ['| ' + ' | '.join(rows[n]) + ' |' for n in sorted(rows)])
 
 
+_PILLAR = re.compile(r'(?m)^###\s[^\n]*(?:الركيزة|Pillar)[^\n]*$', re.I)
+_MEASURED = re.compile(
+    r'(?mi)^[ \t]*[*_]*(?:يُ?قاس التقدم|Progress\b[^\n]{0,40}?\bmeasured)[^\n]*\n?')
+
+
+def link_pillars(sections: Dict[str, str]) -> Dict[str, str]:
+    """Each pillar ends with the indicators that measure it.
+
+    The pillars are written beside the KPI table and cannot know its numbers:
+    pillar 2 used to cite KPI 2 whatever that was. The matrix says which
+    indicators belong to the pillar's initiatives; without a matrix the
+    pillar's own gaps lead to the objective, and so to the indicator, that
+    closes them. A pillar with neither loses the line."""
+    body = sections.get('pillars') or ''
+    heads = list(_PILLAR.finditer(body))
+    kpis = trace_lists(sections)['kpis']
+    if not heads or not kpis:
+        return sections
+    ar = re.search('[\u0600-\u06ff]', heads[0].group()) is not None
+
+    by_initiative: Dict[str, List[str]] = {}
+    for line in str(sections.get(TRACE) or '').split('\n'):
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) == 6:
+            for name in re.split(r'[؛;]\s*', cells[3]):
+                by_initiative.setdefault(name, []).extend(
+                    re.split(r'[؛;]\s*', cells[4]))
+    # the objective in row n closes a gap and is measured by indicator n
+    by_gap: Dict[str, List[str]] = {}
+    goals = [split_row(x) for x in (sections.get('vision') or '').split('\n')
+             if re.match(r'\s*\|\s*\d+\s*\|', x)]
+    if len(goals) == len(kpis):
+        for goal, kpi in zip(goals, kpis):
+            for n in re.findall(r'(?:الفجوة|Gap)\s*#?\s*(\d+)',
+                                ' '.join(goal), re.I):
+                by_gap.setdefault(n, []).append(kpi)
+
+    parts = [body[:heads[0].start()]]
+    for i, head in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+        text = body[head.start():end]
+        own = [k for name in _names(text, _TRACE_COLUMNS[1][1])
+               for k in by_initiative.get(name, ())]
+        if not any(k in kpis for k in own):
+            table = '\n'.join(x for x in text.split('\n')
+                              if x.lstrip().startswith('|'))
+            own = [k for n in re.findall(
+                r'(?:الفجوة|Gap)\s*#?\s*(\d+)', table, re.I)
+                for k in by_gap.get(n, ())]
+        found = sorted({kpis.index(k) for k in own if k in kpis})[:3]
+        text = _MEASURED.sub('', text).rstrip()
+        if found:
+            names = ('، ' if ar else '; ').join(
+                f'{n + 1} ({kpis[n]})' for n in found)
+            text += '\n\n' + (
+                f'*يُقاس التقدم في هذه الركيزة بالمؤشر رقم {names} — انظر القسم '
+                'السادس.*' if ar and len(found) == 1 else
+                f'*يُقاس التقدم في هذه الركيزة بالمؤشرات: {names} — انظر القسم '
+                'السادس.*' if ar else
+                f'*Progress in this pillar is measured by KPI {names} — see '
+                'Section 6.*')
+        parts.append(text + '\n\n')
+    return dict(sections, pillars=''.join(parts).rstrip() + '\n')
+
+
 def document(sections: Dict[str, str], title: str = '') -> str:
     """The sections as one Markdown document."""
     body = '\n\n'.join(str(sections[k]).strip() for k in (*ORDER, TRACE)

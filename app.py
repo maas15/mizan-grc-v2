@@ -832,7 +832,7 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
                     row = conn.execute(
                         'SELECT id, sections_json, content_json, content, '
                         'domain, language, document_title, created_at '
-                        'FROM strategies WHERE user_id = ? AND domain = ? '
+                        'FROM strategies WHERE user_id = ? AND domain_key(domain) = domain_key(?) '
                         'AND id > ? '
                         'ORDER BY created_at DESC LIMIT 1',
                         (user_id, domain, min_id)
@@ -991,6 +991,23 @@ def csrf_protect():
                 }), 403
             abort(403)
 
+def _log_export(response):
+    """One line in the activity log for each file a user takes, whichever
+    route made it. Files made in the background never reached the log."""
+    if response.status_code != 200 or not session.get('user_id'):
+        return
+    kind, _sep, rest = response.headers.get(
+        'Content-Disposition', '').partition(';')
+    if kind.strip().lower() != 'attachment':
+        return
+    from urllib.parse import unquote
+    name = (re.search(r"filename\*=(?:UTF-8|utf-8)''([^;]+)", rest)
+            or re.search(r'filename="?([^";]+)', rest))
+    stem, ext = os.path.splitext(unquote(name.group(1)).strip()) if name else ('', '')
+    log_action(session['user_id'], 'export_' + (ext[1:].lower() or 'file'),
+               {'filename': stem.replace('_', ' ')})
+
+
 @app.after_request
 def add_security_headers(response):
     """Add security headers to all responses."""
@@ -999,6 +1016,7 @@ def add_security_headers(response):
         if _BACKEND_COMMIT:
             response.headers['X-Mizan-Commit'] = _BACKEND_COMMIT
             response.headers['X-Mizan-Commit-Source'] = _BACKEND_COMMIT_SOURCE
+    _log_export(response)
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'SAMEORIGIN'
     response.headers['X-XSS-Protection'] = '1; mode=block'
@@ -1490,10 +1508,24 @@ def send_system_notification(to_email, subject, message_html, username='User'):
 
 
 
+def _domain_key(name):
+    """The code of a domain under any of its names; other text as it is."""
+    text = str(name or '').strip()
+    return (_DOMAIN_CODE_MAP.get(text) or _DOMAIN_CODE_MAP.get(text.lower())
+            or text)
+
+
+def _with_domain_key(conn):
+    """Rows carry the domain name of the page that saved them, English or
+    Arabic. ``domain_key(domain) = domain_key(?)`` finds them from both."""
+    conn.create_function('domain_key', 1, _domain_key)
+    return conn
+
+
 def get_db():
     """Get database connection (request-scoped, auto-closed at request end)."""
     if '_database' not in g:
-        g._database = sqlite3.connect(config.DB_PATH)
+        g._database = _with_domain_key(sqlite3.connect(config.DB_PATH))
         g._database.row_factory = sqlite3.Row
         g._database.execute("PRAGMA busy_timeout = 5000")
         g._database.execute("PRAGMA foreign_keys = ON")
@@ -1510,7 +1542,7 @@ def close_db(exception):
 def get_db_direct():
     """Get a standalone DB connection for background threads (no request context).
     Caller MUST use: with closing(get_db_direct()) as conn: ..."""
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = _with_domain_key(sqlite3.connect(config.DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
@@ -2460,28 +2492,28 @@ def get_strategy_context(user_id, domain):
         # Gaps from the strategy
         gaps = conn.execute(
             """SELECT title, description FROM project_tasks
-               WHERE user_id=? AND domain=? AND category='gap_mitigation' AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND category='gap_mitigation' AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 10""",
             (user_id, domain)
         ).fetchall()
         # KPIs from the strategy
         kpis = conn.execute(
             """SELECT name, target_value, timeframe FROM kpis
-               WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 10""",
             (user_id, domain)
         ).fetchall()
         # Strategic initiatives from the strategy
         initiatives = conn.execute(
             """SELECT title FROM project_tasks
-               WHERE user_id=? AND domain=? AND category='strategic_initiative' AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND category='strategic_initiative' AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 8""",
             (user_id, domain)
         ).fetchall()
         # Risks from the strategy
         risks = conn.execute(
             """SELECT name, description FROM risk_register
-               WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 6""",
             (user_id, domain)
         ).fetchall()
@@ -17342,20 +17374,20 @@ def profile_page():
     # ── User Command Center data ──
     # Tasks
     user_tasks = conn.execute('''
-        SELECT * FROM project_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 50
+        SELECT * FROM project_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 200
     ''', (session['user_id'],)).fetchall()
     
-    task_stats = {
-        'total': len(user_tasks),
-        'todo': sum(1 for t in user_tasks if t['status'] == 'todo'),
-        'in_progress': sum(1 for t in user_tasks if t['status'] == 'in_progress'),
-        'done': sum(1 for t in user_tasks if t['status'] == 'done'),
-    }
+    # Counted in the table: the list above stops at two hundred
+    by_status = {r['status']: r['n'] for r in conn.execute(
+        'SELECT status, COUNT(*) AS n FROM project_tasks WHERE user_id = ? '
+        'GROUP BY status', (session['user_id'],)).fetchall()}
+    task_stats = dict({k: by_status.get(k, 0) for k in (
+        'todo', 'in_progress', 'done')}, total=sum(by_status.values()))
     
     # Risk Register — include computed score for template
     user_risks = conn.execute('''
         SELECT *, name AS risk_name, (likelihood * impact) AS risk_score
-        FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 50
+        FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 1000
     ''', (session['user_id'],)).fetchall()
     
     # KPIs
@@ -17371,6 +17403,7 @@ def profile_page():
     user_audit = conn.execute('''
         SELECT * FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 50
     ''', (session['user_id'],)).fetchall()
+    user_audit = [_activity_line(log, lang) for log in user_audit]
     
     
     return render_template('profile.html',
@@ -17629,7 +17662,7 @@ def dashboard():
     risk_register = []
     try:
         risk_register = [dict(r) for r in conn.execute(
-            'SELECT * FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 50',
+            'SELECT * FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 1000',
             (user_id,)
         ).fetchall()]
     except Exception:
@@ -17640,7 +17673,7 @@ def dashboard():
     task_counts = {}
     try:
         dashboard_tasks = [dict(t) for t in conn.execute(
-            'SELECT * FROM project_tasks WHERE user_id = ? ORDER BY CASE priority WHEN "critical" THEN 0 WHEN "high" THEN 1 WHEN "medium" THEN 2 WHEN "low" THEN 3 END, created_at DESC LIMIT 100',
+            'SELECT * FROM project_tasks WHERE user_id = ? ORDER BY CASE priority WHEN "critical" THEN 0 WHEN "high" THEN 1 WHEN "medium" THEN 2 WHEN "low" THEN 3 END, created_at DESC LIMIT 2000',
             (user_id,)
         ).fetchall()]
         for t in dashboard_tasks:
@@ -18324,6 +18357,70 @@ _HISTORY_WORDS_AR = {
 }
 
 
+# Activity log lines: (Arabic, English) for each recorded action
+_ACTIVITY_WORDS = {
+    'add_framework': ('إضافة إطار', 'Framework added'),
+    'analyze_risk': ('تحليل خطر', 'Risk analysed'),
+    'auto_task_from_risk': ('مهمة من تحليل خطر', 'Task created from a risk'),
+    'compliance_snapshot': ('لقطة امتثال', 'Compliance snapshot'),
+    'create_asset': ('إضافة أصل', 'Asset added'),
+    'create_finding': ('إضافة ملاحظة', 'Finding added'),
+    'create_risk': ('إضافة خطر', 'Risk added'),
+    'create_task': ('إضافة مهمة', 'Task added'),
+    'delete_framework': ('حذف إطار', 'Framework deleted'),
+    'delete_risk': ('حذف خطر', 'Risk deleted'),
+    'delete_task': ('حذف مهمة', 'Task deleted'),
+    'export_docx': ('تصدير Word', 'Word export'),
+    'export_pdf': ('تصدير PDF', 'PDF export'),
+    'generate_ai_content': ('توليد محتوى', 'Content generated'),
+    'generate_audit': ('توليد ملف تدقيق', 'Audit file generated'),
+    'generate_policy': ('توليد سياسة', 'Policy generated'),
+    'generate_procedure': ('توليد إجراء', 'Procedure generated'),
+    'generate_strategy': ('توليد استراتيجية', 'Strategy generated'),
+    'inline_edit_document': ('تعديل وثيقة', 'Document edited'),
+    'json_sync_insert': ('مزامنة مهام', 'Tasks synchronised'),
+    'pipe_risk_to_register': ('نقل خطر إلى السجل', 'Risk moved to the register'),
+    'password_reset': ('تغيير كلمة المرور', 'Password changed'),
+    'request_approval': ('طلب اعتماد', 'Approval requested'),
+    'save_draft': ('حفظ مسودة', 'Draft saved'),
+    'save_org_memory': ('حفظ ملف المنظمة', 'Organisation profile saved'),
+    'share_document': ('مشاركة وثيقة', 'Document shared'),
+    'update_artifact_status': ('تغيير حالة وثيقة', 'Document status changed'),
+    'update_kpi': ('تحديث مؤشر', 'Indicator updated'),
+    'update_risk': ('تحديث خطر', 'Risk updated'),
+    'update_task': ('تحديث مهمة', 'Task updated'),
+    'upload_logo': ('رفع شعار', 'Logo uploaded'),
+}
+
+
+def _activity_line(log, lang):
+    """A log entry as the timeline shows it: what was done, in the page's
+    language, and to which document. The stored JSON is not for the reader."""
+    act, ar = log['action'] or '', lang == 'ar'
+    if act.startswith('export_') and act not in _ACTIVITY_WORDS:
+        kind = act[7:].upper()
+        label = f'تصدير {kind}' if ar else f'{kind} export'
+        if kind == 'FILE':
+            label = 'تنزيل ملف' if ar else 'File downloaded'
+    else:
+        pair = _ACTIVITY_WORDS.get(act)
+        label = pair[0 if ar else 1] if pair else act.replace('_', ' ').title()
+    try:
+        meta = json.loads(log['metadata'] or '{}')
+    except ValueError:
+        meta = {}
+    parts = []
+    for key in ('filename', 'title', 'policy_name', 'asset_name', 'framework',
+                'domain', 'org_name') if isinstance(meta, dict) else ():
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            value = value.strip()
+            parts.append(domain_display_name(value, lang)
+                         if key == 'domain' else value)
+    return {'action': act, 'label': label, 'created_at': log['created_at'],
+            'detail': ' · '.join(dict.fromkeys(parts))[:160]}
+
+
 @app.route('/history')
 @login_required
 def document_history():
@@ -18468,11 +18565,15 @@ def document_history():
     ''', (session['user_id'],)).fetchall()
     
     # Count actions by type for summary stats
+    audit_logs = [_activity_line(log, lang) for log in audit_logs]
+
+    # Counted over the whole log, not over the hundred lines shown
     action_counts = {}
-    for log in audit_logs:
-        act = log['action'] or ''
-        base_act = act.split('_')[0] if '_' in act else act
-        action_counts[base_act] = action_counts.get(base_act, 0) + 1
+    for row in conn.execute(
+            'SELECT action, COUNT(*) AS n FROM audit_logs WHERE user_id = ? '
+            'GROUP BY action', (session['user_id'],)).fetchall():
+        base_act = (row['action'] or '').split('_')[0]
+        action_counts[base_act] = action_counts.get(base_act, 0) + row['n']
 
     return render_template('history.html',
                           txt=txt,
@@ -18592,7 +18693,7 @@ def api_domain_stats():
         
         try:
             risks = conn.execute(
-                'SELECT likelihood, impact FROM risk_register WHERE user_id = ? AND domain = ?',
+                'SELECT likelihood, impact FROM risk_register WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
                 (user_id, domain)
             ).fetchall()
             
@@ -18614,7 +18715,7 @@ def api_domain_stats():
         task_done = 0
         try:
             task_rows = conn.execute(
-                'SELECT status FROM project_tasks WHERE user_id = ? AND domain = ?',
+                'SELECT status FROM project_tasks WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
                 (user_id, domain)
             ).fetchall()
             task_total = len(task_rows)
@@ -19364,7 +19465,7 @@ def _run_strategy_generation_task(task_id, user_id, data):
                 _domain = data.get('domain', '')
                 with closing(get_db_direct()) as _fc:
                     _row = _fc.execute(
-                        'SELECT id FROM strategies WHERE user_id = ? AND domain = ?'
+                        'SELECT id FROM strategies WHERE user_id = ? AND domain_key(domain) = domain_key(?)'
                         ' ORDER BY created_at DESC LIMIT 1',
                         (user_id, _domain)
                     ).fetchone()
@@ -52326,7 +52427,7 @@ def _plain_cover_org(org_name, domain, lang):
             row = get_db().execute(
                 "SELECT org_name FROM org_memory WHERE user_id = ? "
                 "AND COALESCE(org_name, '') <> '' "
-                'ORDER BY (domain = ?) DESC LIMIT 1',
+                'ORDER BY (domain_key(domain) = domain_key(?)) DESC LIMIT 1',
                 (_uid, domain or '')).fetchone()
             if row and str(row['org_name'] or '').strip():
                 return str(row['org_name']).strip()
@@ -62928,8 +63029,9 @@ def api_generate_strategy():
                     row_idx_ar += 1
 
             from release_engine_v3.gap_diagnosis import (
-                complete_rule, schedule_rule)
+                complete_rule, lead_rule, schedule_rule)
             _gaps_rule_ar = complete_rule('ar', frameworks_ar, row_idx_ar - 1)
+            _gaps_rule_ar += lead_rule(normalize_domain(domain), 'ar')
             _gaps_rule_ar += schedule_rule(
                 diag_gaps_ar or [], 'ar', gap_name_ar if _has_no_org_ar else '')
 
@@ -63077,10 +63179,10 @@ def api_generate_strategy():
   هذه الوثيقة يجب أن تصمد أمام المراجعة الخارجية. طبّق:
   1. افتراضات صريحة: كل هدف وركيزة يجب أن يتضمن جملة افتراض: "يفترض هذا الهدف [X] — وإذا فشل هذا الافتراض [النتيجة]."
   2. موقف كفاية الأدلة: أين تكون الأدلة محدودة، صرّح بذلك صراحةً.
-  3. إمكانية التتبع التنظيمي: كل فجوة تذكر بند {frameworks_ar} المحدد الذي تنتهكه. كل هدف يذكر الضابط الذي يحققه.
+  3. إمكانية التتبع التنظيمي: كل فجوة تذكر موضوع {frameworks_ar} الذي تخصه، وكل هدف يذكر الموضوع الذي يحققه. لا تكتب رقم بند أو ضابط إلا إن كنت متأكداً منه.
   4. تحفظات الضمان: أضف فقرة تحفظ حيث الفجوات غامضة: "⚠ تحفظ الضمان: [القيد المحدد وآثاره]"
   5. تأطير المخاطر: كل خطر يجب أن يتضمن مبرر الاحتمالية — لا مجرد "متوسط" بل "متوسط — لأن [سياق المنظمة]."
-  6. لغة تنظيمية أقوى: "التزام تنظيمي"، "متطلب ملزم"، "موقف امتثال قائم على الأدلة."'''
+  6. لغة امتثال دقيقة: "موقف امتثال قائم على الأدلة". ولا يوصف بأنه "ملزم" إلا ما أصدرته جهة تنظيمية؛ أما المعايير الدولية الطوعية (ISO وما شابهها) فتلتزم بها المنظمة باختيارها أو بطلب عملائها.'''
 )}
 
 قواعد التفكير (كيف يفكر مستشار GRC الكبير):
@@ -63100,6 +63202,7 @@ def api_generate_strategy():
 - كل خلية في الجداول تحتوي محتوى حقيقياً — لا فراغات ولا شرطات
 - إشارة محددة إلى متطلبات {frameworks_ar} حيثما أمكن
 - المبررات تشرح لماذا تحتاج هذه المنظمة هذا الشيء تحديداً، لا مجرد أن {frameworks_ar} يشترطه
+- المعيار الدولي الطوعي (ISO وما شابهه) تختاره المنظمة أو يطلبه عملاؤها؛ لا تكتب أنه يُلزمها قانوناً
 
 قواعد التنسيق (صارمة):
 - # لعنوان الوثيقة، ## للأقسام، ### للأقسام الفرعية، #### لمراحل الدليل
@@ -63424,8 +63527,9 @@ def api_generate_strategy():
                     row_idx += 1
 
             from release_engine_v3.gap_diagnosis import (
-                complete_rule, schedule_rule)
+                complete_rule, lead_rule, schedule_rule)
             _gaps_rule_en = complete_rule('en', fw_short, row_idx - 1)
+            _gaps_rule_en += lead_rule(normalize_domain(domain), 'en')
             _gaps_rule_en += schedule_rule(
                 diag_gaps or [], 'en', gap_name if _has_no_org else '')
 
@@ -63564,9 +63668,8 @@ GENERATION MODE: {_generation_mode.upper()}
      "This objective assumes [X] — if this assumption fails, [consequence]."
   2. EVIDENCE SUFFICIENCY POSTURE: Where diagnostic evidence is limited, state it explicitly:
      "Note: This recommendation is based on [evidence available]. Where direct evidence was unavailable, professional judgment was applied."
-  3. COMPLIANCE TRACEABILITY: Every gap must cite the specific {fw_short} clause or domain it violates.
-     Every objective must state the {fw_short} control it satisfies.
-     Format: "[Action] — satisfies {fw_short} [Domain X / Control Y]"
+  3. COMPLIANCE TRACEABILITY: Every gap names the subject of {fw_short} it concerns, and every objective the subject it satisfies.
+     Give a clause or control number only if you are certain of it.
   4. CONFIDENCE SCORE JUSTIFICATION: Must be the most detailed of all three modes. Name:
      (a) 3 specific evidence sources that increase confidence,
      (b) 3 specific evidence gaps or risks that reduce confidence,
@@ -63576,7 +63679,8 @@ GENERATION MODE: {_generation_mode.upper()}
   6. PUBLISHABILITY: No filler. No generic placeholders. Every sentence must be defensible if challenged by an external auditor.
   7. RISK FRAMING: Every risk must include a likelihood rationale — not just "Medium" but "Medium — because [specific org context]."
   8. STRONGER REGULATORY POSTURE: Use language like "regulatory obligation", "binding requirement", "non-negotiable mandate",
-     "evidence-based compliance posture", "audit-ready deliverable."'''
+     "evidence-based compliance posture", "audit-ready deliverable" — binding only for what a regulator issued.
+     A voluntary international standard (ISO and the like) is followed by choice or at a customer's request; never call it a legal obligation.'''
 )}
 
 REASONING RULES (how a Big-4 GRC consultant thinks):
@@ -63595,6 +63699,7 @@ DOCUMENT STYLE (Big-4 Consulting Standard):
 - Every recommendation is specific and actionable with a named owner role
 - Every table cell contains substantive content — no filler, no dashes
 - Refer to {fw_short} by name and subject; give a control or clause number only if you are certain of it
+- A voluntary international standard (ISO and the like) is adopted by choice or at a customer's request; do not write that it obliges the organization by law
 - Justifications explain WHY something matters to THIS organization, not just that {fw_short} requires it
   GOOD: "Without a dedicated team, no {fw_short} control can be sustainably implemented or monitored in a {_model_size}-sized {_model_sector} organization"
   BAD: "{fw_short} detection and response controls" (label, not justification)
@@ -77918,7 +78023,7 @@ def api_risk_register_list():
         
         if domain_filter:
             risks = conn.execute(
-                'SELECT * FROM risk_register WHERE user_id = ? AND domain = ? ORDER BY (likelihood * impact) DESC, created_at DESC',
+                'SELECT * FROM risk_register WHERE user_id = ? AND domain_key(domain) = domain_key(?) ORDER BY (likelihood * impact) DESC, created_at DESC',
                 (session['user_id'], domain_filter)
             ).fetchall()
         else:
@@ -84315,10 +84420,6 @@ def api_generate_docx():
                 'rel3_legacy_route_blocked:docx:client_content'],
         }), 422
 
-    try:
-        log_action(session.get('user_id'), 'export_docx', {'filename': filename})
-    except Exception:
-        pass
 
 
     print("=" * 60, flush=True)
@@ -85245,10 +85346,6 @@ def api_generate_pdf():
     except Exception:  # noqa: BLE001
         pass
 
-    try:
-        log_action(session.get('user_id'), 'export_pdf', {'filename': filename})
-    except Exception:
-        pass
 
     if (
         _rel36_export_authoritative(domain_pdf, lang, _art_type_p)
@@ -91970,7 +92067,7 @@ def api_awareness_modules():
         # Get user's completed modules
         conn = get_db()
         completed = conn.execute(
-            'SELECT module_id, score, total, passed FROM awareness_scores WHERE user_id = ? AND domain = ?',
+            'SELECT module_id, score, total, passed FROM awareness_scores WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
             (session['user_id'], domain)
         ).fetchall()
         
@@ -92303,7 +92400,7 @@ def api_awareness_submit():
         conn = get_db()
         # Update or insert score (keep best score)
         existing = conn.execute(
-            'SELECT id, score FROM awareness_scores WHERE user_id = ? AND domain = ? AND module_id = ?',
+            'SELECT id, score FROM awareness_scores WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND module_id = ?',
             (session['user_id'], domain, module_id)
         ).fetchone()
         
@@ -92489,7 +92586,8 @@ def api_get_draft():
         
         conn = get_db()
         row = conn.execute(
-            'SELECT draft_data, updated_at FROM form_drafts WHERE user_id = ? AND domain = ? AND form_type = ?',
+            'SELECT draft_data, updated_at FROM form_drafts WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND form_type = ? '
+            'ORDER BY updated_at DESC LIMIT 1',
             (user_id, domain, form_type)
         ).fetchone()
         
@@ -92544,7 +92642,7 @@ def api_delete_draft():
         
         conn = get_db()
         conn.execute(
-            'DELETE FROM form_drafts WHERE user_id = ? AND domain = ? AND form_type = ?',
+            'DELETE FROM form_drafts WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND form_type = ?',
             (user_id, domain, form_type)
         )
         conn.commit()
@@ -92778,7 +92876,7 @@ def api_list_kpis():
         conn = get_db()
         domain = request.args.get('domain', '')
         if domain:
-            kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? AND domain = ? ORDER BY created_at DESC',
+            kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC',
                                (session['user_id'], domain)).fetchall()
         else:
             kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? ORDER BY created_at DESC',
@@ -92973,7 +93071,7 @@ def api_diagnostic_run():
         try:
             _mem = get_db().execute(
                 'SELECT risk_appetite, key_constraints, recurring_risks, unresolved_issues, '
-                'governance_model, operating_model FROM org_memory WHERE user_id=? AND domain=?',
+                'governance_model, operating_model FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
                 (session['user_id'], domain)
             ).fetchone()
             if _mem:
@@ -93080,7 +93178,7 @@ def api_get_org_memory():
     domain = request.args.get('domain', 'Cyber Security')
     conn = get_db()
     row = conn.execute(
-        'SELECT * FROM org_memory WHERE user_id=? AND domain=?',
+        'SELECT * FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
         (session['user_id'], domain)
     ).fetchone()
     if not row:
@@ -93632,6 +93730,10 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             print(f'[STRATEGY-ar] no traceability matrix: {exc}', flush=True)
         finally:
             _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+    try:
+        keep = _ws.link_pillars(keep)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
     return _store_written_strategy(
         keep, data, domain, lang, strategy_document_title(domain, lang))
 
@@ -93717,9 +93819,11 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
     """Write the board summary in one answer and save it as written. A section
     that is missing, cut off or thin is asked for once more on its own."""
     from release_engine_v3 import board_summary as _bs
+    from release_engine_v3.gap_diagnosis import lead_rule
     label = domain_display_name(domain, lang)
     prompt = _bs.prompt(
-        lang, domain=label, profile=profile, gaps=gaps,
+        lang, domain=label, profile=profile + lead_rule(
+            normalize_domain(domain), lang), gaps=gaps,
         frameworks=[str(f) for f in data.get('frameworks') or []],
         mode=data.get('generation_mode') or 'drafting')
     _bump_stage('ai_generation_started')
@@ -95534,7 +95638,7 @@ def api_get_org_memory_full():
     """Return enriched org memory including v2 fields."""
     domain = request.args.get('domain', 'Cyber Security')
     conn = get_db()
-    row = conn.execute('SELECT * FROM org_memory WHERE user_id=? AND domain=?',
+    row = conn.execute('SELECT * FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
                        (session['user_id'], domain)).fetchone()
     if not row:
         return jsonify({'success': True, 'memory': None})
@@ -96179,7 +96283,7 @@ def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en',
             '''SELECT org_name, sector, risk_appetite, governance_model, operating_model,
                       approved_roles, approved_committees, key_constraints, terminology_notes,
                       recurring_risks, approved_decisions, stakeholder_objections, unresolved_issues
-               FROM org_memory WHERE user_id=? AND domain=?''',
+               FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1''',
             (user_id, domain)
         ).fetchone()
         if not mem:
@@ -96348,7 +96452,7 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
         # Org memory
         mem = conn.execute(
             'SELECT risk_appetite, key_constraints, unresolved_issues, recurring_risks, '
-            'stakeholder_objections, governance_model FROM org_memory WHERE user_id=? AND domain=?',
+            'stakeholder_objections, governance_model FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
             (user_id, domain)
         ).fetchone()
         if mem:
@@ -96783,7 +96887,7 @@ def api_policy_latest():
         row = conn.execute(
             'SELECT id, content, language, policy_name, framework, artifact_status, '
             'publishability_score FROM policies '
-            'WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97058,7 +97162,7 @@ def api_audit_latest():
         conn = get_db_direct()
         row = conn.execute(
             'SELECT id, content, language, framework, artifact_status, publishability_score '
-            'FROM audits WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'FROM audits WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97740,7 +97844,7 @@ def api_risk_latest():
         row = conn.execute(
             'SELECT id, analysis, language, risk_level, asset_name, threat, '
             'artifact_status, publishability_score FROM risks '
-            'WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97840,7 +97944,7 @@ def api_assets_list():
         with closing(get_db_direct()) as conn:
             if domain:
                 rows = conn.execute(
-                    'SELECT * FROM asset_inventory WHERE user_id=? AND domain=? ORDER BY criticality DESC, created_at DESC',
+                    'SELECT * FROM asset_inventory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY criticality DESC, created_at DESC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -97966,7 +98070,7 @@ def api_audit_findings_list():
                 ).fetchall()
             elif domain:
                 rows = conn.execute(
-                    'SELECT * FROM audit_findings WHERE user_id=? AND domain=? ORDER BY risk_rating DESC, created_at DESC',
+                    'SELECT * FROM audit_findings WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY risk_rating DESC, created_at DESC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -97999,7 +98103,7 @@ def api_audit_findings_create():
             # Auto-generate finding_ref if not provided
             domain = data.get('domain', 'General')
             existing_count = conn.execute(
-                'SELECT COUNT(*) as c FROM audit_findings WHERE user_id=? AND domain=?',
+                'SELECT COUNT(*) as c FROM audit_findings WHERE user_id=? AND domain_key(domain) = domain_key(?)',
                 (session['user_id'], domain)
             ).fetchone()['c']
             finding_ref = data.get('finding_ref') or f"FND-{domain[:3].upper()}-{existing_count + 1:03d}"
@@ -98108,7 +98212,7 @@ def api_remediation_list():
                 rows = conn.execute(
                     'SELECT r.*, f.title as finding_title, f.finding_ref '
                     'FROM remediation_items r JOIN audit_findings f ON r.finding_id=f.id '
-                    'WHERE r.user_id=? AND r.domain=? ORDER BY r.priority DESC, r.due_date ASC',
+                    'WHERE r.user_id=? AND domain_key(r.domain) = domain_key(?) ORDER BY r.priority DESC, r.due_date ASC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -98210,7 +98314,7 @@ def api_findings_summary():
     domain = request.args.get('domain', '')
     try:
         with closing(get_db_direct()) as conn:
-            q = 'WHERE user_id=?' + (' AND domain=?' if domain else '')
+            q = 'WHERE user_id=?' + (' AND domain_key(domain) = domain_key(?)' if domain else '')
             params = (session['user_id'], domain) if domain else (session['user_id'],)
             findings_total = conn.execute(
                 f'SELECT COUNT(*) as c FROM audit_findings {q}', params
@@ -98221,7 +98325,7 @@ def api_findings_summary():
             high_count = conn.execute(
                 f'SELECT COUNT(*) as c FROM audit_findings {q} AND risk_rating IN ("High","Critical")', params
             ).fetchone()['c']
-            rem_q = 'WHERE user_id=?' + (' AND domain=?' if domain else '')
+            rem_q = 'WHERE user_id=?' + (' AND domain_key(domain) = domain_key(?)' if domain else '')
             overdue_count = conn.execute(
                 f'SELECT COUNT(*) as c FROM remediation_items {rem_q} '
                 f'AND status!="Closed" AND due_date < date("now")', params
@@ -98463,7 +98567,7 @@ def api_training_materials_list():
             q = 'WHERE user_id=?'
             params = [session['user_id']]
             if domain:
-                q += ' AND domain=?'
+                q += ' AND domain_key(domain) = domain_key(?)'
                 params.append(domain)
             if material_type:
                 q += ' AND material_type=?'

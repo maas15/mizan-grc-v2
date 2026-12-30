@@ -231,8 +231,8 @@
                     <div class="title">{{ task.title }}</div>
                     <div class="meta">
                         <span><i class="fas fa-layer-group"></i> {{ domain_label(task.domain, lang) }}</span>
-                        <span><i class="fas fa-tag"></i> {{ task.category }}</span>
-                        {% if task.priority %}<span><i class="fas fa-flag"></i> {{ task.priority }}</span>{% endif %}
+                        <span><i class="fas fa-tag"></i> {{ {'strategic_initiative': 'مبادرة', 'implementation': 'مشروع', 'kpi': 'مؤشر', 'gap_mitigation': 'معالجة فجوة', 'risk_mitigation': 'معالجة خطر'}.get(task.category, task.category) if is_rtl else (task.category or '')|replace('_', ' ') }}</span>
+                        {% if task.priority %}<span><i class="fas fa-flag"></i> {{ {'critical': 'حرجة', 'high': 'عالية', 'medium': 'متوسطة', 'low': 'منخفضة'}.get(task.priority, task.priority) if is_rtl else task.priority }}</span>{% endif %}
                     </div>
                 </div>
                 <div class="task-actions">
@@ -244,6 +244,9 @@
                 </div>
             </div>
             {% endfor %}
+            {% if task_stats.total > user_tasks|length %}
+            <div class="empty-state">{% if is_rtl %}أحدث {{ user_tasks|length }} مهمة من {{ task_stats.total }}. البقية في سجل المهام بلوحة التحكم.{% else %}The latest {{ user_tasks|length }} of {{ task_stats.total }} tasks. The rest are in the tasks register on the dashboard.{% endif %}</div>
+            {% endif %}
             {% else %}
             <div class="empty-state"><i class="fas fa-tasks"></i>{% if is_rtl %}لا توجد مهام بعد{% else %}No tasks yet{% endif %}</div>
             {% endif %}
@@ -340,8 +343,8 @@
                     <i class="fas {{ 'fa-magic' if 'generate' in act else 'fa-download' if 'export' in act else 'fa-edit' if 'edit' in act or 'update' in act else 'fa-sync' if 'pipe' in act or 'sync' in act else 'fa-circle' }}"></i>
                 </div>
                 <div class="activity-text">
-                    {{ act | replace('_', ' ') | title }}
-                    {% if log.metadata %}<span style="color:var(--text-muted);font-size:0.72rem"> — {{ log.metadata[:80] }}</span>{% endif %}
+                    {{ log.label }}
+                    {% if log.detail %}<span style="color:var(--text-muted);font-size:0.72rem"> — {{ log.detail }}</span>{% endif %}
                     <span class="time">{{ log.created_at }}</span>
                 </div>
             </div>
