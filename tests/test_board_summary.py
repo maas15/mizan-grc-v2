@@ -156,3 +156,8 @@ def test_a_period_of_weeks_keeps_the_words_of_the_user():
         'kpis': '| الدورة | أسبوعان | 3 أيام عمل |\n| ب | أسبوعان |'}
     assert bs.as_told(body, 'تتأخر 14 يوم عمل') == body
     assert bs.as_told(body, None) == body
+
+
+def test_every_raci_row_has_somebody_accountable():
+    body = '| مسار | مجلس | إدارة | قائد |\n|---|---|---|---|\n| التعارض | I | C | R |'
+    assert bs.with_a_doer(body) == body.replace('| R |', '| A/R |')

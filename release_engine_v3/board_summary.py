@@ -343,7 +343,8 @@ def aligned(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]:
 
 
 def with_a_doer(body: str) -> str:
-    """A RACI row with nobody responsible: whoever is accountable does it."""
+    """A RACI row with nobody responsible or nobody accountable: the one who is
+    named has both."""
     out = []
     for line in str(body or '').split('\n'):
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
@@ -352,6 +353,10 @@ def with_a_doer(body: str) -> str:
                 and all(m in ('A', 'R', 'C', 'I') for m in marks)
                 and marks.count('A') == 1 and 'R' not in marks):
             cells[1 + marks.index('A')] = 'A/R'
+            line = '| ' + ' | '.join(cells) + ' |'
+        elif (line.strip().startswith('|') and len(marks) > 2
+                and all(m in ('R', 'C', 'I') for m in marks) and 'R' in marks):
+            cells[1 + marks.index('R')] = 'A/R'
             line = '| ' + ' | '.join(cells) + ' |'
         out.append(line)
     return '\n'.join(out)

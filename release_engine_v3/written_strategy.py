@@ -375,6 +375,87 @@ def one_row(sections: Dict[str, str]) -> Dict[str, str]:
         for p, lines in enumerate(phases)))
 
 
+_WHEN = re.compile(
+    r'(?:(?:الأشهر|أشهر)|months)\s*(\d{1,2})\s*[-–—]\s*(\d{1,2})'
+    r'|(?:(?:ابتداءً|بدءاً|اعتباراً) من الشهر|from month)\s*(\d{1,2})', re.I)
+
+
+def _promised(sections: Dict[str, str]) -> Dict[str, str]:
+    """Initiative -> the months its own description names."""
+    out = {}
+    for line in (sections.get('pillars') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        when = _WHEN.search(cells[2]) if len(cells) == 4 else None
+        if when:
+            out[cells[1].strip(' *')] = when.group()
+    return out
+
+
+def same_months(sections: Dict[str, str]) -> Dict[str, str]:
+    """An initiative with a roadmap row of its own name has that row's months.
+
+    The description was written before the row existed and named others."""
+    dated = {}
+    for lines in _phases(sections.get('roadmap') or '')[1]:
+        for line in lines:
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            if len(cells) == 5 and _MONTHS.search(cells[3]):
+                dated[cells[1].strip(' *')] = cells[3].strip()
+    out = []
+    for line in (sections.get('pillars') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        when = dated.get(cells[1].strip(' *')) if len(cells) == 4 else None
+        old = _WHEN.search(cells[2]) if when else None
+        if old and _MONTHS.search(when).groups() != old.groups()[:2]:
+            # what it ran beside in the old months it no longer runs beside
+            after = re.sub(r'^\s*(?:بالتوازي|بالتزامن) مع[^،.؛—]*'
+                           r'|^\s*(?:in parallel|together) with[^,.;—]*', '',
+                           cells[2][old.end():])
+            when = re.sub(r'\s*\([^()]*\)', '', when).strip()
+            if old.group(3):    # «ابتداءً من الشهر 9» stood without «في»
+                when = ('خلال ' if 'الشهر' in old.group() else 'during ') + when
+            cells[2] = cells[2][:old.start()] + when + after
+            line = '| ' + ' | '.join(c.strip() for c in cells) + ' |'
+        out.append(line)
+    return dict(sections, pillars='\n'.join(out))
+
+
+def in_its_phase(sections: Dict[str, str]) -> Dict[str, str]:
+    """Work that begins before its phase does goes to the phase it begins in,
+    when the phases name their months."""
+    before, phases = _phases(sections.get('roadmap') or '')
+    begins = [_MONTHS.search(lines[0]) for lines in phases]
+    if len(phases) < 2 or not all(begins):
+        return sections
+    begins = [int(m.group(1)) for m in begins]
+    if begins != sorted(set(begins)):
+        return sections
+
+    def start(line):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+        return int(months.group(1)) if months and cells[0].strip().isdigit() else 0
+    moved = False
+    for p in range(1, len(phases)):
+        for line in [x for x in phases[p] if 0 < start(x) < begins[p]]:
+            to = max((q for q in range(p) if begins[q] <= start(line)), default=None)
+            table = [n for n, x in enumerate(phases[to]) if start(x)] if to is not None else []
+            left = sum(1 for x in phases[p] if re.match(r'\s*\|\s*\d+\s*\|', x))
+            if not table or left < 2:
+                continue
+            phases[p].remove(line)
+            cells = [c.strip() for c in split_row(line)]
+            cells[3] = re.sub(r'\s*\([^()]*\)', '', cells[3]).strip()
+            at = next((n for n in table if start(phases[to][n]) > start(line)),
+                      table[-1] + 1)
+            phases[to].insert(at, '| ' + ' | '.join(cells) + ' |')
+            moved = True
+    if not moved:
+        return sections
+    return dict(sections, roadmap=before + ''.join(
+        '\n'.join(_numbered(lines)) for lines in phases))
+
+
 def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
     """Ask for a roadmap row for each initiative that has none.
 
@@ -384,18 +465,22 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
 
     def listed(items):
         return '\n'.join(f'{n}. {x}' for n, x in enumerate(items, 1))
+    said = _promised(sections)
+    initiatives = [f'{x} ({said[x]})' if x in said else x
+                   for x in lists['pillars']]
     roadmap = sections.get('roadmap') or ''
     pillars = [re.sub(r'^#+\s*', '', m.group())
                for m in _PILLAR.finditer(sections.get('pillars') or '')]
     if lang == 'ar':
         return (
             f"الفجوات:\n{listed(lists['gaps'])}\n\nالركائز:\n{listed(pillars)}\n\n"
-            f"مبادرات الركائز:\n{listed(lists['pillars'])}\n\nخارطة الطريق:\n{roadmap}\n\n"
+            f"مبادرات الركائز:\n{listed(initiatives)}\n\nخارطة الطريق:\n{roadmap}\n\n"
             'الجدول الأول: ما المبادرات التي لا ينفّذها أي نشاط في خارطة الطريق؟ المبادرة التي '
             'يغطيها نشاط قائم ولو بصياغة أخرى أو ضمن عمل أوسع لا تُذكر. لكل مبادرة '
             'باقية صف واحد، ولا تضف عملاً غير المبادرات أعلاه. الأشهر من بداية '
             'البرنامج بين 1 و24، بعد انتهاء ما تحتاجه المبادرة من أعمال الخارطة، '
-            'والتدريب على إجراء يسبق اختباره، '
+            'والتدريب على إجراء يسبق اختباره. والأشهر المذكورة بجانب المبادرة تُكتب كما '
+            'هي ما لم تسبق عملاً تحتاجه، '
             'والمسؤول دور ورد في الخارطة:\n'
             '| رقم المبادرة | رقم المرحلة | المسؤول | الأشهر | المخرج |\n'
             '|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5.\n\n'
@@ -408,13 +493,14 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
             'أجب بالجدولين وحدهما، واكتب «لا يوجد» مكان الجدول الذي لا صفوف له.')
     return (
         f"Gaps:\n{listed(lists['gaps'])}\n\nPillars:\n{listed(pillars)}\n\n"
-        f"Initiatives of the pillars:\n{listed(lists['pillars'])}\n\nRoadmap:\n{roadmap}\n\n"
+        f"Initiatives of the pillars:\n{listed(initiatives)}\n\nRoadmap:\n{roadmap}\n\n"
         'First table: which initiatives are carried out by no activity in the roadmap? Leave '
         'out one that an activity covers in other words or as part of wider '
         'work. Write one row for each that is left, and add no work beyond the '
         'initiatives above. Months count from the start of the programme, 1 to '
         '24, after the roadmap work the initiative needs has ended; training on a '
-        'procedure comes before its test; the owner is a role named in the roadmap:\n'
+        'procedure comes before its test. Months given beside an initiative are '
+        'kept unless they come before work it needs; the owner is a role named in the roadmap:\n'
         '| Initiative no. | Phase no. | Owner | Months | Output |\n'
         '|---|---|---|---|---|\nWrite months as 3-5.\n\n'
         'Second table: for which gaps does the roadmap have a main activity that '
