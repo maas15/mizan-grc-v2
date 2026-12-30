@@ -304,42 +304,135 @@ def trace_section(answer: str, sections: Dict[str, str],
 _PHASE = re.compile(r'(?m)^#{3,4}\s[^\n]*(?:المرحلة|Phase)[^\n]*$', re.I)
 
 
+_MONTHS = re.compile(r'(\d{1,2})\s*[-–—]\s*(\d{1,2})')
+_PILLAR = re.compile(r'(?m)^###\s[^\n]*(?:الركيزة|Pillar)[^\n]*$', re.I)
+_GAP_NO = re.compile(r'(?:الفجوة|Gap)\s*#?\s*(\d+)', re.I)
+
+
+def _phases(body: str):
+    """(text before the phases, [the lines of each phase])."""
+    heads = list(_PHASE.finditer(body))
+    if not heads:
+        return body, []
+    ends = [h.start() for h in heads[1:]] + [len(body)]
+    return body[:heads[0].start()], [
+        body[h.start():e].split('\n') for h, e in zip(heads, ends)]
+
+
+def _numbered(lines: List[str]) -> List[str]:
+    """The rows of a phase counted 1, 2, 3 again."""
+    out, n = [], 0
+    for line in lines:
+        if re.match(r'\s*\|\s*\d+\s*\|', line):
+            n += 1
+            line = re.sub(r'(\|\s*)\d+', rf'\g<1>{n}', line, count=1)
+        out.append(line)
+    return out
+
+
+def one_row(sections: Dict[str, str]) -> Dict[str, str]:
+    """Work of one gap with the same months in two phases becomes one row.
+
+    It stays in the earlier phase, unless it starts after everything else
+    there: then it belongs to the later one."""
+    before, phases = _phases(sections.get('roadmap') or '')
+    found: Dict[tuple, List[tuple]] = {}
+    starts: Dict[int, Dict[int, int]] = {}
+    for p, lines in enumerate(phases):
+        for n, line in enumerate(lines):
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+            if not months or not cells[0].strip().isdigit():
+                continue
+            starts.setdefault(p, {})[n] = int(months.group(1))
+            gaps = set(_GAP_NO.findall(cells[1]))
+            if len(gaps) == 1:
+                found.setdefault((gaps.pop(), *months.groups()), []).append((p, n))
+    drop = set()
+    for (_gap, first, last), rows in found.items():
+        if len(rows) != 2 or rows[0][0] == rows[1][0]:
+            continue
+        early, late = rows
+        others = [m for n, m in starts[early[0]].items() if n != early[1]]
+        keep, gone = ((late, early) if others and int(first) > max(others)
+                      else (early, late))
+        a, b = (split_row(phases[x][n]) for x, n in (early, late))
+        # the second half names itself «completing» the first
+        rest = re.sub(r'^\s*استكمال\s+', '', b[1])
+        if rest != b[1] and re.match(r'(?:خطة|برنامج|سياسة|دليل|إجراء)\b', rest):
+            rest = 'إعداد ' + rest
+        activity = rest if len(rest) > len(a[1]) else a[1]
+        when = re.sub(r'\s*\([^()]*\)', '', a[3]).strip()
+        made = '، ' if re.search('[\u0600-\u06ff]', activity) else ', '
+        output = made.join(dict.fromkeys((a[4].strip(), b[4].strip())))
+        phases[keep[0]][keep[1]] = '| ' + ' | '.join(
+            ('0', activity.strip(), a[2].strip(), when, output)) + ' |'
+        drop.add(gone)
+    if not drop:
+        return sections
+    return dict(sections, roadmap=before + ''.join(
+        '\n'.join(_numbered([x for n, x in enumerate(lines) if (p, n) not in drop]))
+        for p, lines in enumerate(phases)))
+
+
 def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
     """Ask for a roadmap row for each initiative that has none.
 
     The pillars and the roadmap are written side by side, so an initiative
     beyond the main work of a gap was promised and never dated."""
-    listed = '\n'.join(f'{n}. {x}' for n, x in enumerate(
-        trace_lists(sections)['pillars'], 1))
+    lists = trace_lists(sections)
+
+    def listed(items):
+        return '\n'.join(f'{n}. {x}' for n, x in enumerate(items, 1))
     roadmap = sections.get('roadmap') or ''
+    pillars = [re.sub(r'^#+\s*', '', m.group())
+               for m in _PILLAR.finditer(sections.get('pillars') or '')]
     if lang == 'ar':
         return (
-            f'مبادرات الركائز:\n{listed}\n\nخارطة الطريق:\n{roadmap}\n\n'
-            'ما المبادرات التي لا ينفّذها أي نشاط في خارطة الطريق؟ المبادرة التي '
+            f"الفجوات:\n{listed(lists['gaps'])}\n\nالركائز:\n{listed(pillars)}\n\n"
+            f"مبادرات الركائز:\n{listed(lists['pillars'])}\n\nخارطة الطريق:\n{roadmap}\n\n"
+            'الجدول الأول: ما المبادرات التي لا ينفّذها أي نشاط في خارطة الطريق؟ المبادرة التي '
             'يغطيها نشاط قائم ولو بصياغة أخرى أو ضمن عمل أوسع لا تُذكر. لكل مبادرة '
             'باقية صف واحد، ولا تضف عملاً غير المبادرات أعلاه. الأشهر من بداية '
             'البرنامج بين 1 و24، بعد انتهاء ما تحتاجه المبادرة من أعمال الخارطة، '
-            'والمسؤول دور ورد في الخارطة. أجب بهذا الجدول وحده، أو بكلمة '
-            '«لا يوجد» إن كانت كلها مغطاة:\n'
+            'والتدريب على إجراء يسبق اختباره، '
+            'والمسؤول دور ورد في الخارطة:\n'
             '| رقم المبادرة | رقم المرحلة | المسؤول | الأشهر | المخرج |\n'
-            '|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5.')
+            '|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5.\n\n'
+            'الجدول الثاني: ما الفجوات التي في الخارطة نشاط رئيسي يغلقها، ولا توجد '
+            'مبادرة تنفّذ هذا النشاط نفسه؟ التدريب عليه أو حفظ وثائقه أو اختباره لا '
+            'يُعد تنفيذاً له. لكل فجوة صف واحد يصف نشاطها الوارد في الخارطة، لا عملاً '
+            'جديداً، في الركيزة الأقرب إليه:\n'
+            '| رقم الفجوة | رقم الركيزة | المبادرة | الوصف في جملة | المخرج المتوقع | رقم المرحلة |\n'
+            '|---|---|---|---|---|---|\n\n'
+            'أجب بالجدولين وحدهما، واكتب «لا يوجد» مكان الجدول الذي لا صفوف له.')
     return (
-        f'Initiatives of the pillars:\n{listed}\n\nRoadmap:\n{roadmap}\n\n'
-        'Which initiatives are carried out by no activity in the roadmap? Leave '
+        f"Gaps:\n{listed(lists['gaps'])}\n\nPillars:\n{listed(pillars)}\n\n"
+        f"Initiatives of the pillars:\n{listed(lists['pillars'])}\n\nRoadmap:\n{roadmap}\n\n"
+        'First table: which initiatives are carried out by no activity in the roadmap? Leave '
         'out one that an activity covers in other words or as part of wider '
         'work. Write one row for each that is left, and add no work beyond the '
         'initiatives above. Months count from the start of the programme, 1 to '
-        '24, after the roadmap work the initiative needs has ended; the owner is '
-        'a role named in the roadmap. Answer with this table only, or with '
-        '"none" when all are covered:\n'
+        '24, after the roadmap work the initiative needs has ended; training on a '
+        'procedure comes before its test; the owner is a role named in the roadmap:\n'
         '| Initiative no. | Phase no. | Owner | Months | Output |\n'
-        '|---|---|---|---|---|\nWrite months as 3-5.')
+        '|---|---|---|---|---|\nWrite months as 3-5.\n\n'
+        'Second table: for which gaps does the roadmap have a main activity that '
+        'closes them while no initiative does that same activity? Training on it, '
+        'filing its documents or testing it does not count as doing it. One row '
+        'per gap, describing the activity already in the roadmap and no new work, '
+        'in the pillar nearest to it:\n'
+        '| Gap no. | Pillar no. | Initiative | Description in one sentence | Expected output | Phase no. |\n'
+        '|---|---|---|---|---|---|\n\n'
+        'Answer with the two tables only, and "none" in place of one without rows.')
 
 
 def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]:
     """``sections`` with the rows of ``answer`` added to their phases."""
-    names = trace_lists(sections)['pillars']
+    names, gaps = (trace_lists(sections)[k] for k in ('pillars', 'gaps'))
     body = sections.get('roadmap') or ''
+    pillars = list(_PILLAR.finditer(sections.get('pillars') or ''))
+    doing: Dict[int, tuple] = {}
     heads = list(_PHASE.finditer(body))
     text = str(answer or '').translate(
         str.maketrans('٠١٢٣٤٥٦٧٨٩–—', '0123456789--'))
@@ -348,6 +441,14 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
     seen = set()
     for line in text.split('\n'):
         cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        if len(cells) == 6 and all(cells) and cells[0].isdigit() \
+                and cells[1].isdigit():
+            gap, pillar = int(cells[0]), int(cells[1])
+            if (0 < gap <= len(gaps) and 0 < pillar <= len(pillars)
+                    and gap not in doing and 5 < len(cells[2]) <= 160
+                    and cells[2] not in names):
+                doing[gap] = (pillar, cells[2:5])
+            continue
         if len(cells) != 5 or not all(cells):
             continue
         months = re.search(r'(\d+)\s*-\s*(\d+)', cells[3])
@@ -364,25 +465,34 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
             [names[number - 1], cells[2],
              f'الأشهر {first}-{last}' if lang == 'ar' else
              f'Months {first}-{last}', cells[4]])
+    joined = {}
+    for gap, (pillar, (name, what, output)) in doing.items():
+        told = f'معالجة الفجوة {gap}: ' if lang == 'ar' else f'Closes gap {gap}: '
+        joined.setdefault(pillar, []).append(
+            [name, what if _GAP_NO.search(what) else told + what, output])
+    return dict(
+        sections, roadmap=_with_rows(body, heads, new),
+        pillars=_with_rows(sections.get('pillars') or '', pillars, joined))
+
+
+def _with_rows(body: str, heads, new: Dict[int, List[List[str]]]) -> str:
+    """``body`` with rows added to the table under each numbered heading."""
     if not new:
-        return sections
+        return body
     parts = [body[:heads[0].start()]]
     for i, head in enumerate(heads):
         end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
         lines = body[head.start():end].split('\n')
         table = [n for n, x in enumerate(lines) if x.lstrip().startswith('|')]
         rows = new.get(i + 1, [])
-        if table and rows and len(split_row(lines[table[-1]])) == 5:
-            count = sum(1 for n in table if re.match(
-                r'\s*\|\s*\d+\s*\|', lines[n]))
+        if table and rows and len(split_row(lines[table[-1]])) == len(rows[0]) + 1:
             lines[table[-1] + 1:table[-1] + 1] = [
-                '| ' + ' | '.join([str(count + n), *row]) + ' |'
-                for n, row in enumerate(rows, 1)]
+                '| ' + ' | '.join(['0', *row]) + ' |' for row in rows]
+            lines = _numbered(lines)
         parts.append('\n'.join(lines))
-    return dict(sections, roadmap=''.join(parts))
+    return ''.join(parts)
 
 
-_MONTHS = re.compile(r'(\d{1,2})\s*[-–—]\s*(\d{1,2})')
 
 
 def fit_phases(sections: Dict[str, str]) -> Dict[str, str]:
@@ -405,7 +515,6 @@ def fit_phases(sections: Dict[str, str]) -> Dict[str, str]:
     return dict(sections, roadmap=''.join(parts))
 
 
-_PILLAR = re.compile(r'(?m)^###\s[^\n]*(?:الركيزة|Pillar)[^\n]*$', re.I)
 _MEASURED = re.compile(
     r'(?mi)^[ \t]*[*_]*(?:يُ?قاس التقدم|Progress\b[^\n]{0,40}?\bmeasured)[^\n]*\n?')
 
