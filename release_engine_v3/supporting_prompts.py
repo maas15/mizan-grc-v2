@@ -180,8 +180,48 @@ Answer with JSON only:
 
 # ── Handoff pack ─────────────────────────────────────────────────────────────
 
+_STATED = (
+    ('size', 'حجم المنظمة', 'Size'), ('budget', 'نطاق الميزانية', 'Budget range'),
+    ('structure', 'الهيكل الحالي', 'Current structure'),
+    ('maturity', 'مستوى النضج الذي قدّرته', 'Maturity it rated itself at'),
+    ('technologies', 'التقنيات والضوابط القائمة', 'Existing tools and controls'),
+    ('frameworks', 'الأطر المختارة', 'Selected frameworks'),
+    ('challenges', 'التحديات بكلماتها', 'Challenges in its own words'))
+
+
+_WORDS = {
+    'structure': {
+        'centralized': ('فريق مركزي', 'one central team'),
+        'distributed': ('فرق موزعة في الأقسام', 'teams in each department'),
+        'hybrid': ('فريق مركزي مع منسقين', 'central team with coordinators'),
+        'outsourced': ('مزود خدمات خارجي', 'managed service provider'),
+        'none': ('لا يوجد هيكل محدد', 'no defined structure')},
+    'maturity': {
+        'initial': ('ابتدائي (1)', 'initial (1)'),
+        'developing': ('تطويري (2)', 'developing (2)'),
+        'defined': ('محدد (3)', 'defined (3)'),
+        'managed': ('مُدار (4)', 'managed (4)'),
+        'optimized': ('محسّن (5)', 'optimized (5)')}}
+
+
+def stated_inputs(inputs, lang):
+    """What the organisation entered itself, one line per field."""
+    out = []
+    for key, ar, en in _STATED:
+        value = (inputs or {}).get(key)
+        if isinstance(value, (list, tuple)):
+            value = '، '.join(str(v) for v in value) if _ar(lang) \
+                else ', '.join(str(v) for v in value)
+        value = re.sub(r'\s+', ' ', str(value or '')).strip()
+        words = _WORDS.get(key, {}).get(value.lower())
+        value = words[0 if _ar(lang) else 1] if words else value
+        if value:
+            out.append(f'- {ar if _ar(lang) else en}: {value[:1500]}')
+    return '\n'.join(out)
+
+
 def handoff_prompt(lang, *, domain, org_name='', sector='', evidence='',
-                   document=''):
+                   document='', stated=''):
     if _ar(lang):
         given = '\n'.join(x for x in (
             f'المجال: {domain}',
@@ -190,6 +230,9 @@ def handoff_prompt(lang, *, domain, org_name='', sector='', evidence='',
         return f'''أنت مستشار حوكمة ومخاطر وامتثال. اكتب «حزمة تسليم» ينتقل بها العمل إلى مستشار بشري، اعتماداً على المدخلات التالية وحدها.
 
 {given}
+
+ما أدخلته المنظمة بنفسها:
+{stated or 'غير متاح.'}
 
 نتائج التشخيص والمراجعة المحفوظة:
 {evidence or 'لا يوجد.'}
@@ -201,6 +244,7 @@ def handoff_prompt(lang, *, domain, org_name='', sector='', evidence='',
 
 القواعد:
 - لا تكتب قراراً أو اجتماعاً أو موافقة أو دليلاً لم يرد أعلاه. القسم الذي لا مدخلات له يُكتب فيه ما يجب جمعه ومن أين.
+- فرّق بين ما أدخلته المنظمة بنفسها، ومصدره «إفادة المنظمة» ويُطلب له دليل يؤكده، وما استنتجته الاستراتيجية ومصدره «استنتاج الوثيقة». لا تصف ما أدخلته بأنه استنتاج أو غير معروف.
 - لا تذكر إطاراً غير ما ورد أعلاه، ولا رقم ضابط، ولا نسبة لم ترد.
 - أدوار لا أسماء أشخاص. جمل قصيرة وجداول مكتملة الأعمدة، ولا تستخدم الرمز | خارج الجداول.
 
@@ -221,6 +265,9 @@ def handoff_prompt(lang, *, domain, org_name='', sector='', evidence='',
 
 {given}
 
+What the organisation entered itself:
+{stated or 'Not available.'}
+
 Saved diagnostic and review results:
 {evidence or 'None.'}
 
@@ -231,6 +278,7 @@ The generated strategy:
 
 Rules:
 - State no decision, meeting, approval or evidence that is not above. Where a section has no input, write what must be collected and from whom.
+- Separate what the organisation entered itself (source "Organisation's statement", with evidence still to be collected) from what the strategy concluded (source "Document's inference"). Never call what it entered an inference or unknown.
 - Name no framework that is not above, no control number, and no percentage that was not given.
 - Roles, not people's names. Short sentences, tables with every cell filled, and never use the | character outside tables.
 

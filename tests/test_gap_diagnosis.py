@@ -192,3 +192,23 @@ class SavedPdf(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_missing_department_is_not_repeated_in_other_words():
+    """An AI strategy listed «غياب هيكل حوكمة الذكاء الاصطناعي» and, as the next
+    gap, «غياب هيكل حوكمة AI رسمي في بنك الواحة الرقمي»."""
+    def named(*names):
+        return [{'name': n} for n in names]
+    rest = named('تحيز في نموذج منح التمويل', 'تسرب بيانات العملاء عبر أدوات عامة',
+                 'غياب لجنة تغيير لأنظمة المختبر', 'غياب إدارة هويات للموردين')
+    for name in ('غياب هيكل حوكمة AI رسمي في بنك الواحة الرقمي',
+                 'غياب إدارة مختصة بالمخاطر', 'عدم وجود مكتب التحول الرقمي'):
+        assert G.without_structure(named(name) + rest) == rest, name
+    other = named('No access review for suppliers', 'Loan model bias',
+                  'No department-level backup test')
+    for name in ('No formal AI governance structure',
+                 'Absence of a dedicated cybersecurity department',
+                 'Lack of a digital transformation office'):
+        assert G.without_structure(named(name) + other) == other, name
+    two = named('غياب هيكل حوكمة رسمي', 'أ', 'ب')
+    assert G.without_structure(two) == two

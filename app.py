@@ -16159,6 +16159,12 @@ def _resolve_provider_timeout_excs(provider: str):
     return tuple(excs)
 
 
+# An answer that is data and not a document: the document clean-up removed
+# sentences from it to the end of the line, and with them its closing quotes.
+_JSON_ANSWER = re.compile(r'^\s*(?:```(?:json)?\s*)?(?:\{\s*["}]|\[\s*[\[{\]"])')
+_JSON_CONTENT = frozenset({'review', 'gap_diagnosis', 'diagnostic'})
+
+
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None):
     """Generate content using the user's preferred AI provider.
     
@@ -16391,7 +16397,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    system_prompt += table_format_rule
+    if content_type not in _JSON_CONTENT:
+        system_prompt += table_format_rule
 
     # ── Grounding: no invented organisational facts ──
     # A generated vision cited "asset register INV-01" and "eight critical
@@ -16415,7 +16422,10 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "- BIG-4 TONE: Write as a Deloitte/PwC Senior Partner. "
         "Every sentence must carry strategic weight. No filler text. No redundant summaries."
     )
-    system_prompt += silence_rule
+    system_prompt += (
+        '\n\nThe answer is one JSON value and nothing else: no heading, no '
+        'Markdown and no text before or after it.'
+        if content_type in _JSON_CONTENT else silence_rule)
     
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -16540,7 +16550,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     if result:
         # Clean AI response to remove any instruction artifacts
-        result = clean_ai_response(result)
+        if not _JSON_ANSWER.match(result):
+            result = clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
         # Rough estimate: ~4 chars per token for English, ~2 for Arabic
@@ -19208,6 +19219,8 @@ def diagnose_org_gaps(org_profile, domain, frameworks, lang='en', topics=()):
             _gd.request(org_profile, domain, frameworks, lang, topics), lang,
             content_type='gap_diagnosis')
         gaps = _gd.parse(answer)
+        if org_profile.get('org_structure_is_none'):
+            gaps = _gd.without_structure(gaps)
         print(f'[GAP-DIAGNOSIS] {len(gaps)} gaps from the organisation profile',
               flush=True)
         if gaps:
@@ -63146,7 +63159,7 @@ def api_generate_strategy():
 | **تاريخ الإعداد** | {datetime.now().strftime('%Y-%m-%d')} |
 
 **الرؤية الاستراتيجية:**
-(فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 3 سنوات؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
+(فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 24 شهراً، وهي مدة خارطة الطريق؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
 
 ### الأهداف الاستراتيجية:
 | # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر | الإطار الزمني |
@@ -63299,6 +63312,7 @@ def api_generate_strategy():
 قواعد المؤشرات:
 - يقيس النتيجة لا النشاط ("نسبة تغطية الأصول الحرجة بسياسات معتمدة" أفضل من "إعداد السياسات")
 - الصيغة معادلة رياضية محددة وليس وصفاً
+- اسم المؤشر وصيغته ومستهدفه عن الكمية نفسها: «نسبة انخفاض الفجوة» تُحسب من قيمتها قبل وبعد، و«الفجوة» من قيمتها الحالية. وما مستهدفه صفر يُقاس بعدد لا بنسبة
 - القيمة المستهدفة واقعية لمنظمة بنضج {_maturity_ar} تحقق الهدف في الإطار الزمني المحدد
 
 ### أدلة تقييم مؤشرات الأداء
@@ -63655,7 +63669,7 @@ Start with this exact standardized document header:
 Then begin:
 
 **Vision:**
-[Two paragraphs. First: the organization's desired future state — where it wants to be in 3 years, framed around the diagnostic gaps above. Second: how this vision directly supports Saudi Vision 2030 Digital Transformation objectives and the specific regulatory posture required by {fw_short}. This is a DESTINATION statement — no initiatives or workstreams here.]
+[Two paragraphs. First: the organization's desired future state — where it wants to be in 24 months, the period of the roadmap, framed around the diagnostic gaps above. Second: how this vision directly supports Saudi Vision 2030 Digital Transformation objectives and the specific regulatory posture required by {fw_short}. This is a DESTINATION statement — no initiatives or workstreams here.]
 
 **Strategic Mandate**
 
@@ -63861,6 +63875,7 @@ KPIs must measure gap closure, not process activity. NO empty cells. ALL 9 colum
 CRITICAL KPI RULES:
 - KPIs measure outcomes, not activities ("% of critical assets with approved classification" not "classification policy approved")
 - Formula must be a specific mathematical expression — never a description
+- Name, formula and target describe the same quantity: a "reduction rate" is calculated from the value before and after, a "gap" from its present value. What has a target of zero is a count, not a percentage
 - Target value must be realistic for a {maturity} maturity organization achieving it by the stated timeframe
 - NEVER put the KPI name in the # column — # is for row numbers ONLY
 - CORRECT: | 1 | Governance Structure Completeness Rate | KPI | 100% | (Filled Roles ÷ Total Required Roles) × 100 | Approved organisation chart | HR Director | Quarterly | 6 months |
@@ -93602,7 +93617,9 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             for last in (False, True):
                 answer = _generate_document(
                     ask, lang, 'strategy', user_id=user_id, rounds=1)[0]
-                trace = _ws.trace_section(answer, keep, names, lang, last)
+                trace = _ws.trace_section(
+                    answer, keep, names, lang, last,
+                    [translate_frameworks_list_ar(f) for f in frameworks])
                 if trace:
                     break
                 print('[STRATEGY-ar] matrix answer not usable: '
@@ -93651,6 +93668,7 @@ def _store_written_strategy(sections, data, domain, lang, title, board=False):
             head = re.match(r'##\s*([^\n]+)', sections[section['key']])
             section.update(number='', title=head.group(1).strip() if head else '')
     mode = data.get('generation_mode', 'drafting')
+    # nobody has reviewed it yet: a draft with no score until the review
     conn = get_db()
     cur = conn.execute(
         '''INSERT INTO strategies
@@ -93663,7 +93681,7 @@ def _store_written_strategy(sections, data, domain, lang, title, board=False):
          data.get('sector'), text, lang, title,
          json.dumps(saved, ensure_ascii=False),
          json.dumps(content_json, ensure_ascii=False), mode,
-         data.get('diagnostic_id'), 'reviewed', 80,
+         data.get('diagnostic_id'), 'draft', None,
          json.dumps(frameworks, ensure_ascii=False)))
     strategy_id = cur.lastrowid
     conn.commit()
@@ -95813,7 +95831,8 @@ def api_handoff_pack():
         publishability  = data.get('publishability_score', 0)
         generation_mode = data.get('generation_mode', 'consulting')
         artifact_type   = data.get('artifact_type', 'strategy')
-        artifact_id     = data.get('artifact_id')
+        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        artifact_id     = data.get('artifact_id') or (_row['id'] if _row else None)
 
         # ── Pull ALL evidence sources for defensible handoff ──────────────────
         ctx = _build_handoff_context(
@@ -95826,8 +95845,11 @@ def api_handoff_pack():
         eg_ctx      = ctx['evidence_gaps']
 
         from release_engine_v3 import supporting_prompts as _sp
-        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        from release_engine_v3.written_strategy import overview as _overview
         _document = str((_row['content'] if _row else '') or doc_summary or '')
+        # what was saved with the strategy wins over the form as it is now
+        _stated = _sp.stated_inputs(dict(data.get('inputs') or {}, **{
+            k: v for k, v in (ctx.get('inputs') or {}).items() if v}), lang)
         if unresolved:
             org_mem_ctx += '\n' + '; '.join(str(u) for u in unresolved[:10])
         _evidence = '\n'.join(x for x in (
@@ -95845,7 +95867,7 @@ def api_handoff_pack():
                 org_name=('' if org_name == 'The Organization'
                           else (org_name or '')),
                 sector=sector or '', evidence=_evidence,
-                document=_document[:24000]),
+                document=_overview(_document), stated=_stated),
             lang, session['user_id'], 'handoff',
             ((1, 2), (3, 4), (5, 6), (7, 8)), '\n\n')
         _adv_err = _ai_fallback_advisory_error(content, lang)
@@ -95884,6 +95906,9 @@ def _auto_capture_traceability(user_id, strategy_id, data, sections, diagnostic_
             'size':         data.get('size'),
             'technologies': data.get('technologies', []),
             'domain':       data.get('domain'),
+            'structure':    data.get('org_structure'),
+            'budget':       data.get('budget'),
+            'challenges':   data.get('challenges'),
         }
         gaps_section    = sections.get('gaps', '')
         kpis_section    = sections.get('kpis', '')
@@ -96239,14 +96264,20 @@ def api_review_document_v2():
                 pass
 
         from release_engine_v3 import quality_review as _qr
-        raw = generate_ai_content(
-            _qr.prompt(content, doc_type,
-                       domain_label(domain, 'ar' if lang == 'ar' else 'en'),
-                       sector, '' if org_name == 'The Organization' else org_name,
-                       lang, f'{mem_ctx}{evidence_ctx}'),
-            language=lang, task_type='review', content_type='review')
-        advisory = _ai_fallback_advisory_error(raw, lang)
-        result = None if advisory else _qr.parse(raw)
+        for _attempt in range(2):
+            raw = generate_ai_content(
+                _qr.prompt(content, doc_type,
+                           domain_label(domain, 'ar' if lang == 'ar' else 'en'),
+                           sector,
+                           '' if org_name == 'The Organization' else org_name,
+                           lang, f'{mem_ctx}{evidence_ctx}'),
+                language=lang, task_type='review', content_type='review')
+            advisory = _ai_fallback_advisory_error(raw, lang)
+            result = None if advisory else _qr.parse(raw)
+            if advisory or result is not None:
+                break
+            print(f'[REVIEW] answer not usable: {str(raw)[:200]!r} … '
+                  f'{str(raw)[-200:]!r}', flush=True)
         if result is None:
             return jsonify({'success': False, 'error': advisory or (
                 'تعذرت قراءة نتيجة المراجعة، ولم يُحفظ حكم على الوثيقة. أعد المحاولة.'
@@ -96291,7 +96322,8 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
     """Pull all evidence sources for handoff pack generation."""
     ctx = {
         'diagnostic': '', 'org_memory': '', 'traceability': '',
-        'review_findings': '', 'evidence_gaps': '', 'unresolved_issues': ''
+        'review_findings': '', 'evidence_gaps': '', 'unresolved_issues': '',
+        'inputs': {}
     }
     try:
         conn = get_db()
@@ -96339,13 +96371,19 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
         if artifact_id and artifact_type:
             tr_rows = conn.execute(
                 'SELECT evidence_sufficiency, inferred_assumptions, unresolved_ambiguities, '
-                'linked_gaps, linked_risks, source_frameworks '
+                'linked_gaps, linked_risks, source_frameworks, user_inputs_used '
                 'FROM traceability_records WHERE user_id=? AND artifact_type=? AND artifact_id=?',
                 (user_id, artifact_type, artifact_id)
             ).fetchall()
             if tr_rows:
                 tr_parts = []
                 for r in tr_rows:
+                    try:
+                        ctx['inputs'] = dict(
+                            json.loads(r['user_inputs_used'] or '{}'),
+                            frameworks=json.loads(r['source_frameworks'] or '[]'))
+                    except (TypeError, ValueError):
+                        pass
                     tr_parts.append(f"Evidence Level: {r['evidence_sufficiency']}")
                     try:
                         ambig = json.loads(r['unresolved_ambiguities'] or '[]')
@@ -98209,6 +98247,21 @@ _AUDIENCE_LABELS_AR = {
     'technical': 'فريق تقنية المعلومات والأمن السيبراني',
 }
 
+_SPECIALISTS = {
+    'ar': 'المختصون الفنيون في هذا الموضوع بحسب صياغته',
+    'en': 'The technical specialists of this topic, as it is worded',
+}
+
+
+def _training_audience(audience, domain, lang):
+    """The audience in words. The technical team is the security team only in
+    cyber security: a quality course was addressed to it as well."""
+    if audience == 'technical' and normalize_domain(domain) != 'cyber':
+        return _SPECIALISTS['ar' if lang == 'ar' else 'en']
+    return (_AUDIENCE_LABELS_AR if lang == 'ar' else _AUDIENCE_LABELS).get(
+        audience, audience)
+
+
 def _build_training_prompt(data):
     """Build training deck or tabletop exercise prompt."""
     lang            = data.get('language', 'en')
@@ -98220,7 +98273,7 @@ def _build_training_prompt(data):
     topic           = data.get('topic', domain)
 
     if lang == 'ar':
-        audience_label = _AUDIENCE_LABELS_AR.get(audience, audience)
+        audience_label = _training_audience(audience, data.get('domain'), lang)
         if material_type == 'tabletop':
             prompt = (
                 f'أنت خبير GRC. أنشئ سيناريو تمرين طاولة (Tabletop Exercise) كاملاً '
@@ -98251,12 +98304,12 @@ def _build_training_prompt(data):
                 f'4. **الموضوع 2** — شريحة كاملة\n'
                 f'5. **الموضوع 3** — شريحة كاملة\n'
                 f'6. **سيناريو عملي** — مثال واقعي أو دراسة حالة\n'
-                f'7. **نقاط التقييم الذاتي** — 5 أسئلة للتحقق من الفهم\n'
+                f'7. **نقاط التقييم الذاتي** — 5 أسئلة للتحقق من الفهم مع إجاباتها النموذجية\n'
                 f'8. **خلاصة وخطوات تالية** — ملخص وإجراءات مقترحة\n'
                 f'الحد الأدنى 1000 كلمة.'
             )
     else:
-        audience_label = _AUDIENCE_LABELS.get(audience, audience)
+        audience_label = _training_audience(audience, data.get('domain'), lang)
         if material_type == 'tabletop':
             prompt = (
                 f'You are a Big4-grade GRC consultant. Create a complete Tabletop Exercise scenario '

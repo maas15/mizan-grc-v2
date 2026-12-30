@@ -69,6 +69,46 @@ def test_matrix_needs_every_gap_first_and_most_of_them_at_the_end():
     assert ws.trace_section('تعذر', _sections(), ['NCA ECC'], 'ar', True) == ''
 
 
+def test_matrix_survives_the_answer_clean_up():
+    """The clean-up put the first number of «1 | 3 | …» on its own line, and
+    every matrix was refused after it."""
+    import app
+    rows = ['1 | 1 | 1 | 1 | 2 | تعريف البيانات', '2 | 2 | 2 | 1 | 1 | الموافقة',
+            '3 | 2 | 2 | 0 | 2 | الحفظ']
+    names = ['PDPL', 'NDMO Data Governance Framework']
+    for answer in ('\n'.join(rows),
+                   '\n'.join(f'| {r} |' for r in rows),
+                   ws.trace_prompt(_sections(), names, 'ar').split('\n\n')[-1]
+                   + '\n' + '\n'.join(f'| {r} |' for r in rows)):
+        got = ws.trace_section(
+            app.clean_ai_response(answer), _sections(), names, 'ar')
+        assert got.count('| NDMO Data Governance Framework |') == 2, answer
+        assert '| PDPL | الموافقة | لا مراقبة ليلية | خدمة مراقبة |' in got
+
+
+def test_matrix_accepts_names_in_place_of_numbers():
+    names = ['PDPL', 'ISO 27001', 'NIST CSF 2']
+    answer = ('| 1 | حسابات فردية | 1 | 1 | ISO 27001 | الهويات |\n'
+              '| 2 | 2 | 2 | 1 | PDPL | المراقبة |\n'
+              '| 3 | 0 | 0 | 1 | NIST CSF 2 | الاستعادة |')
+    got = ws.trace_section(answer, _sections(), names, 'ar')
+    assert '| ISO 27001 | الهويات | حسابات مشتركة | حسابات فردية |' in got
+    assert '| NIST CSF 2 | الاستعادة | فشل الاستعادة | — | — |' in got
+
+
+def test_matrix_accepts_the_arabic_name_of_a_framework():
+    """With two frameworks the matrix was missing from the page: the answer
+    named them, and only a number was read."""
+    names = ['PDPL', 'NDMO Data Governance Framework']
+    also = ['نظام حماية البيانات الشخصية (PDPL)', 'إطار حوكمة البيانات (NDMO)']
+    answer = ('| 1 | 1 | 1 | 1 | إطار حوكمة البيانات | تعريف البيانات |\n'
+              '| 2 | 2 | 2 | 1 | نظام حماية البيانات الشخصية | الموافقة |\n'
+              '| 3 | 2 | 2 | 1 | NDMO | الحفظ |')
+    got = ws.trace_section(answer, _sections(), names, 'ar', False, also)
+    assert got.count('| NDMO Data Governance Framework |') == 2
+    assert '| PDPL | الموافقة |' in got
+
+
 def test_the_name_of_the_framework_is_not_doubled():
     text = '## 1. الرؤية\n\nالالتزام بضوابط الضوابط الأساسية للأمن السيبراني'
     got = ws.split(text, lambda line: 'vision')['vision']
@@ -171,3 +211,25 @@ def test_a_table_of_scored_risks_gives_the_level_of_the_worst():
     assert likelihood_and_impact(text) == (5, 5)
     # a treatment plan has no scores
     assert concluded('| الإجراء | الأثر |\n|---|---|\n| 1 | أقل |') == ''
+
+
+def test_a_strategy_with_two_frameworks_is_saved_with_its_matrix(monkeypatch):
+    import app
+    body = dict({k: 'س' for k in ws.ORDER}, **_sections())
+    monkeypatch.setattr(ws, 'split', lambda text, find: dict(body))
+    monkeypatch.setattr(ws, 'problems', lambda sections, lang: {})
+    monkeypatch.setattr(app, '_generate_document', lambda *a, **k: (
+        app.clean_ai_response(
+            '1 | 1 | 1 | 1 | مكتب إدارة البيانات الوطنية | تعريف البيانات\n'
+            '2 | 2 | 2 | 1 | نظام حماية البيانات الشخصية | الموافقة\n'
+            '3 | 2 | 2 | 1 | 2 | الحفظ'), True))
+    monkeypatch.setattr(app, '_store_written_strategy',
+                        lambda sections, *a, **k: sections)
+    with app.app.test_request_context('/'):
+        app.session['user_id'] = 1
+        got = app._save_written_strategy('x', '[SECTION]' * 6, {
+            'frameworks': ['PDPL (Personal Data Protection Law)',
+                           'NDMO Data Governance Framework']},
+            'Data Management', 'ar')
+    assert got[ws.TRACE].count('| NDMO Data Governance Framework |') == 2
+    assert '| PDPL | الموافقة |' in got[ws.TRACE]
