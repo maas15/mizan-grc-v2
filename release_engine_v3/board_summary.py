@@ -301,7 +301,8 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 راجعها معاً، ثم أعد كتابة القسمين 1 و5 كاملين بعناوينهما وجداولهما وأرقامهما ولغتهما، ولا تكتب القسم 4 ولا شرحاً لما غيّرته. غيّر ما يتعارض وحده:
 - الخارطة هي المرجع في المواعيد: الإطار الزمني لكل هدف هو الشهر الذي ينتهي فيه عمله في الخارطة.
 - إن حدد هدف مستهدفاً لشهر، فاللوحة تحمل المستهدف نفسه للشهر نفسه: ما مستهدفه 95% في الشهر 12 يُكتب 95% في عمود 12 شهراً، ولا يقل عنه في عمود 24 شهراً.
-- الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس.
+- إن انتهى الهدف بعد الشهر 12، فمستهدفه في عمود 24 شهراً، ويحمل عمود 12 شهراً مستهدفاً مرحلياً أدنى منه أو عبارة «قيد التنفيذ»، لا المستهدف النهائي ولا صفراً.
+- الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس، ويُكتب بالوحدة التي ورد بها دون تحويل.
 - كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل."""
     return f"""These are three sections of one board summary:
 
@@ -310,13 +311,29 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 Read them together, then write sections 1 and 5 again, complete with their headings, numbers and tables and in the same language. Do not write section 4 or explain what you changed. Change only what conflicts:
 - The roadmap decides the dates: the timeframe of an objective is the month its work ends in the roadmap.
 - When an objective sets a target for a month, the dashboard has the same target for that month: 95% by month 12 is 95% in the 12-month column, and no less in the 24-month column.
-- The current state is a figure only where the sections above say it was measured.
+- When an objective ends after month 12, its target stands in the 24-month column, and the 12-month column has a lower interim target or "In progress", neither the final target nor zero.
+- The current state is a figure only where the sections above say it was measured, in the unit they give it in and not converted.
 - Every row of the RACI table has exactly one A and at least one R."""
 
 
+def _parted(body: str):
+    """A section up to its last table row, and what comes after it."""
+    lines = str(body or '').rstrip().split('\n')
+    last = max((i for i, x in enumerate(lines) if x.lstrip().startswith('|')),
+               default=len(lines) - 1)
+    return '\n'.join(lines[:last + 1]), '\n'.join(lines[last + 1:]).strip()
+
+
 def aligned(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]:
-    """``sections`` with the rewritten ones that are usable."""
+    """``sections`` with the rewritten ones that are usable.
+
+    What followed the last table stays as it was first written: the model adds
+    a list of its corrections there, told not to, and the board would read it."""
     got = split(answer)
+    for key in ('vision', 'kpis'):
+        if got.get(key):
+            after = _parted(sections[key])[1]
+            got[key] = _parted(got[key])[0] + (f'\n\n{after}' if after else '')
     out = dict(sections)
     for key in ('vision', 'kpis'):
         if got.get(key) and key not in problems(
