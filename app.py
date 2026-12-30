@@ -832,7 +832,7 @@ def ensure_latest_strategy_recoverable(user_id, domain, max_retries=3,
                     row = conn.execute(
                         'SELECT id, sections_json, content_json, content, '
                         'domain, language, document_title, created_at '
-                        'FROM strategies WHERE user_id = ? AND domain = ? '
+                        'FROM strategies WHERE user_id = ? AND domain_key(domain) = domain_key(?) '
                         'AND id > ? '
                         'ORDER BY created_at DESC LIMIT 1',
                         (user_id, domain, min_id)
@@ -1508,10 +1508,24 @@ def send_system_notification(to_email, subject, message_html, username='User'):
 
 
 
+def _domain_key(name):
+    """The code of a domain under any of its names; other text as it is."""
+    text = str(name or '').strip()
+    return (_DOMAIN_CODE_MAP.get(text) or _DOMAIN_CODE_MAP.get(text.lower())
+            or text)
+
+
+def _with_domain_key(conn):
+    """Rows carry the domain name of the page that saved them, English or
+    Arabic. ``domain_key(domain) = domain_key(?)`` finds them from both."""
+    conn.create_function('domain_key', 1, _domain_key)
+    return conn
+
+
 def get_db():
     """Get database connection (request-scoped, auto-closed at request end)."""
     if '_database' not in g:
-        g._database = sqlite3.connect(config.DB_PATH)
+        g._database = _with_domain_key(sqlite3.connect(config.DB_PATH))
         g._database.row_factory = sqlite3.Row
         g._database.execute("PRAGMA busy_timeout = 5000")
         g._database.execute("PRAGMA foreign_keys = ON")
@@ -1528,7 +1542,7 @@ def close_db(exception):
 def get_db_direct():
     """Get a standalone DB connection for background threads (no request context).
     Caller MUST use: with closing(get_db_direct()) as conn: ..."""
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = _with_domain_key(sqlite3.connect(config.DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
@@ -2478,28 +2492,28 @@ def get_strategy_context(user_id, domain):
         # Gaps from the strategy
         gaps = conn.execute(
             """SELECT title, description FROM project_tasks
-               WHERE user_id=? AND domain=? AND category='gap_mitigation' AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND category='gap_mitigation' AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 10""",
             (user_id, domain)
         ).fetchall()
         # KPIs from the strategy
         kpis = conn.execute(
             """SELECT name, target_value, timeframe FROM kpis
-               WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 10""",
             (user_id, domain)
         ).fetchall()
         # Strategic initiatives from the strategy
         initiatives = conn.execute(
             """SELECT title FROM project_tasks
-               WHERE user_id=? AND domain=? AND category='strategic_initiative' AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND category='strategic_initiative' AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 8""",
             (user_id, domain)
         ).fetchall()
         # Risks from the strategy
         risks = conn.execute(
             """SELECT name, description FROM risk_register
-               WHERE user_id=? AND domain=? AND source_type='ai_json_sync'
+               WHERE user_id=? AND domain_key(domain) = domain_key(?) AND source_type='ai_json_sync'
                ORDER BY id DESC LIMIT 6""",
             (user_id, domain)
         ).fetchall()
@@ -18677,7 +18691,7 @@ def api_domain_stats():
         
         try:
             risks = conn.execute(
-                'SELECT likelihood, impact FROM risk_register WHERE user_id = ? AND domain = ?',
+                'SELECT likelihood, impact FROM risk_register WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
                 (user_id, domain)
             ).fetchall()
             
@@ -18699,7 +18713,7 @@ def api_domain_stats():
         task_done = 0
         try:
             task_rows = conn.execute(
-                'SELECT status FROM project_tasks WHERE user_id = ? AND domain = ?',
+                'SELECT status FROM project_tasks WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
                 (user_id, domain)
             ).fetchall()
             task_total = len(task_rows)
@@ -19449,7 +19463,7 @@ def _run_strategy_generation_task(task_id, user_id, data):
                 _domain = data.get('domain', '')
                 with closing(get_db_direct()) as _fc:
                     _row = _fc.execute(
-                        'SELECT id FROM strategies WHERE user_id = ? AND domain = ?'
+                        'SELECT id FROM strategies WHERE user_id = ? AND domain_key(domain) = domain_key(?)'
                         ' ORDER BY created_at DESC LIMIT 1',
                         (user_id, _domain)
                     ).fetchone()
@@ -52411,7 +52425,7 @@ def _plain_cover_org(org_name, domain, lang):
             row = get_db().execute(
                 "SELECT org_name FROM org_memory WHERE user_id = ? "
                 "AND COALESCE(org_name, '') <> '' "
-                'ORDER BY (domain = ?) DESC LIMIT 1',
+                'ORDER BY (domain_key(domain) = domain_key(?)) DESC LIMIT 1',
                 (_uid, domain or '')).fetchone()
             if row and str(row['org_name'] or '').strip():
                 return str(row['org_name']).strip()
@@ -78005,7 +78019,7 @@ def api_risk_register_list():
         
         if domain_filter:
             risks = conn.execute(
-                'SELECT * FROM risk_register WHERE user_id = ? AND domain = ? ORDER BY (likelihood * impact) DESC, created_at DESC',
+                'SELECT * FROM risk_register WHERE user_id = ? AND domain_key(domain) = domain_key(?) ORDER BY (likelihood * impact) DESC, created_at DESC',
                 (session['user_id'], domain_filter)
             ).fetchall()
         else:
@@ -92049,7 +92063,7 @@ def api_awareness_modules():
         # Get user's completed modules
         conn = get_db()
         completed = conn.execute(
-            'SELECT module_id, score, total, passed FROM awareness_scores WHERE user_id = ? AND domain = ?',
+            'SELECT module_id, score, total, passed FROM awareness_scores WHERE user_id = ? AND domain_key(domain) = domain_key(?)',
             (session['user_id'], domain)
         ).fetchall()
         
@@ -92382,7 +92396,7 @@ def api_awareness_submit():
         conn = get_db()
         # Update or insert score (keep best score)
         existing = conn.execute(
-            'SELECT id, score FROM awareness_scores WHERE user_id = ? AND domain = ? AND module_id = ?',
+            'SELECT id, score FROM awareness_scores WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND module_id = ?',
             (session['user_id'], domain, module_id)
         ).fetchone()
         
@@ -92568,7 +92582,8 @@ def api_get_draft():
         
         conn = get_db()
         row = conn.execute(
-            'SELECT draft_data, updated_at FROM form_drafts WHERE user_id = ? AND domain = ? AND form_type = ?',
+            'SELECT draft_data, updated_at FROM form_drafts WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND form_type = ? '
+            'ORDER BY updated_at DESC LIMIT 1',
             (user_id, domain, form_type)
         ).fetchone()
         
@@ -92623,7 +92638,7 @@ def api_delete_draft():
         
         conn = get_db()
         conn.execute(
-            'DELETE FROM form_drafts WHERE user_id = ? AND domain = ? AND form_type = ?',
+            'DELETE FROM form_drafts WHERE user_id = ? AND domain_key(domain) = domain_key(?) AND form_type = ?',
             (user_id, domain, form_type)
         )
         conn.commit()
@@ -92857,7 +92872,7 @@ def api_list_kpis():
         conn = get_db()
         domain = request.args.get('domain', '')
         if domain:
-            kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? AND domain = ? ORDER BY created_at DESC',
+            kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC',
                                (session['user_id'], domain)).fetchall()
         else:
             kpis = conn.execute('SELECT * FROM kpis WHERE user_id = ? ORDER BY created_at DESC',
@@ -93052,7 +93067,7 @@ def api_diagnostic_run():
         try:
             _mem = get_db().execute(
                 'SELECT risk_appetite, key_constraints, recurring_risks, unresolved_issues, '
-                'governance_model, operating_model FROM org_memory WHERE user_id=? AND domain=?',
+                'governance_model, operating_model FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
                 (session['user_id'], domain)
             ).fetchone()
             if _mem:
@@ -93159,7 +93174,7 @@ def api_get_org_memory():
     domain = request.args.get('domain', 'Cyber Security')
     conn = get_db()
     row = conn.execute(
-        'SELECT * FROM org_memory WHERE user_id=? AND domain=?',
+        'SELECT * FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
         (session['user_id'], domain)
     ).fetchone()
     if not row:
@@ -95617,7 +95632,7 @@ def api_get_org_memory_full():
     """Return enriched org memory including v2 fields."""
     domain = request.args.get('domain', 'Cyber Security')
     conn = get_db()
-    row = conn.execute('SELECT * FROM org_memory WHERE user_id=? AND domain=?',
+    row = conn.execute('SELECT * FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
                        (session['user_id'], domain)).fetchone()
     if not row:
         return jsonify({'success': True, 'memory': None})
@@ -96262,7 +96277,7 @@ def _get_org_memory_context(user_id: int, domain: str, lang: str = 'en',
             '''SELECT org_name, sector, risk_appetite, governance_model, operating_model,
                       approved_roles, approved_committees, key_constraints, terminology_notes,
                       recurring_risks, approved_decisions, stakeholder_objections, unresolved_issues
-               FROM org_memory WHERE user_id=? AND domain=?''',
+               FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1''',
             (user_id, domain)
         ).fetchone()
         if not mem:
@@ -96431,7 +96446,7 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
         # Org memory
         mem = conn.execute(
             'SELECT risk_appetite, key_constraints, unresolved_issues, recurring_risks, '
-            'stakeholder_objections, governance_model FROM org_memory WHERE user_id=? AND domain=?',
+            'stakeholder_objections, governance_model FROM org_memory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY updated_at DESC LIMIT 1',
             (user_id, domain)
         ).fetchone()
         if mem:
@@ -96866,7 +96881,7 @@ def api_policy_latest():
         row = conn.execute(
             'SELECT id, content, language, policy_name, framework, artifact_status, '
             'publishability_score FROM policies '
-            'WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97141,7 +97156,7 @@ def api_audit_latest():
         conn = get_db_direct()
         row = conn.execute(
             'SELECT id, content, language, framework, artifact_status, publishability_score '
-            'FROM audits WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'FROM audits WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97823,7 +97838,7 @@ def api_risk_latest():
         row = conn.execute(
             'SELECT id, analysis, language, risk_level, asset_name, threat, '
             'artifact_status, publishability_score FROM risks '
-            'WHERE user_id=? AND domain=? ORDER BY created_at DESC LIMIT 1',
+            'WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY created_at DESC LIMIT 1',
             (session['user_id'], domain)
         ).fetchone()
         conn.close()
@@ -97923,7 +97938,7 @@ def api_assets_list():
         with closing(get_db_direct()) as conn:
             if domain:
                 rows = conn.execute(
-                    'SELECT * FROM asset_inventory WHERE user_id=? AND domain=? ORDER BY criticality DESC, created_at DESC',
+                    'SELECT * FROM asset_inventory WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY criticality DESC, created_at DESC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -98049,7 +98064,7 @@ def api_audit_findings_list():
                 ).fetchall()
             elif domain:
                 rows = conn.execute(
-                    'SELECT * FROM audit_findings WHERE user_id=? AND domain=? ORDER BY risk_rating DESC, created_at DESC',
+                    'SELECT * FROM audit_findings WHERE user_id=? AND domain_key(domain) = domain_key(?) ORDER BY risk_rating DESC, created_at DESC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -98082,7 +98097,7 @@ def api_audit_findings_create():
             # Auto-generate finding_ref if not provided
             domain = data.get('domain', 'General')
             existing_count = conn.execute(
-                'SELECT COUNT(*) as c FROM audit_findings WHERE user_id=? AND domain=?',
+                'SELECT COUNT(*) as c FROM audit_findings WHERE user_id=? AND domain_key(domain) = domain_key(?)',
                 (session['user_id'], domain)
             ).fetchone()['c']
             finding_ref = data.get('finding_ref') or f"FND-{domain[:3].upper()}-{existing_count + 1:03d}"
@@ -98191,7 +98206,7 @@ def api_remediation_list():
                 rows = conn.execute(
                     'SELECT r.*, f.title as finding_title, f.finding_ref '
                     'FROM remediation_items r JOIN audit_findings f ON r.finding_id=f.id '
-                    'WHERE r.user_id=? AND r.domain=? ORDER BY r.priority DESC, r.due_date ASC',
+                    'WHERE r.user_id=? AND domain_key(r.domain) = domain_key(?) ORDER BY r.priority DESC, r.due_date ASC',
                     (session['user_id'], domain)
                 ).fetchall()
             else:
@@ -98293,7 +98308,7 @@ def api_findings_summary():
     domain = request.args.get('domain', '')
     try:
         with closing(get_db_direct()) as conn:
-            q = 'WHERE user_id=?' + (' AND domain=?' if domain else '')
+            q = 'WHERE user_id=?' + (' AND domain_key(domain) = domain_key(?)' if domain else '')
             params = (session['user_id'], domain) if domain else (session['user_id'],)
             findings_total = conn.execute(
                 f'SELECT COUNT(*) as c FROM audit_findings {q}', params
@@ -98304,7 +98319,7 @@ def api_findings_summary():
             high_count = conn.execute(
                 f'SELECT COUNT(*) as c FROM audit_findings {q} AND risk_rating IN ("High","Critical")', params
             ).fetchone()['c']
-            rem_q = 'WHERE user_id=?' + (' AND domain=?' if domain else '')
+            rem_q = 'WHERE user_id=?' + (' AND domain_key(domain) = domain_key(?)' if domain else '')
             overdue_count = conn.execute(
                 f'SELECT COUNT(*) as c FROM remediation_items {rem_q} '
                 f'AND status!="Closed" AND due_date < date("now")', params
@@ -98546,7 +98561,7 @@ def api_training_materials_list():
             q = 'WHERE user_id=?'
             params = [session['user_id']]
             if domain:
-                q += ' AND domain=?'
+                q += ' AND domain_key(domain) = domain_key(?)'
                 params.append(domain)
             if material_type:
                 q += ' AND material_type=?'

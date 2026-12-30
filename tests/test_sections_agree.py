@@ -140,3 +140,39 @@ def test_counts_are_of_the_table_not_of_the_list_shown():
                 conn.execute(f'DELETE FROM {table} WHERE user_id = ?', (uid,))
             conn.execute('DELETE FROM users WHERE id = ?', (uid,))
             conn.commit()
+
+
+def test_records_are_found_from_the_page_in_either_language():
+    with A.app.app_context():
+        conn = A.get_db()
+        uid = conn.execute(
+            "INSERT INTO users (username, email, password_hash) VALUES "
+            "('lang_test', 'lang@test.local', 'x')").lastrowid
+        for n, domain in enumerate(('المعايير العالمية', 'Global Standards',
+                                    'Cyber Security')):
+            conn.execute('INSERT INTO training_materials (user_id, domain, title)'
+                         ' VALUES (?, ?, ?)', (uid, domain, f'm{n}'))
+            conn.execute('INSERT INTO org_memory (user_id, domain, org_name, '
+                         'updated_at) VALUES (?, ?, ?, ?)',
+                         (uid, domain, f'org{n}', f'2026-01-0{n + 1}'))
+        conn.commit()
+    try:
+        client = A.app.test_client()
+        with client.session_transaction() as s:
+            s['user_id'], s['username'] = uid, 'lang_test'
+        for name in ('المعايير العالمية', 'Global Standards'):
+            got = client.get('/api/training-materials',
+                             query_string={'domain': name}).get_json()
+            assert {m['title'] for m in got['materials']} == {'m0', 'm1'}
+            got = client.get('/api/org-memory',
+                             query_string={'domain': name}).get_data(as_text=True)
+            assert 'org1' in got and 'org2' not in got      # the newest one
+    finally:
+        with A.app.app_context():
+            conn = A.get_db()
+            for table in ('training_materials', 'org_memory'):
+                conn.execute(f'DELETE FROM {table} WHERE user_id = ?', (uid,))
+            conn.execute('DELETE FROM users WHERE id = ?', (uid,))
+            conn.commit()
+    # text that is no domain is not taken for one
+    assert A._domain_key('General') == 'General' and A._domain_key(None) == ''

@@ -4529,14 +4529,15 @@ async function loadTrainingList() {
         const d = await r.json();
         if (!d.success) return;
         const listEl = document.getElementById('training-list');
-        const emptyEl = document.getElementById('training-empty');
+        // kept here: writing the list takes the message out of the page
+        const emptyEl = loadTrainingList.empty
+            || (loadTrainingList.empty = document.getElementById('training-empty'));
         if (!d.materials || d.materials.length === 0) {
             emptyEl.style.display = 'block';
             listEl.innerHTML = '';
             listEl.appendChild(emptyEl);
             return;
         }
-        emptyEl.style.display = 'none';
         const typeIcon = {'training_deck':'📊','tabletop':'🎯'};
         listEl.innerHTML = d.materials.map(m => `
             <div style="display:flex;align-items:center;gap:0.75rem;padding:0.75rem 1rem;background:var(--bg-sidebar);border-radius:10px;border:1px solid var(--border-color);">
