@@ -47,6 +47,12 @@ _VISION = {
 }
 
 
+# lines of the template that a model has copied into its answer
+_COPIED = re.compile(
+    r'(?m)^[ \t]*[(⚠️ \t]*(?:هذه الركيزة يجب أن تحتوي|قاعدة العدد:'
+    r'|دليل واحد لكل فجوة بالضبط)[^\n]*\n*')
+
+
 def _plain_names(body: str) -> str:
     """«ضوابط الضوابط الأساسية»: the name of the framework starts with the word."""
     body = re.sub(r'(?<![\u0621-\u064A])(و?)([بل]?)ضوابط (?=الضوابط (?:الأساسية|للأمن))',
@@ -74,6 +80,7 @@ def split(text: str, section_of: Callable[[str], Any]) -> Dict[str, str]:
         # a drafting notice is about the generator, not the organisation
         body = _BANNER.sub(lambda m: '' if 'DRAFT DOCUMENT' in m.group(0)
                            else m.group(0), body)
+        body = _COPIED.sub('', body)
         # the document has one title, above the sections
         body = re.sub(r'(?m)^#[ \t][^\n]*\n*', '', body)
         body = re.sub(r'(?m)^-{3,}[ \t]*$\n?', '', body)
@@ -309,6 +316,16 @@ _PILLAR = re.compile(r'(?m)^###\s[^\n]*(?:الركيزة|Pillar)[^\n]*$', re.I)
 _GAP_NO = re.compile(r'(?:الفجوة|Gap)\s*#?\s*(\d+)', re.I)
 
 
+_DEALS = re.compile(
+    r'\s*[—–-]\s*(?:معالجة|يعالج|تعالج|يغلق|تغلق|إغلاق|closes|closing|addresses'
+    r'|addressing)\s+(?:الفجو|gaps?\b).*$', re.I | re.S)
+
+
+def _bare(name: str) -> str:
+    """An initiative or activity without «— معالجة الفجوة 3» after its name."""
+    return _DEALS.sub('', name.strip(' *')).strip(' *') or name.strip(' *')
+
+
 def _phases(body: str):
     """(text before the phases, [the lines of each phase])."""
     heads = list(_PHASE.finditer(body))
@@ -400,11 +417,11 @@ def same_months(sections: Dict[str, str]) -> Dict[str, str]:
         for line in lines:
             cells = split_row(line) if line.lstrip().startswith('|') else []
             if len(cells) == 5 and _MONTHS.search(cells[3]):
-                dated[cells[1].strip(' *')] = cells[3].strip()
+                dated[_bare(cells[1])] = cells[3].strip()
     out = []
     for line in (sections.get('pillars') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
-        when = dated.get(cells[1].strip(' *')) if len(cells) == 4 else None
+        when = dated.get(_bare(cells[1])) if len(cells) == 4 else None
         old = _WHEN.search(cells[2]) if when else None
         if old and _MONTHS.search(when).groups() != old.groups()[:2]:
             # what it ran beside in the old months it no longer runs beside
@@ -484,13 +501,17 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
             'والمسؤول دور ورد في الخارطة:\n'
             '| رقم المبادرة | رقم المرحلة | المسؤول | الأشهر | المخرج |\n'
             '|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5.\n\n'
-            'الجدول الثاني: ما الفجوات التي في الخارطة نشاط رئيسي يغلقها، ولا توجد '
-            'مبادرة تنفّذ هذا النشاط نفسه؟ التدريب عليه أو حفظ وثائقه أو اختباره لا '
-            'يُعد تنفيذاً له. لكل فجوة صف واحد يصف نشاطها الوارد في الخارطة، لا عملاً '
-            'جديداً، في الركيزة الأقرب إليه:\n'
-            '| رقم الفجوة | رقم الركيزة | المبادرة | الوصف في جملة | المخرج المتوقع | رقم المرحلة |\n'
+            'الجدول الثاني: صف لكل فجوة من الفجوات أعلاه بلا استثناء. اكتب رقم المبادرة '
+            'التي تنفّذ النشاط الرئيسي الذي يغلقها في الخارطة، ثم «-» في بقية الأعمدة. '
+            'التوعية بالعمل أو التدريب عليه أو التنبيه إليه أو التصعيد أو حفظ وثائقه أو '
+            'اختباره لا يُعد تنفيذاً له. فإن لم تنفّذه مبادرة فاكتب 0، وصف ذلك النشاط '
+            'نفسه، لا عملاً جديداً، في الركيزة الأقرب إليه:\n'
+            '| رقم الفجوة | رقم المبادرة | رقم الركيزة | اسم النشاط مبادرةً | الوصف في جملة | المخرج المتوقع |\n'
             '|---|---|---|---|---|---|\n\n'
-            'أجب بالجدولين وحدهما، واكتب «لا يوجد» مكان الجدول الذي لا صفوف له.')
+            'الجدول الثالث: ما المبادرات التي تعيد عمل مبادرة أخرى ومخرجها نفسه، ولو في '
+            'ركيزة أخرى؟ التدريب على العمل أو مراجعته أو أداته التقنية ليس إعادة له:\n'
+            '| رقم المبادرة الباقية | رقم المبادرة المعادة |\n|---|---|\n\n'
+            'أجب بالجداول الثلاثة وحدها، واكتب «لا يوجد» مكان الجدول الذي لا صفوف له.')
     return (
         f"Gaps:\n{listed(lists['gaps'])}\n\nPillars:\n{listed(pillars)}\n\n"
         f"Initiatives of the pillars:\n{listed(initiatives)}\n\nRoadmap:\n{roadmap}\n\n"
@@ -503,14 +524,18 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
         'kept unless they come before work it needs; the owner is a role named in the roadmap:\n'
         '| Initiative no. | Phase no. | Owner | Months | Output |\n'
         '|---|---|---|---|---|\nWrite months as 3-5.\n\n'
-        'Second table: for which gaps does the roadmap have a main activity that '
-        'closes them while no initiative does that same activity? Training on it, '
-        'filing its documents or testing it does not count as doing it. One row '
-        'per gap, describing the activity already in the roadmap and no new work, '
-        'in the pillar nearest to it:\n'
-        '| Gap no. | Pillar no. | Initiative | Description in one sentence | Expected output | Phase no. |\n'
+        'Second table: one row for every gap above, leaving none out. Write the number '
+        'of the initiative that carries out the main activity closing it in the roadmap, '
+        'and "-" in the other columns. Awareness of that work, training on it, alerts, '
+        'escalation, filing its documents or testing it does not count as doing it. When '
+        'no initiative does it write 0 and describe that same activity, no new work, in '
+        'the pillar nearest to it:\n'
+        '| Gap no. | Initiative no. | Pillar no. | Activity as an initiative | Description in one sentence | Expected output |\n'
         '|---|---|---|---|---|---|\n\n'
-        'Answer with the two tables only, and "none" in place of one without rows.')
+        'Third table: which initiatives repeat the work and the output of another, even in '
+        'another pillar? Training on the work, reviewing it or its technical tool is not a repeat:\n'
+        '| Initiative kept | Initiative repeated |\n|---|---|\n\n'
+        'Answer with the three tables only, and "none" in place of one without rows.')
 
 
 def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]:
@@ -524,16 +549,21 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
         str.maketrans('٠١٢٣٤٥٦٧٨٩–—', '0123456789--'))
     text = re.sub(r'(?m)^[ \t]*(\d{1,2})[ \t]*\n\s*\|', r'| \1 |', text)
     new: Dict[int, List[List[str]]] = {}
-    seen = set()
+    seen, known, again = set(), {_bare(x) for x in names}, {}
     for line in text.split('\n'):
         cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        if len(cells) == 2 and all(c.isdigit() for c in cells):
+            again[int(cells[1])] = int(cells[0])
+            continue
         if len(cells) == 6 and all(cells) and cells[0].isdigit() \
-                and cells[1].isdigit():
-            gap, pillar = int(cells[0]), int(cells[1])
+                and cells[1] == '0' and cells[2].isdigit():
+            gap, pillar, name = int(cells[0]), int(cells[2]), _bare(cells[3])
             if (0 < gap <= len(gaps) and 0 < pillar <= len(pillars)
-                    and gap not in doing and 5 < len(cells[2]) <= 160
-                    and cells[2] not in names):
-                doing[gap] = (pillar, cells[2:5])
+                    and gap not in doing and 5 < len(name) <= 160
+                    and min(len(c) for c in cells[4:]) > 3
+                    and name not in known):
+                known.add(name)
+                doing[gap] = (pillar, [name, *cells[4:]])
             continue
         if len(cells) != 5 or not all(cells):
             continue
@@ -551,6 +581,9 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
             [names[number - 1], cells[2],
              f'الأشهر {first}-{last}' if lang == 'ar' else
              f'Months {first}-{last}', cells[4]])
+    drop = _repeats(sections.get('pillars') or '', names, again)
+    for rows in new.values():
+        rows[:] = [r for r in rows if r[0] not in drop]
     joined = {}
     for gap, (pillar, (name, what, output)) in doing.items():
         told = f'معالجة الفجوة {gap}: ' if lang == 'ar' else f'Closes gap {gap}: '
@@ -558,7 +591,104 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
             [name, what if _GAP_NO.search(what) else told + what, output])
     return dict(
         sections, roadmap=_with_rows(body, heads, new),
-        pillars=_with_rows(sections.get('pillars') or '', pillars, joined))
+        pillars=_without(_with_rows(
+            sections.get('pillars') or '', pillars, joined), drop))
+
+
+def _repeats(body: str, names: List[str], again: Dict[int, int]) -> set:
+    """Initiatives said to repeat another, when both name the same gaps and
+    the pillar keeps two others."""
+    drop = set()
+    parts = re.split(r'(?m)(?=^###\s)', body)
+    for gone, kept in sorted(again.items()):
+        if gone == kept or not (0 < gone <= len(names) and 0 < kept <= len(names)) \
+                or names[kept - 1] in drop:
+            continue
+        rows = {}
+        for part in parts:
+            own = [split_row(x) for x in part.split('\n')
+                   if re.match(r'\s*\|\s*\d+\s*\|', x)]
+            for cells in own:
+                if len(cells) == 4:
+                    rows[cells[1].strip(' *')] = (
+                        set(_GAP_NO.findall(' '.join(cells[1:3]))),
+                        [c[1].strip(' *') for c in own])
+        a, b = rows.get(names[gone - 1]), rows.get(names[kept - 1])
+        if a and b and a[0] and a[0] == b[0] and \
+                sum(1 for x in a[1] if x not in drop) > 2:
+            drop.add(names[gone - 1])
+    return drop
+
+
+def _without(body: str, drop: set) -> str:
+    """``body`` without the initiatives named in ``drop``."""
+    if not drop:
+        return body
+    return ''.join('\n'.join(_numbered([
+        x for x in part.split('\n')
+        if not (re.match(r'\s*\|\s*\d+\s*\|', x)
+                and split_row(x)[1].strip(' *') in drop)]))
+        for part in re.split(r'(?m)(?=^###\s)', body))
+
+
+_SINGLE = re.compile(r'(?:الشهر|month)\s*(\d{1,2})(?!\s*[-–—\d])', re.I)
+_ONCE_DONE = re.compile(
+    r'(?:بعد|عقب|after|once|following)[^|.؛;]{0,90}?(?:الفجوة|gap)\s*#?\s*(\d+)', re.I)
+_CLOSES = re.compile(
+    r'(?:يعالج|تعالج|معالجة|يغلق|إغلاق|closes|addresses)\s+(?:الفجوة|gap)\s*#?\s*(\d+)', re.I)
+
+
+def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
+    """«إعادة اختبار بعد تعيين الملاك (الفجوة 6)» comes after the months in
+    which gap 6 is closed; it was dated before they end."""
+    before, phases = _phases(sections.get('roadmap') or '')
+    ends: Dict[str, int] = {}
+    for lines in phases:
+        for line in lines:
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+            main = _CLOSES.search(cells[1]) if months else None
+            if main:
+                ends.setdefault(main.group(1), int(months.group(2)))
+    def start(line):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        when = (_MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
+                ) if len(cells) == 5 else None
+        return int(when.group(1)) if when and cells[0].strip().isdigit() else 0
+    moved = False
+    for p, lines in enumerate(phases):
+        for n, line in enumerate(list(lines)):
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            if len(cells) != 5 or _CLOSES.search(cells[1]):
+                continue
+            needs = [ends[g] for g in _ONCE_DONE.findall(cells[1]) if g in ends]
+            when = _MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
+            if not needs or not when:
+                continue
+            first, last = int(when.group(1)), int(when.group(when.lastindex))
+            to = max(needs) + 1
+            if first >= to or to + last - first > 24:
+                continue
+            months = str(to) if when.lastindex == 1 else f'{to}-{to + last - first}'
+            cells[3] = (cells[3][:when.start(1)] + months
+                        + re.sub(r'\s*\([^()]*\)', '', cells[3][when.end():]))
+            row = '| ' + ' | '.join(c.strip() for c in cells) + ' |'
+            at = lines.index(line)
+            lines[at] = row
+            moved = True
+            # the next phase has begun by then: the work belongs there
+            later = [k for k, x in enumerate(phases[p + 1]) if start(x)] \
+                if p + 1 < len(phases) else []
+            if later and to >= min(start(phases[p + 1][k]) for k in later) \
+                    and sum(1 for x in lines if start(x)) > 2:
+                del lines[at]
+                phases[p + 1].insert(next(
+                    (k for k in later if start(phases[p + 1][k]) > to),
+                    later[-1] + 1), row)
+    if not moved:
+        return sections
+    return dict(sections, roadmap=before + ''.join(
+        '\n'.join(_numbered(lines)) for lines in phases))
 
 
 def _with_rows(body: str, heads, new: Dict[int, List[List[str]]]) -> str:
@@ -731,6 +861,7 @@ def cleaned(sections: Dict[str, Any]) -> Dict[str, str]:
         body = tidy(str(sections.get(k) or '')).strip()
         body = _BANNER.sub(lambda m: '' if 'DRAFT DOCUMENT' in m.group(0)
                            else m.group(0), body)
+        body = _COPIED.sub('', body)
         if body:
             out[k] = _one_box_a_line(body)
     return out

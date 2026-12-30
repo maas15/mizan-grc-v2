@@ -88,7 +88,7 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
 - months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
-- after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل. إن ضمّت القائمة تحليلاً أو تقييماً أو جرداً وعملاً يُبنى عليه، فالعمل يحتاج إليه ولو كان أشد إلحاحاً، وما لا يحتمل الانتظار يُذكر في الوصف إجراءً مؤقتاً. اكتب 0 إن لم يحتج.
+- after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل. إن ضمّت القائمة تحليلاً أو تقييماً أو جرداً وعملاً يُبنى عليه، فالعمل يحتاج إليه ولو كان أشد إلحاحاً، وما لا يحتمل الانتظار يُذكر في الوصف إجراءً مؤقتاً. وعمل يتولاه أصحاب أدوار تُعيّن في فجوة أخرى، كتحديث سجل أو تطبيق منهجية في الوحدات، يحتاج إلى تلك الفجوة، ويكون التعيين من أول الأعمال. اكتب 0 إن لم يحتج.
 - measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف بوحدة المؤشر نفسه، ومما تبلغه منظمة بهذا النضج والحجم.
 {structure}
 أعد مصفوفة JSON فقط، بلا أي نص آخر:
@@ -112,7 +112,7 @@ Write 5 to 7 gaps:
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
 - months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
-- after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis. When the list holds an analysis, assessment or inventory and work that is built on it, that work needs it even when it is more urgent; what cannot wait is named in the description as an interim measure. Write 0 when it needs none.
+- after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis. When the list holds an analysis, assessment or inventory and work that is built on it, that work needs it even when it is more urgent; what cannot wait is named in the description as an interim measure. Work carried out by people whose roles another gap appoints, such as keeping a register or applying a method in the units, needs that gap, and the appointment is among the first work. Write 0 when it needs none.
 - measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is in the unit of the indicator, and one that an organisation of this maturity and size can reach.
 {structure}
 Return a JSON array only, with no other text:

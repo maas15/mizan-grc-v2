@@ -309,7 +309,7 @@
         if (!val || val === '—') {
           html += '<td class="cell-missing">—</td>';
         } else {
-          html += '<td>'+esc(val)+'</td>';
+          html += '<td>'+esc(val).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')+'</td>';
         }
       });
       html += '</tr>';

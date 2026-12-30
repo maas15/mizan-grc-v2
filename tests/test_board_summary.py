@@ -123,8 +123,9 @@ def test_the_objectives_and_the_dashboard_follow_the_roadmap():
     for lang in ('ar', 'en'):
         sections = bs.split(paper(lang))
         ask = bs.align_prompt(sections, lang)
-        assert all(sections[k] in ask for k in ('vision', 'roadmap', 'kpis'))
-        assert sections['confidence'] not in ask
+        assert all(sections[k] in ask for k in (
+            'vision', 'roadmap', 'kpis', 'confidence'))
+        assert sections['pillars'] not in ask
         new = {k: v.replace('1 |', '1 x |') for k, v in sections.items()}
         answer = '\n\n'.join((new['vision'], new['kpis']))
         out = bs.aligned(sections, answer, lang)
@@ -161,3 +162,23 @@ def test_a_period_of_weeks_keeps_the_words_of_the_user():
 def test_every_raci_row_has_somebody_accountable():
     body = '| مسار | مجلس | إدارة | قائد |\n|---|---|---|---|\n| التعارض | I | C | R |'
     assert bs.with_a_doer(body) == body.replace('| R |', '| A/R |')
+
+
+def test_the_recommendation_follows_the_roadmap_too():
+    sections = bs.split(paper('ar'))
+    table, advice = bs._parted(sections['confidence'])
+    assert '**التوصية:**' in advice
+    new = f'{table}\n\n**التوصية:** يُعتمد البدء، ويكتمل اختبار التعافي في الشهر السادس.' + ' نص.' * 20
+    notes = '\n\n**ملاحظات التعديل:** صُحِّحت المهلة.'
+    assert bs.aligned(sections, new + notes, 'ar')['confidence'] == new
+    # without a recommendation the first one stays
+    assert bs.aligned(sections, table + notes, 'ar') == sections
+
+
+def test_how_the_table_was_filled_is_not_told_to_the_board():
+    sections = bs.split(paper('ar'))
+    head, rest = sections['kpis'].split('\n\n', 1)
+    title, rest = rest.split('\n\n', 1)
+    told = 'الإطار الزمني في عمود «المستهدف بعد 12 شهراً» يعكس المرحلة المتوقعة لكل مؤشر.'
+    out = bs.aligned(sections, '\n\n'.join((head, title, told, rest)), 'ar')
+    assert told not in out['kpis'] and '| المؤشر' in out['kpis']
