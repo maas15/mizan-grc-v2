@@ -63148,7 +63148,7 @@ def api_generate_strategy():
 | **تاريخ الإعداد** | {datetime.now().strftime('%Y-%m-%d')} |
 
 **الرؤية الاستراتيجية:**
-(فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 3 سنوات؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
+(فقرتان: الأولى تصف الحالة المستقبلية المرجوة بناءً على الفجوات التشخيصية أعلاه — أين تريد أن تكون المنظمة بعد 24 شهراً، وهي مدة خارطة الطريق؟ الثانية تربط هذه الرؤية بمستهدفات رؤية المملكة 2030 ومتطلبات {frameworks_ar}. هذا بيان وجهة وليس خطة تشغيلية.)
 
 ### الأهداف الاستراتيجية:
 | # | الهدف الاستراتيجي | المؤشر المستهدف | المبرر | الإطار الزمني |
@@ -63658,7 +63658,7 @@ Start with this exact standardized document header:
 Then begin:
 
 **Vision:**
-[Two paragraphs. First: the organization's desired future state — where it wants to be in 3 years, framed around the diagnostic gaps above. Second: how this vision directly supports Saudi Vision 2030 Digital Transformation objectives and the specific regulatory posture required by {fw_short}. This is a DESTINATION statement — no initiatives or workstreams here.]
+[Two paragraphs. First: the organization's desired future state — where it wants to be in 24 months, the period of the roadmap, framed around the diagnostic gaps above. Second: how this vision directly supports Saudi Vision 2030 Digital Transformation objectives and the specific regulatory posture required by {fw_short}. This is a DESTINATION statement — no initiatives or workstreams here.]
 
 **Strategic Mandate**
 
@@ -93606,7 +93606,9 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             for last in (False, True):
                 answer = _generate_document(
                     ask, lang, 'strategy', user_id=user_id, rounds=1)[0]
-                trace = _ws.trace_section(answer, keep, names, lang, last)
+                trace = _ws.trace_section(
+                    answer, keep, names, lang, last,
+                    [translate_frameworks_list_ar(f) for f in frameworks])
                 if trace:
                     break
                 print('[STRATEGY-ar] matrix answer not usable: '
@@ -96250,14 +96252,20 @@ def api_review_document_v2():
                 pass
 
         from release_engine_v3 import quality_review as _qr
-        raw = generate_ai_content(
-            _qr.prompt(content, doc_type,
-                       domain_label(domain, 'ar' if lang == 'ar' else 'en'),
-                       sector, '' if org_name == 'The Organization' else org_name,
-                       lang, f'{mem_ctx}{evidence_ctx}'),
-            language=lang, task_type='review', content_type='review')
-        advisory = _ai_fallback_advisory_error(raw, lang)
-        result = None if advisory else _qr.parse(raw)
+        for _attempt in range(2):
+            raw = generate_ai_content(
+                _qr.prompt(content, doc_type,
+                           domain_label(domain, 'ar' if lang == 'ar' else 'en'),
+                           sector,
+                           '' if org_name == 'The Organization' else org_name,
+                           lang, f'{mem_ctx}{evidence_ctx}'),
+                language=lang, task_type='review', content_type='review')
+            advisory = _ai_fallback_advisory_error(raw, lang)
+            result = None if advisory else _qr.parse(raw)
+            if advisory or result is not None:
+                break
+            print(f'[REVIEW] answer not usable: {str(raw)[:200]!r} … '
+                  f'{str(raw)[-200:]!r}', flush=True)
         if result is None:
             return jsonify({'success': False, 'error': advisory or (
                 'تعذرت قراءة نتيجة المراجعة، ولم يُحفظ حكم على الوثيقة. أعد المحاولة.'

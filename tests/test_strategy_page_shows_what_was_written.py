@@ -96,6 +96,19 @@ def test_matrix_accepts_names_in_place_of_numbers():
     assert '| NIST CSF 2 | الاستعادة | فشل الاستعادة | — | — |' in got
 
 
+def test_matrix_accepts_the_arabic_name_of_a_framework():
+    """With two frameworks the matrix was missing from the page: the answer
+    named them, and only a number was read."""
+    names = ['PDPL', 'NDMO Data Governance Framework']
+    also = ['نظام حماية البيانات الشخصية (PDPL)', 'إطار حوكمة البيانات (NDMO)']
+    answer = ('| 1 | 1 | 1 | 1 | إطار حوكمة البيانات | تعريف البيانات |\n'
+              '| 2 | 2 | 2 | 1 | نظام حماية البيانات الشخصية | الموافقة |\n'
+              '| 3 | 2 | 2 | 1 | NDMO | الحفظ |')
+    got = ws.trace_section(answer, _sections(), names, 'ar', False, also)
+    assert got.count('| NDMO Data Governance Framework |') == 2
+    assert '| PDPL | الموافقة |' in got
+
+
 def test_the_name_of_the_framework_is_not_doubled():
     text = '## 1. الرؤية\n\nالالتزام بضوابط الضوابط الأساسية للأمن السيبراني'
     got = ws.split(text, lambda line: 'vision')['vision']
@@ -198,3 +211,25 @@ def test_a_table_of_scored_risks_gives_the_level_of_the_worst():
     assert likelihood_and_impact(text) == (5, 5)
     # a treatment plan has no scores
     assert concluded('| الإجراء | الأثر |\n|---|---|\n| 1 | أقل |') == ''
+
+
+def test_a_strategy_with_two_frameworks_is_saved_with_its_matrix(monkeypatch):
+    import app
+    body = dict({k: 'س' for k in ws.ORDER}, **_sections())
+    monkeypatch.setattr(ws, 'split', lambda text, find: dict(body))
+    monkeypatch.setattr(ws, 'problems', lambda sections, lang: {})
+    monkeypatch.setattr(app, '_generate_document', lambda *a, **k: (
+        app.clean_ai_response(
+            '1 | 1 | 1 | 1 | مكتب إدارة البيانات الوطنية | تعريف البيانات\n'
+            '2 | 2 | 2 | 1 | نظام حماية البيانات الشخصية | الموافقة\n'
+            '3 | 2 | 2 | 1 | 2 | الحفظ'), True))
+    monkeypatch.setattr(app, '_store_written_strategy',
+                        lambda sections, *a, **k: sections)
+    with app.app.test_request_context('/'):
+        app.session['user_id'] = 1
+        got = app._save_written_strategy('x', '[SECTION]' * 6, {
+            'frameworks': ['PDPL (Personal Data Protection Law)',
+                           'NDMO Data Governance Framework']},
+            'Data Management', 'ar')
+    assert got[ws.TRACE].count('| NDMO Data Governance Framework |') == 2
+    assert '| PDPL | الموافقة |' in got[ws.TRACE]

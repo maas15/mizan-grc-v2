@@ -212,12 +212,17 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
     return '\n' + (
         'المواعيد المعتمدة للوثيقة كلها:\n' if ar else
         'The timetable of the whole document:\n') + '\n'.join(lines) + (
+        '\nالأشهر محسوبة من بداية البرنامج لا من بداية المرحلة: ضع كل عمل في '
+        'المرحلة التي يبدأ فيها، وانقل أشهره كما هي دون إعادة حساب.'
         '\nهذه مواعيد العمل نفسه في الأهداف وأدلة المعالجة وخارطة الطريق '
         'والمؤشرات وعوامل النجاح والمخاطر: لا تكتب له موعداً آخر في أي قسم، ولا '
         'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
         'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
         'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.\n'
         if ar else
+        '\nMonths count from the start of the programme, not of a phase: put '
+        'each piece of work in the phase where it begins and copy its months '
+        'as they are.'
         '\nThese dates hold for the same work in the objectives, remediation '
         'guides, roadmap, KPIs, success factors and risks: give it no other '
         'date in any section, and do not copy this list into the document. What '

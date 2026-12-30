@@ -235,10 +235,12 @@ def trace_prompt(sections: Dict[str, str], frameworks: Sequence[str],
 
 def trace_section(answer: str, sections: Dict[str, str],
                   frameworks: Sequence[str], lang: str,
-                  partly: bool = False) -> str:
+                  partly: bool = False,
+                  also: Sequence[str] = ()) -> str:
     """The traceability section from the numbers, or '' when a gap is left
     out of the answer. ``partly`` accepts an answer for most of the gaps; the
-    others are listed as not linked."""
+    others are listed as not linked. ``also`` holds each framework's Arabic
+    name, in the same order."""
     lists = trace_lists(sections)
     ar = lang == 'ar'
     frameworks = list(frameworks)
@@ -271,6 +273,10 @@ def trace_section(answer: str, sections: Dict[str, str],
                 not 3 <= len(subject) <= 120:
             continue
         framework = pick(frameworks, cells[4])
+        if framework == '—' and len(also) == len(frameworks):
+            framework = pick(also, cells[4])
+            if framework in also:
+                framework = frameworks[list(also).index(framework)]
         if framework == '—' and len(frameworks) == 1:
             framework = frameworks[0]
         rows[gap] = [
@@ -278,7 +284,9 @@ def trace_section(answer: str, sections: Dict[str, str],
             pick(lists['pillars'], cells[1]), pick(lists['kpis'], cells[2]),
             pick(lists['confidence'], cells[3])]
     total = len(lists['gaps'])
-    linked = [n for n, r in rows.items() if r[0] != '—']
+    linked = [n for n, r in rows.items() if r[0] != '—' or partly]
+    if not any(r[0] != '—' for r in rows.values()):
+        return ''
     if not total or len(linked) < (total * 2 / 3 if partly else total):
         return ''
     for n in range(1, total + 1):
