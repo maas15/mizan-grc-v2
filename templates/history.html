@@ -113,7 +113,7 @@
     <!-- Summary Stats -->
     <div class="hist-stats">
         <div class="hist-stat"><div class="val">{{ total_count }}</div><div class="lbl">{% if is_rtl %}الوثائق{% else %}Documents{% endif %}</div></div>
-        <div class="hist-stat"><div class="val">{{ audit_logs|length }}</div><div class="lbl">{% if is_rtl %}الأنشطة{% else %}Activities{% endif %}</div></div>
+        <div class="hist-stat"><div class="val">{{ action_counts.values()|sum if action_counts else 0 }}</div><div class="lbl">{% if is_rtl %}الأنشطة{% else %}Activities{% endif %}</div></div>
         <div class="hist-stat"><div class="val">{{ action_counts.get('generate', 0) if action_counts else 0 }}</div><div class="lbl">{% if is_rtl %}إنشاء{% else %}Generated{% endif %}</div></div>
         <div class="hist-stat"><div class="val">{{ action_counts.get('export', 0) if action_counts else 0 }}</div><div class="lbl">{% if is_rtl %}تصدير{% else %}Exports{% endif %}</div></div>
         <div class="hist-stat"><div class="val">{{ domains|length }}</div><div class="lbl">{% if is_rtl %}المجالات{% else %}Domains{% endif %}</div></div>
@@ -194,8 +194,8 @@
                 <i class="fas {{ 'fa-magic' if is_gen else 'fa-download' if is_exp else 'fa-edit' if is_edit else 'fa-sync' if is_sync else 'fa-circle' }}"></i>
             </div>
             <div class="tl-content">
-                <div class="action">{{ act | replace('_', ' ') | title }}</div>
-                {% if log.metadata %}<div class="detail">{{ log.metadata[:120] }}</div>{% endif %}
+                <div class="action">{{ log.label }}</div>
+                {% if log.detail %}<div class="detail">{{ log.detail }}</div>{% endif %}
                 <div class="time"><i class="far fa-clock"></i> {{ log.created_at }}</div>
             </div>
         </div>
@@ -334,10 +334,11 @@ function deleteDocument(type, id, btn){
 }
 /* Export CSV */
 function exportHistoryCSV(){
-    var rows=[['Type','Title','Domain','Date','Language']];
+    var ar={{ 'true' if is_rtl else 'false' }};
+    var rows=[ar?['النوع','العنوان','المجال','التاريخ','اللغة']:['Type','Title','Domain','Date','Language']];
     document.querySelectorAll('.doc-item').forEach(function(d){
         var type=d.dataset.type||'';
-        var title=d.querySelector('.title')?d.querySelector('.title').textContent.trim().replace(/"/g,'""'):'';
+        var title=d.querySelector('.title')?(d.querySelector('.title').childNodes[0].textContent||'').trim().replace(/"/g,'""'):'';
         var domain=d.dataset.domain||'';
         var meta=d.querySelector('.meta');
         var spans=meta?meta.querySelectorAll('span'):[];

@@ -991,6 +991,23 @@ def csrf_protect():
                 }), 403
             abort(403)
 
+def _log_export(response):
+    """One line in the activity log for each file a user takes, whichever
+    route made it. Files made in the background never reached the log."""
+    if response.status_code != 200 or not session.get('user_id'):
+        return
+    kind, _sep, rest = response.headers.get(
+        'Content-Disposition', '').partition(';')
+    if kind.strip().lower() != 'attachment':
+        return
+    from urllib.parse import unquote
+    name = (re.search(r"filename\*=(?:UTF-8|utf-8)''([^;]+)", rest)
+            or re.search(r'filename="?([^";]+)', rest))
+    stem, ext = os.path.splitext(unquote(name.group(1)).strip()) if name else ('', '')
+    log_action(session['user_id'], 'export_' + (ext[1:].lower() or 'file'),
+               {'filename': stem.replace('_', ' ')})
+
+
 @app.after_request
 def add_security_headers(response):
     """Add security headers to all responses."""
@@ -999,6 +1016,7 @@ def add_security_headers(response):
         if _BACKEND_COMMIT:
             response.headers['X-Mizan-Commit'] = _BACKEND_COMMIT
             response.headers['X-Mizan-Commit-Source'] = _BACKEND_COMMIT_SOURCE
+    _log_export(response)
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'SAMEORIGIN'
     response.headers['X-XSS-Protection'] = '1; mode=block'
@@ -17342,20 +17360,20 @@ def profile_page():
     # ── User Command Center data ──
     # Tasks
     user_tasks = conn.execute('''
-        SELECT * FROM project_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 50
+        SELECT * FROM project_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 200
     ''', (session['user_id'],)).fetchall()
     
-    task_stats = {
-        'total': len(user_tasks),
-        'todo': sum(1 for t in user_tasks if t['status'] == 'todo'),
-        'in_progress': sum(1 for t in user_tasks if t['status'] == 'in_progress'),
-        'done': sum(1 for t in user_tasks if t['status'] == 'done'),
-    }
+    # Counted in the table: the list above stops at two hundred
+    by_status = {r['status']: r['n'] for r in conn.execute(
+        'SELECT status, COUNT(*) AS n FROM project_tasks WHERE user_id = ? '
+        'GROUP BY status', (session['user_id'],)).fetchall()}
+    task_stats = dict({k: by_status.get(k, 0) for k in (
+        'todo', 'in_progress', 'done')}, total=sum(by_status.values()))
     
     # Risk Register — include computed score for template
     user_risks = conn.execute('''
         SELECT *, name AS risk_name, (likelihood * impact) AS risk_score
-        FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 50
+        FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 1000
     ''', (session['user_id'],)).fetchall()
     
     # KPIs
@@ -17371,6 +17389,7 @@ def profile_page():
     user_audit = conn.execute('''
         SELECT * FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 50
     ''', (session['user_id'],)).fetchall()
+    user_audit = [_activity_line(log, lang) for log in user_audit]
     
     
     return render_template('profile.html',
@@ -17629,7 +17648,7 @@ def dashboard():
     risk_register = []
     try:
         risk_register = [dict(r) for r in conn.execute(
-            'SELECT * FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 50',
+            'SELECT * FROM risk_register WHERE user_id = ? ORDER BY (likelihood * impact) DESC, created_at DESC LIMIT 1000',
             (user_id,)
         ).fetchall()]
     except Exception:
@@ -17640,7 +17659,7 @@ def dashboard():
     task_counts = {}
     try:
         dashboard_tasks = [dict(t) for t in conn.execute(
-            'SELECT * FROM project_tasks WHERE user_id = ? ORDER BY CASE priority WHEN "critical" THEN 0 WHEN "high" THEN 1 WHEN "medium" THEN 2 WHEN "low" THEN 3 END, created_at DESC LIMIT 100',
+            'SELECT * FROM project_tasks WHERE user_id = ? ORDER BY CASE priority WHEN "critical" THEN 0 WHEN "high" THEN 1 WHEN "medium" THEN 2 WHEN "low" THEN 3 END, created_at DESC LIMIT 2000',
             (user_id,)
         ).fetchall()]
         for t in dashboard_tasks:
@@ -18324,6 +18343,68 @@ _HISTORY_WORDS_AR = {
 }
 
 
+# Activity log lines: (Arabic, English) for each recorded action
+_ACTIVITY_WORDS = {
+    'add_framework': ('إضافة إطار', 'Framework added'),
+    'analyze_risk': ('تحليل خطر', 'Risk analysed'),
+    'auto_task_from_risk': ('مهمة من تحليل خطر', 'Task created from a risk'),
+    'compliance_snapshot': ('لقطة امتثال', 'Compliance snapshot'),
+    'create_asset': ('إضافة أصل', 'Asset added'),
+    'create_finding': ('إضافة ملاحظة', 'Finding added'),
+    'create_risk': ('إضافة خطر', 'Risk added'),
+    'create_task': ('إضافة مهمة', 'Task added'),
+    'delete_framework': ('حذف إطار', 'Framework deleted'),
+    'delete_risk': ('حذف خطر', 'Risk deleted'),
+    'delete_task': ('حذف مهمة', 'Task deleted'),
+    'generate_ai_content': ('توليد محتوى', 'Content generated'),
+    'generate_audit': ('توليد ملف تدقيق', 'Audit file generated'),
+    'generate_policy': ('توليد سياسة', 'Policy generated'),
+    'generate_procedure': ('توليد إجراء', 'Procedure generated'),
+    'generate_strategy': ('توليد استراتيجية', 'Strategy generated'),
+    'inline_edit_document': ('تعديل وثيقة', 'Document edited'),
+    'json_sync_insert': ('مزامنة مهام', 'Tasks synchronised'),
+    'pipe_risk_to_register': ('نقل خطر إلى السجل', 'Risk moved to the register'),
+    'password_reset': ('تغيير كلمة المرور', 'Password changed'),
+    'request_approval': ('طلب اعتماد', 'Approval requested'),
+    'save_draft': ('حفظ مسودة', 'Draft saved'),
+    'save_org_memory': ('حفظ ملف المنظمة', 'Organisation profile saved'),
+    'share_document': ('مشاركة وثيقة', 'Document shared'),
+    'update_artifact_status': ('تغيير حالة وثيقة', 'Document status changed'),
+    'update_kpi': ('تحديث مؤشر', 'Indicator updated'),
+    'update_risk': ('تحديث خطر', 'Risk updated'),
+    'update_task': ('تحديث مهمة', 'Task updated'),
+    'upload_logo': ('رفع شعار', 'Logo uploaded'),
+}
+
+
+def _activity_line(log, lang):
+    """A log entry as the timeline shows it: what was done, in the page's
+    language, and to which document. The stored JSON is not for the reader."""
+    act, ar = log['action'] or '', lang == 'ar'
+    if act.startswith('export_'):
+        kind = act[7:].upper().replace('DOCX', 'Word')
+        label = f'تصدير {kind}' if ar else f'{kind} export'
+        if kind == 'FILE':
+            label = 'تنزيل ملف' if ar else 'File downloaded'
+    else:
+        pair = _ACTIVITY_WORDS.get(act)
+        label = pair[0 if ar else 1] if pair else act.replace('_', ' ').title()
+    try:
+        meta = json.loads(log['metadata'] or '{}')
+    except ValueError:
+        meta = {}
+    parts = []
+    for key in ('filename', 'title', 'policy_name', 'asset_name', 'framework',
+                'domain', 'org_name') if isinstance(meta, dict) else ():
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            value = value.strip()
+            parts.append(domain_display_name(value, lang)
+                         if key == 'domain' else value)
+    return {'action': act, 'label': label, 'created_at': log['created_at'],
+            'detail': ' · '.join(dict.fromkeys(parts))[:160]}
+
+
 @app.route('/history')
 @login_required
 def document_history():
@@ -18468,11 +18549,15 @@ def document_history():
     ''', (session['user_id'],)).fetchall()
     
     # Count actions by type for summary stats
+    audit_logs = [_activity_line(log, lang) for log in audit_logs]
+
+    # Counted over the whole log, not over the hundred lines shown
     action_counts = {}
-    for log in audit_logs:
-        act = log['action'] or ''
-        base_act = act.split('_')[0] if '_' in act else act
-        action_counts[base_act] = action_counts.get(base_act, 0) + 1
+    for row in conn.execute(
+            'SELECT action, COUNT(*) AS n FROM audit_logs WHERE user_id = ? '
+            'GROUP BY action', (session['user_id'],)).fetchall():
+        base_act = (row['action'] or '').split('_')[0]
+        action_counts[base_act] = action_counts.get(base_act, 0) + row['n']
 
     return render_template('history.html',
                           txt=txt,
@@ -63077,10 +63162,10 @@ def api_generate_strategy():
   هذه الوثيقة يجب أن تصمد أمام المراجعة الخارجية. طبّق:
   1. افتراضات صريحة: كل هدف وركيزة يجب أن يتضمن جملة افتراض: "يفترض هذا الهدف [X] — وإذا فشل هذا الافتراض [النتيجة]."
   2. موقف كفاية الأدلة: أين تكون الأدلة محدودة، صرّح بذلك صراحةً.
-  3. إمكانية التتبع التنظيمي: كل فجوة تذكر بند {frameworks_ar} المحدد الذي تنتهكه. كل هدف يذكر الضابط الذي يحققه.
+  3. إمكانية التتبع التنظيمي: كل فجوة تذكر موضوع {frameworks_ar} الذي تخصه، وكل هدف يذكر الموضوع الذي يحققه. لا تكتب رقم بند أو ضابط إلا إن كنت متأكداً منه.
   4. تحفظات الضمان: أضف فقرة تحفظ حيث الفجوات غامضة: "⚠ تحفظ الضمان: [القيد المحدد وآثاره]"
   5. تأطير المخاطر: كل خطر يجب أن يتضمن مبرر الاحتمالية — لا مجرد "متوسط" بل "متوسط — لأن [سياق المنظمة]."
-  6. لغة تنظيمية أقوى: "التزام تنظيمي"، "متطلب ملزم"، "موقف امتثال قائم على الأدلة."'''
+  6. لغة امتثال دقيقة: "موقف امتثال قائم على الأدلة". ولا يوصف بأنه "ملزم" إلا ما أصدرته جهة تنظيمية؛ أما المعايير الدولية الطوعية (ISO وما شابهها) فتلتزم بها المنظمة باختيارها أو بطلب عملائها.'''
 )}
 
 قواعد التفكير (كيف يفكر مستشار GRC الكبير):
@@ -63100,6 +63185,7 @@ def api_generate_strategy():
 - كل خلية في الجداول تحتوي محتوى حقيقياً — لا فراغات ولا شرطات
 - إشارة محددة إلى متطلبات {frameworks_ar} حيثما أمكن
 - المبررات تشرح لماذا تحتاج هذه المنظمة هذا الشيء تحديداً، لا مجرد أن {frameworks_ar} يشترطه
+- المعيار الدولي الطوعي (ISO وما شابهه) تختاره المنظمة أو يطلبه عملاؤها؛ لا تكتب أنه يُلزمها قانوناً
 
 قواعد التنسيق (صارمة):
 - # لعنوان الوثيقة، ## للأقسام، ### للأقسام الفرعية، #### لمراحل الدليل
@@ -63564,9 +63650,8 @@ GENERATION MODE: {_generation_mode.upper()}
      "This objective assumes [X] — if this assumption fails, [consequence]."
   2. EVIDENCE SUFFICIENCY POSTURE: Where diagnostic evidence is limited, state it explicitly:
      "Note: This recommendation is based on [evidence available]. Where direct evidence was unavailable, professional judgment was applied."
-  3. COMPLIANCE TRACEABILITY: Every gap must cite the specific {fw_short} clause or domain it violates.
-     Every objective must state the {fw_short} control it satisfies.
-     Format: "[Action] — satisfies {fw_short} [Domain X / Control Y]"
+  3. COMPLIANCE TRACEABILITY: Every gap names the subject of {fw_short} it concerns, and every objective the subject it satisfies.
+     Give a clause or control number only if you are certain of it.
   4. CONFIDENCE SCORE JUSTIFICATION: Must be the most detailed of all three modes. Name:
      (a) 3 specific evidence sources that increase confidence,
      (b) 3 specific evidence gaps or risks that reduce confidence,
@@ -63576,7 +63661,8 @@ GENERATION MODE: {_generation_mode.upper()}
   6. PUBLISHABILITY: No filler. No generic placeholders. Every sentence must be defensible if challenged by an external auditor.
   7. RISK FRAMING: Every risk must include a likelihood rationale — not just "Medium" but "Medium — because [specific org context]."
   8. STRONGER REGULATORY POSTURE: Use language like "regulatory obligation", "binding requirement", "non-negotiable mandate",
-     "evidence-based compliance posture", "audit-ready deliverable."'''
+     "evidence-based compliance posture", "audit-ready deliverable" — binding only for what a regulator issued.
+     A voluntary international standard (ISO and the like) is followed by choice or at a customer's request; never call it a legal obligation.'''
 )}
 
 REASONING RULES (how a Big-4 GRC consultant thinks):
@@ -63595,6 +63681,7 @@ DOCUMENT STYLE (Big-4 Consulting Standard):
 - Every recommendation is specific and actionable with a named owner role
 - Every table cell contains substantive content — no filler, no dashes
 - Refer to {fw_short} by name and subject; give a control or clause number only if you are certain of it
+- A voluntary international standard (ISO and the like) is adopted by choice or at a customer's request; do not write that it obliges the organization by law
 - Justifications explain WHY something matters to THIS organization, not just that {fw_short} requires it
   GOOD: "Without a dedicated team, no {fw_short} control can be sustainably implemented or monitored in a {_model_size}-sized {_model_sector} organization"
   BAD: "{fw_short} detection and response controls" (label, not justification)
@@ -84315,10 +84402,6 @@ def api_generate_docx():
                 'rel3_legacy_route_blocked:docx:client_content'],
         }), 422
 
-    try:
-        log_action(session.get('user_id'), 'export_docx', {'filename': filename})
-    except Exception:
-        pass
 
 
     print("=" * 60, flush=True)
@@ -85245,10 +85328,6 @@ def api_generate_pdf():
     except Exception:  # noqa: BLE001
         pass
 
-    try:
-        log_action(session.get('user_id'), 'export_pdf', {'filename': filename})
-    except Exception:
-        pass
 
     if (
         _rel36_export_authoritative(domain_pdf, lang, _art_type_p)
@@ -93632,6 +93711,10 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             print(f'[STRATEGY-ar] no traceability matrix: {exc}', flush=True)
         finally:
             _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+    try:
+        keep = _ws.link_pillars(keep)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
     return _store_written_strategy(
         keep, data, domain, lang, strategy_document_title(domain, lang))
 

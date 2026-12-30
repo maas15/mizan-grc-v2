@@ -87,10 +87,11 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الاسم جملة اسمية لا تزيد على 70 حرفاً. أسماء تصلح لأي منظمة مثل «غياب السياسات» أو «ضعف التوعية» مرفوضة.
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
-- months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وما يعتمد على غيره بعده، وبما يحتمله الحجم والميزانية.
+- months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
+- measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف مما تبلغه منظمة بهذا النضج والحجم.
 {structure}
 أعد مصفوفة JSON فقط، بلا أي نص آخر:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5"}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "measure": "..."}}]"""
     return f"""Name the gaps of an organisation in {domain} before its strategy is written.
 
 Organisation: {profile.get('org_name')} | Sector: {profile.get('sector')} | Size: {profile.get('size')} | Maturity: {profile.get('maturity_level')} | Structure: {profile.get('org_structure') or none} | Budget: {profile.get('budget') or none}
@@ -109,10 +110,11 @@ Write 5 to 7 gaps:
 - The name is a noun phrase of at most 70 characters. Names that fit any organisation, such as "Policy Gap" or "Awareness Gap", are refused.
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
-- months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, what depends on other work after it, and no more at once than the size and budget allow.
+- months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
+- measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is one that an organisation of this maturity and size can reach.
 {structure}
 Return a JSON array only, with no other text:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5"}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "measure": "..."}}]"""
 
 
 def parse(answer: Any) -> List[Dict[str, str]]:
@@ -145,6 +147,11 @@ def parse(answer: Any) -> List[Dict[str, str]]:
             first, last = map(int, months.groups())
             if 1 <= first <= last <= 24:
                 gap.update(action=action[:110], months=f'{first}-{last}')
+                measure = re.sub(r'\s+', ' ', str(item.get('measure') or '')
+                                 ).replace('|', '/').strip(' .،')
+                if 8 <= len(measure) <= 160 and re.search(
+                        r'[:：]\s*\S', measure):
+                    gap['measure'] = measure
         out.append(gap)
     return out[:7] if len(out) >= 3 else []
 
@@ -191,6 +198,17 @@ def complete_rule(lang: str, frameworks: str, count: int) -> str:
             'organisation, such as "Policy Gap" or "Awareness Gap", are refused.')
 
 
+_MEASURE_AR = (
+    'والمؤشر المذكور لكل فجوة ومستهدفه معتمدان في الوثيقة كلها: اكتبهما كما هما '
+    'في هدف الفجوة وفي جدول المؤشرات، ولا تضع للمؤشر نفسه مستهدفاً آخر. ولا يبدأ '
+    'قياس مؤشر قبل أن توجد بياناته.\n')
+_MEASURE_EN = (
+    'The indicator named for each gap and its target hold for the whole '
+    'document: write both as they are in the objective for that gap and in the '
+    'KPI table, and give the same indicator no other target. An indicator is '
+    'not measured before its data exists.\n')
+
+
 def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
                   structure: str = '') -> str:
     """One timetable for the sections, which are written side by side and
@@ -201,12 +219,16 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
     if structure:
         rows.append((structure, 'إنشاء الإدارة وتعيين مديرها وتشكيل لجنتها '
                      'التوجيهية' if ar else 'set up the department, appoint its '
-                     'head and form its steering committee', '1-3'))
-    rows += [(g['name'], g.get('action'), g.get('months')) for g in gaps]
+                     'head and form its steering committee', '1-3', ''))
+    rows += [(g['name'], g.get('action'), g.get('months'), g.get('measure'))
+             for g in gaps]
     lines = [
         (f'- الفجوة {i} ({name}): {action} — الأشهر {months}' if ar else
          f'- Gap {i} ({name}): {action} — months {months}')
-        for i, (name, action, months) in enumerate(rows, 1) if months]
+        + ('' if not measure else f' — المؤشر والمستهدف: {measure}' if ar else
+           f' — indicator and target: {measure}')
+        for i, (name, action, months, measure) in enumerate(rows, 1) if months]
+    measured = any(m for _n, _a, months, m in rows if months)
     if len(lines) < 2:
         return ''
     return '\n' + (
@@ -218,7 +240,9 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         'والمؤشرات وعوامل النجاح والمخاطر: لا تكتب له موعداً آخر في أي قسم، ولا '
         'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
         'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
-        'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.\n'
+        'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.'
+        '\nولكل فجوة مبادرة واحدة على الأقل في الركائز تنفّذ عملها المذكور.\n'
+        + (_MEASURE_AR if measured else '')
         if ar else
         '\nMonths count from the start of the programme, not of a phase: put '
         'each piece of work in the phase where it begins and copy its months '
@@ -228,4 +252,6 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         'date in any section, and do not copy this list into the document. What '
         'is needed earlier is written as an interim measure. Review and '
         'measurement of the work come after it ends. Give no work to a role '
-        'before the month it is appointed; name who carries it until then.\n')
+        'before the month it is appointed; name who carries it until then.'
+        '\nEach gap has at least one initiative in the pillars that does the '
+        'work named for it.\n' + (_MEASURE_EN if measured else ''))
