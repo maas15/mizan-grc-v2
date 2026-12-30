@@ -392,6 +392,34 @@ def one_row(sections: Dict[str, str]) -> Dict[str, str]:
         for p, lines in enumerate(phases)))
 
 
+_AGREED = re.compile(
+    r'(?m)^- (?:الفجوة|Gap) (\d+) \(.*? — (?:الأشهر|months) (\d{1,2})-(\d{1,2})\b')
+
+
+def on_time(sections: Dict[str, str], prompt: str) -> Dict[str, str]:
+    """The main work of a gap has the months agreed for it in ``prompt``.
+
+    The roadmap shortened them to fit the months of a phase."""
+    agreed = {n: (a, b) for n, a, b in _AGREED.findall(str(prompt or ''))}
+    lines = (sections.get('roadmap') or '').split('\n')
+    found: Dict[str, List[int]] = {}
+    for n, line in enumerate(lines):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        gaps = _CLOSES.findall(cells[1]) if len(cells) == 5 else []
+        if len(gaps) == 1 and _MONTHS.search(cells[3]):
+            found.setdefault(gaps[0], []).append(n)
+    for gap, rows in found.items():
+        if gap not in agreed or len(rows) != 1:
+            continue
+        cells = [c.strip() for c in split_row(lines[rows[0]])]
+        months = _MONTHS.search(cells[3])
+        if months.groups() == agreed[gap]:
+            continue
+        cells[3] = cells[3][:months.start()] + '-'.join(agreed[gap])
+        lines[rows[0]] = '| ' + ' | '.join(cells) + ' |'
+    return dict(sections, roadmap='\n'.join(lines))
+
+
 _WHEN = re.compile(
     r'(?:(?:الأشهر|أشهر)|months)\s*(\d{1,2})\s*[-–—]\s*(\d{1,2})'
     r'|(?:(?:ابتداءً|بدءاً|اعتباراً) من الشهر|from month)\s*(\d{1,2})', re.I)
@@ -499,8 +527,11 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
             'والتدريب على إجراء يسبق اختباره. والأشهر المذكورة بجانب المبادرة تُكتب كما '
             'هي ما لم تسبق عملاً تحتاجه، '
             'والمسؤول دور ورد في الخارطة:\n'
-            '| رقم المبادرة | رقم المرحلة | المسؤول | الأشهر | المخرج |\n'
-            '|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5.\n\n'
+            '| رقم المبادرة | رقم المرحلة | المسؤول | الأشهر | المخرج | تنتظر النشاط |\n'
+            '|---|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5. والعمود الأخير هو النشاط '
+            'الذي تحتاج المبادرة إلى ناتجه المكتمل، مثل 1.3 للنشاط 3 في المرحلة 1: '
+            'توعية أصحاب دور أو تدريبهم ينتظر تعيينهم، والتدريب على منهجية أو على قراءة '
+            'تقرير ينتظر إعدادهما. واكتب 0 إن لم تنتظر شيئاً.\n\n'
             'الجدول الثاني: صف لكل فجوة من الفجوات أعلاه بلا استثناء. اكتب رقم المبادرة '
             'التي تنفّذ النشاط الرئيسي الذي يغلقها في الخارطة، ثم «-» في بقية الأعمدة. '
             'التوعية بالعمل أو التدريب عليه أو التنبيه إليه أو التصعيد أو حفظ وثائقه أو '
@@ -522,8 +553,12 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
         '24, after the roadmap work the initiative needs has ended; training on a '
         'procedure comes before its test. Months given beside an initiative are '
         'kept unless they come before work it needs; the owner is a role named in the roadmap:\n'
-        '| Initiative no. | Phase no. | Owner | Months | Output |\n'
-        '|---|---|---|---|---|\nWrite months as 3-5.\n\n'
+        '| Initiative no. | Phase no. | Owner | Months | Output | Waits for |\n'
+        '|---|---|---|---|---|---|\nWrite months as 3-5. The last column is the activity whose '
+        'finished output the initiative needs, such as 1.3 for activity 3 of phase 1: '
+        'awareness or training of people in a role waits for their appointment, and '
+        'training on a method or on reading a report waits until that is ready. Write '
+        '0 when it waits for nothing.\n\n'
         'Second table: one row for every gap above, leaving none out. Write the number '
         'of the initiative that carries out the main activity closing it in the roadmap, '
         'and "-" in the other columns. Awareness of that work, training on it, alerts, '
@@ -549,6 +584,20 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
         str.maketrans('٠١٢٣٤٥٦٧٨٩–—', '0123456789--'))
     text = re.sub(r'(?m)^[ \t]*(\d{1,2})[ \t]*\n\s*\|', r'| \1 |', text)
     new: Dict[int, List[List[str]]] = {}
+    # when each activity ends, and when each phase begins
+    ends: Dict[tuple, int] = {}
+    begins: Dict[int, int] = {}
+    for p, lines in enumerate(_phases(body)[1], 1):
+        named = _MONTHS.search(lines[0])
+        for line in lines:
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            when = (_MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
+                    ) if len(cells) == 5 else None
+            if when and cells[0].strip().isdigit():
+                ends[p, int(cells[0])] = int(when.group(when.lastindex))
+                begins[p] = min(begins.get(p, 24), int(when.group(1)))
+        if named:
+            begins[p] = int(named.group(1))
     seen, known, again = set(), {_bare(x) for x in names}, {}
     for line in text.split('\n'):
         cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
@@ -565,7 +614,7 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
                 known.add(name)
                 doing[gap] = (pillar, [name, *cells[4:]])
             continue
-        if len(cells) != 5 or not all(cells):
+        if len(cells) not in (5, 6) or not all(cells):
             continue
         months = re.search(r'(\d+)\s*-\s*(\d+)', cells[3])
         if not (cells[0].isdigit() and cells[1].isdigit() and months):
@@ -576,6 +625,11 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
                 or number in seen or not 1 <= first <= last <= 24
                 or cells[2] in '--' or len(cells[4]) < 4):
             continue
+        waits = re.search(r'(\d)\s*[.٫]\s*(\d+)', cells[5]) if len(cells) == 6 else None
+        ready = ends.get(tuple(map(int, waits.groups())), 0) if waits else 0
+        if first <= ready < 24:
+            first, last = ready + 1, min(24, ready + 1 + last - first)
+            phase = max([phase] + [p for p, m in begins.items() if m <= first])
         seen.add(number)
         new.setdefault(phase, []).append(
             [names[number - 1], cells[2],

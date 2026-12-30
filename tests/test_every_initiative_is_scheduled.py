@@ -171,3 +171,32 @@ def test_lines_of_the_template_stay_out_of_the_document():
 def test_bold_words_in_a_cell_are_shown_bold():
     text = open('static/js/rel32-preview-table-schema.js', encoding='utf-8').read()
     assert "'<td>'+esc(val)+'</td>'" not in text and '<strong>$1</strong>' in text
+
+
+def test_the_main_work_keeps_the_agreed_months():
+    from release_engine_v3 import gap_diagnosis as gd
+    gaps = [{'name': f'فجوة رقم {n}', 'action': 'عمل', 'months': m, 'measure': 'نسبة: 90%'}
+            for n, m in ((1, '1-3'), (2, '4-7'))]
+    for lang, word in (('ar', 'معالجة الفجوة'), ('en', 'closes gap')):
+        prompt = 'نص\n' + gd.schedule_rule(gaps, lang) + '\nنص'
+        row = f'| 1 | تعيين الملاك — {word} 2: انقطاع | م | الأشهر 4-6 (يبدأ الشهر 4) | و |\n'
+        test = '| 2 | قياس أول للفجوة 2 | م | الشهر 12 | و |\n'
+        out = ws.on_time(_roadmap(row, test), prompt)
+        assert out == _roadmap(row.replace('4-6 (يبدأ الشهر 4)', '4-7'), test)
+        assert ws.on_time(out, prompt) == out
+        assert ws.on_time(_roadmap(row, test), 'نص') == _roadmap(row, test)
+
+
+def test_an_initiative_waits_for_the_work_it_needs():
+    a = '| 1 | شهية المخاطر | م | الأشهر 1-3 | و |\n| 2 | تعيين الملاك | م | الأشهر 4-7 | و |\n'
+    b = '| 1 | منهجية | م | الأشهر 8-12 | و |\n'
+    sections = dict(_roadmap(a, b), pillars=f'### الركيزة 1: أ\n\n{HEAD}'
+                    '| 1 | توعية الملاك | جلسات خلال الأشهر 3-5 | سجل |\n')
+    out = ws.schedule(sections, '| 1 | 1 | مدير المخاطر | 3-5 | سجلات الحضور | 1.2 |', 'ar')
+    assert out['roadmap'] == _roadmap(a, b + '| 2 | توعية الملاك | مدير المخاطر | الأشهر 8-10 '
+                                      '| سجلات الحضور |\n')['roadmap']
+    assert 'خلال الأشهر 8-10' in ws.same_months(out)['pillars']
+    # nothing to wait for, or it comes after that work already
+    for months, waits in (('3-5', '0'), ('3-5', '9.9'), ('8-9', '1.2')):
+        out = ws.schedule(sections, f'| 1 | 1 | مدير المخاطر | {months} | سجلات الحضور | {waits} |', 'ar')
+        assert f'| الأشهر {months} | سجلات' in out['roadmap']

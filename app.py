@@ -93743,7 +93743,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     # before the matrix, which links each gap to the initiatives it finds
     _strategy_heartbeat_begin_ai_call(section='strategy')
     try:
-        keep = _ws.one_row(keep)
+        keep = _ws.on_time(_ws.one_row(keep), prompt)
         keep = _ws.schedule(keep, _generate_document(
             _ws.schedule_prompt(keep, lang), lang, 'strategy',
             user_id=user_id, rounds=1)[0], lang)
