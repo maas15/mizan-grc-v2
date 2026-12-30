@@ -93668,6 +93668,7 @@ def _store_written_strategy(sections, data, domain, lang, title, board=False):
             head = re.match(r'##\s*([^\n]+)', sections[section['key']])
             section.update(number='', title=head.group(1).strip() if head else '')
     mode = data.get('generation_mode', 'drafting')
+    # nobody has reviewed it yet: a draft with no score until the review
     conn = get_db()
     cur = conn.execute(
         '''INSERT INTO strategies
@@ -93680,7 +93681,7 @@ def _store_written_strategy(sections, data, domain, lang, title, board=False):
          data.get('sector'), text, lang, title,
          json.dumps(saved, ensure_ascii=False),
          json.dumps(content_json, ensure_ascii=False), mode,
-         data.get('diagnostic_id'), 'reviewed', 80,
+         data.get('diagnostic_id'), 'draft', None,
          json.dumps(frameworks, ensure_ascii=False)))
     strategy_id = cur.lastrowid
     conn.commit()

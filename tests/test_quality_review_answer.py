@@ -57,3 +57,24 @@ def test_the_document_clean_up_leaves_data_alone(monkeypatch):
     got = app.generate_ai_content('x', 'ar', content_type='strategy')
     assert 'نتطلع' not in got and '## 1. الرؤية' in got
     assert 'MARKDOWN TABLE' in seen['system']
+
+
+def test_a_new_strategy_is_a_draft_until_it_is_reviewed():
+    """Every one was listed as «مُراجَعة 80», a score nobody had given."""
+    import app
+    from release_engine_v3 import written_strategy as ws
+    with app.app.test_request_context('/'):
+        app.session['user_id'] = 1
+        got = app._store_written_strategy(
+            {k: f'## {n}. قسم\n\nنص' for n, k in enumerate(ws.ORDER, 1)},
+            {'domain': 'Global Standards', 'frameworks': []},
+            'Global Standards', 'ar', 'استراتيجية').get_json()
+        row = app.get_db().execute(
+            'SELECT artifact_status, publishability_score FROM strategies '
+            'WHERE id=?', (got['strategy_id'],)).fetchone()
+        assert (row['artifact_status'], row['publishability_score']) == ('draft', None)
+        gate = app._enforce_export_gate(
+            'strategy', got['strategy_id'], '', 'assurance', 1)
+        assert not gate['allowed'] and gate['status'] == 'draft'
+        assert app._enforce_export_gate(
+            'strategy', got['strategy_id'], '', 'drafting', 1)['allowed']
