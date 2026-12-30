@@ -18370,6 +18370,8 @@ _ACTIVITY_WORDS = {
     'delete_framework': ('حذف إطار', 'Framework deleted'),
     'delete_risk': ('حذف خطر', 'Risk deleted'),
     'delete_task': ('حذف مهمة', 'Task deleted'),
+    'export_docx': ('تصدير Word', 'Word export'),
+    'export_pdf': ('تصدير PDF', 'PDF export'),
     'generate_ai_content': ('توليد محتوى', 'Content generated'),
     'generate_audit': ('توليد ملف تدقيق', 'Audit file generated'),
     'generate_policy': ('توليد سياسة', 'Policy generated'),
@@ -18395,8 +18397,8 @@ def _activity_line(log, lang):
     """A log entry as the timeline shows it: what was done, in the page's
     language, and to which document. The stored JSON is not for the reader."""
     act, ar = log['action'] or '', lang == 'ar'
-    if act.startswith('export_'):
-        kind = act[7:].upper().replace('DOCX', 'Word')
+    if act.startswith('export_') and act not in _ACTIVITY_WORDS:
+        kind = act[7:].upper()
         label = f'تصدير {kind}' if ar else f'{kind} export'
         if kind == 'FILE':
             label = 'تنزيل ملف' if ar else 'File downloaded'
