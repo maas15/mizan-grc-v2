@@ -3581,20 +3581,19 @@ function clearCoachingSession() {
 function gateReason(gd) {
   var waiting = gd.status === 'reviewed' || gd.status === 'draft';
   if(!waiting) return isRtl ? gateReasonAr(gd.reason) : (gd.reason || 'Run the quality review first.');
-  var now = isRtl ? ' ولتنزيل نسخة عمل الآن اختر وضع «صياغة سريعة».' : ' To download a working copy now, pick the Drafting mode.';
   if(gd.score && gd.score < 70) return (isRtl
     ? 'درجة المراجعة '+Math.round(gd.score)+'% وأقل المطلوب 70%. عالج الملاحظات ثم أعد المراجعة.'
-    : 'the review score is '+Math.round(gd.score)+'% and 70% is needed. Fix the issues and review again.') + now;
+    : 'the review score is '+Math.round(gd.score)+'% and 70% is needed. Fix the issues and review again.');
   return (isRtl
     ? 'هذا الوضع يشترط مراجعة الجودة. اضغط زر المراجعة أسفل الوثيقة؛ عند 70% فأكثر يُفتح التصدير تلقائياً.'
-    : 'this mode needs the quality review. Press the review button below the document; at 70% or more the export opens by itself.') + now;
+    : 'this mode needs the quality review. Press the review button below the document; at 70% or more the export opens by itself.');
 }
 
 function gateReasonAr(r) {
   r = String(r || '');
   if(/not been saved and reviewed/.test(r)) return 'الوثيقة لم تُحفظ ولم تُراجع بعد. احفظها وأكمل مراجعة الجودة، ثم اعتمدها للنشر.';
   if(/has not been reviewed/.test(r)) return 'الوثيقة لم تُراجع بعد. شغّل مراجعة الجودة ثم اعتمدها للنشر.';
-  if(/"reviewed" state/.test(r)) return 'هذا الوضع يشترط مراجعة الجودة بدرجة 70% فأكثر. اضغط زر المراجعة أسفل الوثيقة ثم صدّرها.';
+  if(/"reviewed" state/.test(r)) return 'وُلّدت هذه الوثيقة في وضع يشترط مراجعة الجودة بدرجة 70% فأكثر. عد إلى ذلك الوضع واضغط زر المراجعة أسفلها، ثم صدّرها.';
   if(/structural issues/.test(r)) return 'في الوثيقة مشاكل في البنية. شغّل مراجعة الجودة لمعرفتها وإصلاحها.';
   if(/artifact not found/.test(r)) return 'لم يُعثر على الوثيقة المحفوظة.';
   if(/no traceability/.test(r)) return 'لا توجد سجلات تتبّع لهذه الوثيقة. أعد توليدها في الوضع الاستشاري أو وضع ضمان الجودة.';
