@@ -88,8 +88,8 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
 - months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
-- after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل. اكتب 0 إن لم يحتج.
-- measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف مما تبلغه منظمة بهذا النضج والحجم.
+- after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل. إن ضمّت القائمة تحليلاً أو تقييماً أو جرداً وعملاً يُبنى عليه، فالعمل يحتاج إليه ولو كان أشد إلحاحاً، وما لا يحتمل الانتظار يُذكر في الوصف إجراءً مؤقتاً. اكتب 0 إن لم يحتج.
+- measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف بوحدة المؤشر نفسه، ومما تبلغه منظمة بهذا النضج والحجم.
 {structure}
 أعد مصفوفة JSON فقط، بلا أي نص آخر:
 [{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "after": 0, "measure": "..."}}]"""
@@ -112,8 +112,8 @@ Write 5 to 7 gaps:
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
 - months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
-- after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis. Write 0 when it needs none.
-- measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is one that an organisation of this maturity and size can reach.
+- after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis. When the list holds an analysis, assessment or inventory and work that is built on it, that work needs it even when it is more urgent; what cannot wait is named in the description as an interim measure. Write 0 when it needs none.
+- measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is in the unit of the indicator, and one that an organisation of this maturity and size can reach.
 {structure}
 Return a JSON array only, with no other text:
 [{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "after": 0, "measure": "..."}}]"""
@@ -244,12 +244,12 @@ def complete_rule(lang: str, frameworks: str, count: int) -> str:
 
 _MEASURE_AR = (
     'والمؤشر المذكور لكل فجوة ومستهدفه معتمدان في الوثيقة كلها: اكتبهما كما هما '
-    'في هدف الفجوة وفي جدول المؤشرات، ولا تضع للمؤشر نفسه مستهدفاً آخر. ولا يبدأ '
+    'في هدف الفجوة وفي جدول المؤشرات، ولا تضع للمؤشر نفسه مستهدفاً آخر. وصيغة الاحتساب تعطي النتيجة بوحدة المستهدف. ولا يبدأ '
     'قياس مؤشر قبل أن توجد بياناته.\n')
 _MEASURE_EN = (
     'The indicator named for each gap and its target hold for the whole '
     'document: write both as they are in the objective for that gap and in the '
-    'KPI table, and give the same indicator no other target. An indicator is '
+    'KPI table, and give the same indicator no other target. The formula gives its result in the unit of the target. An indicator is '
     'not measured before its data exists.\n')
 
 
@@ -263,7 +263,9 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
     if structure:
         rows.append((structure, 'إنشاء الإدارة وتعيين مديرها وتشكيل لجنتها '
                      'التوجيهية' if ar else 'set up the department, appoint its '
-                     'head and form its steering committee', '1-3', ''))
+                     'head and form its steering committee', '1-3',
+                     'نسبة المناصب المعتمدة المشغولة: 100%' if ar else
+                     'Share of approved positions filled: 100%'))
     rows += [(g['name'], g.get('action'), g.get('months'), g.get('measure'))
              for g in gaps]
     lines = [

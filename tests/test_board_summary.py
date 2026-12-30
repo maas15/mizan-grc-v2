@@ -138,3 +138,12 @@ def test_every_raci_row_has_somebody_who_does_the_work():
     body = ('| مسار | مجلس | إدارة | قائد |\n|---|---|---|---|\n'
             '| الكتالوج | I | C | A |\n| الميثاق | A | R | C |')
     assert bs.with_a_doer(body) == body.replace('| I | C | A |', '| I | C | A/R |')
+
+
+def test_the_corrections_are_not_listed_for_the_board():
+    sections = bs.split(paper('ar'))
+    notes = ('\n\n---\n\n**ملاحظات التعديل الجوهرية:**\n\n'
+             '- المؤشر 1: صُحِّح إلى أقل من 5%.')
+    out = bs.aligned(sections, sections['vision'] + notes + '\n\n'
+                     + sections['kpis'] + notes, 'ar')
+    assert out == sections

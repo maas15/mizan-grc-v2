@@ -45,7 +45,7 @@ def prompt(content: str, doc_type: str, domain: str, sector: str, org_name: str,
             'لغة الوثيقة، ملاءمتها لمتخذ القرار، واقعية التنفيذ، قابلية المؤشرات '
             'للقياس، صحة الربط بالأطر، الاكتمال، سلامة الجداول. ما لا ينطبق على هذا '
             'النوع من الوثائق فاحذفه من الأبعاد ولا تخصم بسببه. كل ملاحظة تسمّي القسم '
-            'وما فيه تحديداً والتعديل المقترح، ولا تذكر ملاحظة لا يسندها النص. اكتب أهم عشر ملاحظات على '
+            'وما فيه تحديداً والتعديل المقترح، ولا تذكر ملاحظة لا يسندها النص، ولا ملاحظة عن رموز التنسيق مثل الشرطات الفاصلة في الجداول، فالقارئ لا يراها. اكتب أهم عشر ملاحظات على '
             'الأكثر، كل منها في جملتين، وضع الاقتباس بين «» لا بين علامتي ".\n'
             + ('' if whole else 'النص مقتطع لطوله، فلا تحكم على الاكتمال.\n')
             + 'أجب بصيغة JSON فقط، بقيم نصية عربية، والملخص جملتان:\n' + shape
@@ -59,7 +59,7 @@ def prompt(content: str, doc_type: str, domain: str, sector: str, org_name: str,
         'frameworks, completeness, table integrity. Leave out a dimension that does '
         'not apply to this kind of document and take nothing off for it. Every issue '
         'names the section, what exactly is wrong in it and the change to make; '
-        'raise none that the text does not support. Give the ten most important '
+        'raise none that the text does not support, and none about formatting marks such as the dashes under a table header, which the reader never sees. Give the ten most important '
         'at most, two sentences each, and quote with \' and not with ".\n'
         + ('' if whole else 'The text is cut for length: do not judge completeness.\n')
         + 'Return JSON only, the summary in two sentences:\n' + shape
