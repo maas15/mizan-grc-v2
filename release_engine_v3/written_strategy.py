@@ -347,6 +347,52 @@ def _numbered(lines: List[str]) -> List[str]:
     return out
 
 
+_REST = re.compile(r'^\s*(?:استكمال|إكمال|متابعة|Complet(?:e|ing|ion of)|Finish(?:ing)?)\s+', re.I)
+_BEGUN = re.compile(r'^\s*(?:بدء|البدء في|الشروع في|Begin(?:ning)?|Start(?:ing)?)\s+', re.I)
+
+
+def one_work(sections: Dict[str, str]) -> Dict[str, str]:
+    """«بدء بناء النظام» 5-12 and «استكمال النظام» 5-14 for the same gap is one
+    row from the first month to the last, in the phase it begins in."""
+    before, phases = _phases(sections.get('roadmap') or '')
+    open_: Dict[str, tuple] = {}
+    moved = False
+    for p, lines in enumerate(phases):
+        for line in list(lines):
+            cells = split_row(line) if line.lstrip().startswith('|') else []
+            months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+            gaps = set(_GAP_NO.findall(cells[1])) if months else set()
+            if len(gaps) != 1 or not cells[0].strip().isdigit():
+                continue
+            gap, (first, last) = gaps.pop(), map(int, months.groups())
+            was = open_.get(gap)
+            if not was or not _REST.match(cells[1]) or was[0] == p \
+                    or not was[2] <= first <= was[3] + 1:
+                if not _REST.match(cells[1]):
+                    open_.setdefault(gap, (p, line, first, last))
+                continue
+            q, old, start, end = was
+            a = [c.strip() for c in split_row(old)]
+            # what was left for a later phase is in this row now
+            a[1] = re.sub(r'[،,]?\s*(?:تمهيداً|في انتظار|pending|ahead of)[^،,.؛]*$', '',
+                          _BEGUN.sub('', a[1])).strip()
+            ar = re.search('[\u0600-\u06ff]', a[1])
+            a[3] = re.sub(r'\s*\([^()]*\)', '', a[3]).strip()
+            when = _MONTHS.search(a[3])
+            a[3] = a[3][:when.start()] + f'{start}-{max(end, last)}'
+            a[4] = ('، ' if ar else ', ').join(
+                dict.fromkeys((a[4], cells[4].strip())))
+            row = '| ' + ' | '.join(a) + ' |'
+            phases[q][phases[q].index(old)] = row
+            lines.remove(line)
+            open_[gap] = (q, row, start, max(end, last))
+            moved = True
+    if not moved:
+        return sections
+    return dict(sections, roadmap=before + ''.join(
+        '\n'.join(_numbered(lines)) for lines in phases))
+
+
 def one_row(sections: Dict[str, str]) -> Dict[str, str]:
     """Work of one gap with the same months in two phases becomes one row.
 
@@ -629,7 +675,10 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
         ready = ends.get(tuple(map(int, waits.groups())), 0) if waits else 0
         if first <= ready < 24:
             first, last = ready + 1, min(24, ready + 1 + last - first)
-            phase = max([phase] + [p for p, m in begins.items() if m <= first])
+        # in the phase that is running by then, whatever number it was given
+        order = [begins.get(p, 0) for p in range(1, len(heads) + 1)]
+        if all(order) and order == sorted(set(order)):
+            phase = max([1] + [p for p, m in begins.items() if m <= first])
         seen.add(number)
         new.setdefault(phase, []).append(
             [names[number - 1], cells[2],
