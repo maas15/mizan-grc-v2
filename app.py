@@ -93843,6 +93843,16 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
             got = _bs.split(again).get(key)
             if got and key not in _bs.problems(dict(sections, **{key: got}), lang):
                 sections[key] = got
+        if not _bs.problems(sections, lang):
+            # one more reading, of the parts that must agree with each other;
+            # the paper is complete already, so a failure here costs nothing
+            try:
+                again, _done = _generate_document(
+                    _bs.align_prompt(sections, lang), lang, 'strategy')
+                sections = _bs.aligned(sections, again, lang)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[BOARD] not aligned: {exc}', flush=True)
+            sections['kpis'] = _bs.with_a_doer(sections['kpis'])
     except (ProviderTimeoutError, RuntimeError) as exc:
         print(f'[BOARD] generation failed: {exc}', flush=True)
         return jsonify({'success': False, 'error': str(exc)}), 503

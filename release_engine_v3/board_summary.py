@@ -284,3 +284,57 @@ def section_prompt(base: str, number: int, why: str, lang: str) -> str:
                 f'لم تصلح إجابة سابقة له ({why}).')
     return (f'{base}\n\nNOW: write only section {number}, complete with its '
             f'heading and tables. An earlier answer could not be used ({why}).')
+
+
+def align_prompt(sections: Dict[str, str], lang: str) -> str:
+    """Ask for sections 1 and 5 again, in agreement with the roadmap.
+
+    The paper is written from top to bottom: the objectives promise a month and
+    a target before the roadmap and the dashboard exist, and the rule against
+    it in the first prompt was not enough."""
+    paper = '\n\n'.join(sections[k] for k in ('vision', 'roadmap', 'kpis'))
+    if lang_of(lang) == 'ar':
+        return f"""هذه ثلاثة أقسام من ملخص مجلس الإدارة نفسه:
+
+{paper}
+
+راجعها معاً، ثم أعد كتابة القسمين 1 و5 كاملين بعناوينهما وجداولهما وأرقامهما ولغتهما، ولا تكتب القسم 4 ولا شرحاً لما غيّرته. غيّر ما يتعارض وحده:
+- الخارطة هي المرجع في المواعيد: الإطار الزمني لكل هدف هو الشهر الذي ينتهي فيه عمله في الخارطة.
+- إن حدد هدف مستهدفاً لشهر، فاللوحة تحمل المستهدف نفسه للشهر نفسه: ما مستهدفه 95% في الشهر 12 يُكتب 95% في عمود 12 شهراً، ولا يقل عنه في عمود 24 شهراً.
+- الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس.
+- كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل."""
+    return f"""These are three sections of one board summary:
+
+{paper}
+
+Read them together, then write sections 1 and 5 again, complete with their headings, numbers and tables and in the same language. Do not write section 4 or explain what you changed. Change only what conflicts:
+- The roadmap decides the dates: the timeframe of an objective is the month its work ends in the roadmap.
+- When an objective sets a target for a month, the dashboard has the same target for that month: 95% by month 12 is 95% in the 12-month column, and no less in the 24-month column.
+- The current state is a figure only where the sections above say it was measured.
+- Every row of the RACI table has exactly one A and at least one R."""
+
+
+def aligned(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]:
+    """``sections`` with the rewritten ones that are usable."""
+    got = split(answer)
+    out = dict(sections)
+    for key in ('vision', 'kpis'):
+        if got.get(key) and key not in problems(
+                dict(out, **{key: got[key]}), lang):
+            out[key] = got[key]
+    return out
+
+
+def with_a_doer(body: str) -> str:
+    """A RACI row with nobody responsible: whoever is accountable does it."""
+    out = []
+    for line in str(body or '').split('\n'):
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        marks = [c.upper() for c in cells[1:]]
+        if (line.strip().startswith('|') and len(marks) > 2
+                and all(m in ('A', 'R', 'C', 'I') for m in marks)
+                and marks.count('A') == 1 and 'R' not in marks):
+            cells[1 + marks.index('A')] = 'A/R'
+            line = '| ' + ' | '.join(cells) + ' |'
+        out.append(line)
+    return '\n'.join(out)
