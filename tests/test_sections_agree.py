@@ -189,3 +189,21 @@ def test_the_board_paper_stands_on_its_own():
     # the privacy role does not lead the data programme
     assert 'CDO' in gd.lead_rule('data', 'ar') and 'CDO' in gd.lead_rule('data', 'en')
     assert gd.lead_rule('cyber', 'ar') == ''
+
+
+def test_work_waits_for_what_it_is_built_on():
+    gaps = gd.parse(json.dumps([
+        _gap('خطة استمرارية لخط التعبئة', months='4-8', after=2),
+        _gap('تحليل الأثر على الأعمال', months='3-6', after=0),
+        _gap('اختبار خطة الاستمرارية', months='7-9', after='1'),
+        _gap('برنامج تدريب العاملين', months='2-5'),
+        _gap('جدول التدقيق الداخلي', months='8-12', after=9)]))
+    assert [g['months'] for g in gaps] == ['7-11', '3-6', '12-14', '2-5', '8-12']
+    # two gaps that name each other: an end is reached, inside the 24 months
+    loop = gd.parse(json.dumps([
+        _gap('الفجوة الأولى هنا', months='1-3', after=2),
+        _gap('الفجوة الثانية هنا', months='2-4', after=1),
+        _gap('الفجوة الثالثة هنا', months='5-6', after=3)]))
+    for gap in loop:
+        first, last = map(int, gap['months'].split('-'))
+        assert 1 <= first <= last <= 24

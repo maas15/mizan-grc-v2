@@ -1547,11 +1547,14 @@ var data={domain:fd.get('domain'),language:fd.get('language'),org_name:fd.get('o
 try{ window._currentSelectedFrameworks = (data.frameworks||[]).slice(); }catch(_e){}
 if(data.additional_tech)data.technologies.push(data.additional_tech);
 
+/* Internal family names leave the text; its lines, table bars and ordinary
+   words (DLP, CSIRT, classification) stay. The review, the print-out, the
+   chat and the TXT file all read what this returns. */
 function _sanitizePreviewVisible(text){
   var s = String(text == null ? '' : text);
-  s = s.replace(/\s*family:[a-z][a-z0-9_]{1,48}\b/gi, ' ');
-  s = s.replace(/\b(?:governance_ciso|governance_committee|ciso_governance|soc_siem|iam_pam_mfa|csirt|vulnerability_management|data_classification|encryption_key_management|dlp|backup_dr_resilience|awareness_training|sensitive_data|privacy_pdpl|master_data_management|data_lineage|classification)\b/gi, ' ');
-  return s.replace(/\s{2,}/g, ' ').replace(/[ |,;]{2,}/g, ' ').trim();
+  s = s.replace(/[ \t]*family:[a-z][a-z0-9_]{1,48}\b/gi, ' ');
+  s = s.replace(/\b(?:governance_ciso|governance_committee|ciso_governance|soc_siem|iam_pam_mfa|vulnerability_management|data_classification|encryption_key_management|backup_dr_resilience|awareness_training|sensitive_data|privacy_pdpl|master_data_management|data_lineage)\b/gi, ' ');
+  return s.replace(/([^\s])[ \t]{2,}/g, '$1 ').trim();
 }
 function _coercePreviewSection(val){
   if(val == null) return '';
