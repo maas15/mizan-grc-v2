@@ -236,8 +236,8 @@ def policy_prompt(name, framework, framework_label, domain, lang):
 ## 2. الغرض والأهداف (جدول: # / الهدف / مقياس النجاح / المستهدف / مرجع الإطار)
 ## 3. النطاق (ما يدخل وما لا يدخل)
 ## 4. بنود السياسة (من 4 إلى 6 محاور خاصة بالموضوع، ولكل محور عنوان فرعي و3 إلى 4 بنود ملزمة وقابلة للتحقق، لكل بند رقم مثل 4.1.1 وينتهي بمرجع الإطار بين قوسين هلاليين لا مربعين)
-## 5. الأدوار والمسؤوليات (جدول RACI: النشاط ثم الأدوار، وتحته سطر يشرح الحروف؛ محاسب واحد A لكل نشاط)
-## 6. دليل التطبيق (جدول: # / المتطلب / الخطوات العملية / المسؤول / الدليل المطلوب / المدة)
+## 5. الأدوار والمسؤوليات (جدول RACI: النشاط ثم الأدوار، وتحته سطر يشرح الحروف؛ محاسب واحد A لكل نشاط، ومن يعتمد شيئاً هنا هو من يعتمده في الأقسام 4 و6 و10 و12)
+## 6. دليل التطبيق (جدول: # / المتطلب / الخطوات العملية / المسؤول / الدليل المطلوب / المدة؛ وكل عمل ينتهي ضمن موعد هدفه في القسم 2)
 ## 7. مؤشرات الأداء (جدول: # / المؤشر / صيغة الاحتساب / المستهدف / مصدر البيانات / التكرار / المالك)
 ## 8. تقييم النضج المستهدف (جدول: البُعد / المستوى المستهدف / ما يثبت بلوغه / طريقة قياس الوضع الحالي)
 ## 9. الامتثال (جدول: مرجع الإطار / المتطلب / طريقة التحقق / المسؤول) ثم المخالفات وإجراءاتها (جدول: الدرجة / الوصف / الإجراء / جهة التصعيد)
@@ -256,8 +256,8 @@ Sections:
 ## 2. Purpose and Objectives (table: # / Objective / Success metric / Target / Framework reference)
 ## 3. Scope (in scope, out of scope)
 ## 4. Policy Statements (4 to 6 themes specific to the subject, each a sub-heading with 3 to 4 binding, verifiable statements numbered like 4.1.1 and ending with the framework reference in round parentheses, never square brackets)
-## 5. Roles and Responsibilities (RACI table: activity then roles, with one line below explaining the letters; exactly one A per activity)
-## 6. Implementation Guide (table: # / Requirement / Practical steps / Owner / Evidence / Duration)
+## 5. Roles and Responsibilities (RACI table: activity then roles, with one line below explaining the letters; exactly one A per activity, and whoever approves something here approves it in sections 4, 6, 10 and 12 too)
+## 6. Implementation Guide (table: # / Requirement / Practical steps / Owner / Evidence / Duration; all work ends within the date of its objective in section 2)
 ## 7. Performance Indicators (table: # / Indicator / Formula / Target / Data source / Frequency / Owner)
 ## 8. Target Maturity (table: Dimension / Target level / What proves it / How the current state is measured)
 ## 9. Compliance (table: Framework reference / Requirement / Verification / Owner) then violations (table: Severity / Description / Action / Escalation)
@@ -288,7 +288,7 @@ def procedure_prompt(name, description, framework, framework_label, domain, lang
 ## 7. الحالات الاستثنائية والتصعيد (جدول: الحالة / الإجراء / جهة التصعيد / المهلة)
 ## 8. السجلات والأدلة (جدول: السجل / المحتوى / مكان الحفظ / مدة الاحتفاظ)
 ## 9. النموذج المستخدم (جدول: الحقل / الشرح، لحقول النموذج التي يحتاجها هذا الإجراء)
-## 10. قياس الإجراء ومراجعته (جدول مؤشرات: المؤشر / الصيغة / المستهدف / التكرار، ثم سطر عن المراجعة)
+## 10. قياس الإجراء ومراجعته (جدول مؤشرات: المؤشر / الصيغة / المستهدف / التكرار، ومهلها هي مهل القسم 5 نفسها، ثم سطر عن المراجعة)
 {_RULES_AR}'''
     extra = f'\nWhat the procedure covers: {desc}' if desc else ''
     return f'''You are an operations and governance specialist. Write an operating procedure titled "{title}" in the {domain} domain that a member of staff can carry out step by step without further explanation, in Markdown. Do not write policy statements.{extra}
@@ -306,7 +306,7 @@ Sections:
 ## 7. Exceptions and Escalation (table: Case / Action / Escalate to / Deadline)
 ## 8. Records and Evidence (table: Record / Content / Where kept / Retention)
 ## 9. Form (table: Field / Explanation, for the fields this procedure needs)
-## 10. Measuring and Reviewing (indicator table: Indicator / Formula / Target / Frequency, then one line on review)
+## 10. Measuring and Reviewing (indicator table: Indicator / Formula / Target / Frequency, with the same deadlines as section 5, then one line on review)
 {_RULES_EN}'''
 
 
@@ -357,8 +357,8 @@ def audit_prompt(topic, scope, framework, framework_label, domain, document, lan
 ## 2. النطاق والمنهجية
 ## 3. معايير التدقيق والاختبارات (جدول من 8 إلى 12 صفاً: # / مرجع الإطار / المتطلب / خطوة الاختبار / الدليل المطلوب / مؤشر عدم الاستيفاء). ما يُقاس كمياً فمؤشره عتبة رقمية مقترحة، مثل نسبة من العينة
 ## 4. الفجوات المحتملة وأثرها (جدول: # / الفجوة المحتملة / رقم الاختبار في القسم 3 / الخطورة إن ثبتت / الأثر / التوصية)، والخطورة منسجمة مع الأثر المذكور
-## 5. قائمة طلب الأدلة (جدول: الدليل / الجهة المالكة / الصيغة / المهلة)
-## 6. خطة تنفيذ التدقيق (جدول: المرحلة / النشاط / المسؤول / المدة / المخرج)
+## 5. قائمة طلب الأدلة (جدول: الدليل / الجهة المالكة / الصيغة / المهلة؛ والمهلة قبل بدء مرحلة مراجعة الوثائق في القسم 6)
+## 6. خطة تنفيذ التدقيق (جدول: المرحلة / النشاط / المسؤول / المدة / المخرج؛ دون سطر لمجموع المدد)
 ## 7. احتساب درجة الامتثال وصياغة الرأي (طريقة حساب واحدة: إما اختبارات متساوية الوزن وإما أوزان مكتوبة لكل اختبار مع معادلتها، وجدول: الدرجة / الوصف / الرأي)
 {_RULES_AR}'''
     head = (f'You are a certified internal auditor in governance, risk and compliance. Subject: {topic}. Domain: {domain}.\n'
@@ -390,8 +390,8 @@ Sections:
 ## 2. Scope and Methodology
 ## 3. Audit Criteria and Tests (table of 8 to 12 rows: # / Framework reference / Requirement / Test step / Evidence needed / Sign of non-fulfilment). Where it can be measured the sign is a proposed threshold in figures, such as a share of the sample
 ## 4. Potential Gaps and Impact (table: # / Potential gap / Test number in section 3 / Severity if confirmed / Impact / Recommendation)
-## 5. Evidence Request List (table: Evidence / Owner / Format / Deadline)
-## 6. Audit Work Plan (table: Phase / Activity / Owner / Duration / Output)
+## 5. Evidence Request List (table: Evidence / Owner / Format / Deadline; due before the document review phase of section 6 begins)
+## 6. Audit Work Plan (table: Phase / Activity / Owner / Duration / Output; no line with the total duration)
 ## 7. Scoring and Opinion (one method of calculation: either tests of equal weight or a stated weight for each test with its formula, and table: Score / Description / Opinion)
 {_RULES_EN}'''
 
@@ -462,7 +462,51 @@ def cut_to_whole(text):
     return '\n'.join(lines)
 
 
-def join_continuation(written, more):
+_NAMED = re.compile(
+    r'\W*(?:الركيزة|Pillar)\s*#?\s*(?:\d+|(?:الأولى|الثانية|الثالثة|الرابعة'
+    r'|الخامسة|السادسة|one|two|three|four|five|six)\b)', re.I)
+
+
+def once(text):
+    """``text`` without the parts it has twice.
+
+    A model that goes on with a long answer, or loses its place in one, starts
+    again: a strategy had its four pillars, and then the same four in other
+    words. A part is what stands under a level-two or level-three heading with
+    a number in it. The first one stays, unless the answer stopped inside it
+    and the second has more rows.
+    """
+    parts, code = [(0, None, [])], False
+    for line in str(text or '').split('\n'):
+        code ^= line.lstrip().startswith('```')
+        head = None if code else re.match(r'(#{2,3})(?!#)\s*(.+)', line)
+        if head:
+            level, name = len(head.group(1)), head.group(2)
+            known = _NAMED.match(name)
+            numbered = known or re.search(r'\d', name)
+            # a heading without a number stays with the part it stands under
+            if numbered or level < parts[-1][0]:
+                key = re.sub(r'[\W_]+', ' ', known.group() if known else name)
+                parts.append((level, key.strip().lower() if numbered else None, []))
+        parts[-1][2].append(line)
+
+    def rows(lines):
+        return sum(1 for x in lines if x.lstrip().startswith('|'))
+    seen, out, stopped = {}, [], None
+    for _level, key, lines in parts:
+        if key is None or key not in seen:
+            if key is not None:
+                seen[key] = len(out)
+            out.append(lines)
+            continue
+        if stopped is None:
+            stopped = max(seen.values())
+        if seen[key] == stopped and rows(lines) > rows(out[stopped]):
+            out[stopped] = lines
+    return '\n'.join('\n'.join(x) for x in out if x)
+
+
+def _joined(written, more):
     more = str(more or '').strip('\n')
     more = re.sub(r'^\s*```(?:markdown|md)?[ \t]*\n', '', more)
     first = more.lstrip().split('\n', 1)[0].strip()
@@ -484,6 +528,11 @@ def join_continuation(written, more):
     if first.startswith('#') and first == last_head:
         more = more.lstrip().split('\n', 1)[1] if '\n' in more.lstrip() else ''
     return written.rstrip() + '\n\n' + more.lstrip('\n')
+
+
+def join_continuation(written, more):
+    """The two halves of an answer that stopped, without what both have."""
+    return once(_joined(written, more))
 
 
 _REVIEW = {

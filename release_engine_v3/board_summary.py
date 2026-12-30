@@ -86,7 +86,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - لا خطوات تقنية ولا أسماء منتجات.
 - سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
 - المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
-- في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل.
+- في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل. ومن ينفذ العمل فيها هو نفسه مالكه التنفيذي في الخارطة.
 - موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
 - {how}
 
@@ -174,7 +174,7 @@ Rules:
 - No technical steps and no product names.
 - Name a gap in words, never by its number: the board does not see the table of gaps above.
 - The same indicator has the same target for the same month in the objectives, the dashboard and the roadmap.
-- Every row of the RACI table has exactly one A and at least one R.
+- Every row of the RACI table has exactly one A and at least one R, and the one who does the work there is its executive owner in the roadmap.
 - One date for the same work in every section. Give no work to a role before the month it is appointed; name who carries it until then.
 - {how}
 

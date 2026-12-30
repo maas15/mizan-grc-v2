@@ -155,3 +155,79 @@ def test_a_reference_is_written_as_the_files_print_it(app_module):
     assert 'هلاليين' in policy_prompt('P', 'PDPL', 'PDPL', 'X', 'ar')
     clause = 'Data is kept as long as needed. (PDPL — Purpose)'
     assert app_module._prepare_final_render_text(clause, 'en') == clause
+
+
+NOTES = """PART 1
+- Approval of the schedule: 3 Committee; 9 CDO -> CONFLICT
+- Training {3 months; month 5} -> CONFLICT
+PART 2
+JSON
+"""
+
+
+def test_the_corrections_are_read_after_the_notes():
+    n = line_of(POLICY, '| Approve')
+    text, done = ag.corrected(POLICY, NOTES + answer(
+        (n, '| Approve the retention schedule | C | C | A | R |')))
+    assert done == [n]
+
+
+def test_a_row_of_roles_with_a_dash_is_still_a_row_of_roles():
+    row = '| مفاوضة المورد | A | R | — | C |'
+    good = '| مفاوضة المورد | A | C | R | — |'
+    assert ag.corrected(row, answer((1, good)))[1] == [1]
+    for bad in ('| مفاوضة المورد | A | A | R | — |', '| إدارة العقد | A | C | R | — |',
+                '| مفاوضة المورد | A | C | المدير | — |',
+                '| مفاوضة المورد | A | R | R/C | C |'):
+        assert ag.corrected(row, answer((1, bad)))[1] == []
+
+
+def test_a_word_in_a_third_script_is_not_brought_in():
+    line = '- يُراجَع الجدول كل سنة من لجنة حوكمة البيانات'
+    assert ag.corrected(line, answer((1, line.replace('لجنة', 'лجنة'))))[1] == []
+
+
+@pytest.mark.parametrize('lang', ['ar', 'en'])
+def test_the_places_are_compared_before_anything_is_corrected(lang):
+    """Asked for the corrections alone, the model named none of the three
+    conflicts of a policy; with its notes first it named them all."""
+    text = ag.prompt(POLICY, lang)
+    notes, fixes = (text.index(x) for x in (
+        ('الجزء 1', 'الجزء 2') if lang == 'ar' else ('PART 1', 'PART 2')))
+    assert notes < fixes < text.index('"line"')
+
+
+def test_the_model_is_not_told_to_begin_with_the_document(app_module, monkeypatch):
+    seen = {}
+
+    def provider(system, prompt, language='en'):
+        seen['system'] = system
+        return NOTES + '[{"line": 1, "new": "x"}]'
+    monkeypatch.setattr(app_module, 'get_ai_provider', lambda *a: 'openai')
+    monkeypatch.setattr(app_module, '_generate_openai', provider)
+    monkeypatch.setattr(app_module, 'clean_ai_response', lambda x: 'cleaned')
+    said = app_module.generate_ai_content('x', 'en', content_type='agreement')
+    assert said.startswith('PART 1')
+    assert 'OUTPUT DISCIPLINE' not in seen['system']
+    assert 'MARKDOWN TABLE' not in seen['system']
+    assert app_module.generate_ai_content('x', 'en', content_type='policy') == 'cleaned'
+    assert 'OUTPUT DISCIPLINE' in seen['system']
+
+
+def test_the_reading_asks_as_notes_and_not_as_a_document(app_module, monkeypatch):
+    kinds = []
+
+    def model(prompt, lang='en', *a, content_type=None, **k):
+        kinds.append(content_type)
+        return '[]'
+    monkeypatch.setattr(app_module, 'generate_ai_content', model)
+    app_module._agreeing(POLICY * 5, 'PDPL', 'en', 'policy')
+    assert kinds == ['agreement']
+
+
+def test_the_audit_file_asks_for_evidence_before_it_is_reviewed():
+    from release_engine_v3.document_prompts import audit_prompt
+    ar = audit_prompt('x', 'full', 'ISO 22000', 'ISO 22000', 'y', '', 'ar')
+    en = audit_prompt('x', 'full', 'ISO 22000', 'ISO 22000', 'y', '', 'en')
+    assert 'والمهلة قبل بدء مرحلة مراجعة الوثائق' in ar and 'دون سطر لمجموع المدد' in ar
+    assert 'due before the document review phase' in en
