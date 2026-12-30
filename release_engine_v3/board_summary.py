@@ -355,3 +355,22 @@ def with_a_doer(body: str) -> str:
             line = '| ' + ' | '.join(cells) + ' |'
         out.append(line)
     return '\n'.join(out)
+
+
+_WEEKS = ((14, r'أسبوع(?:ين|ان)', 'أسبوعان'), (14, r'two weeks', 'two weeks'),
+          (7, r'(?<!\S)أسبوع(?!\S)', 'أسبوع'), (7, r'(?:one|a) week', 'one week'))
+
+
+def as_told(sections: Dict[str, str], challenges: object) -> Dict[str, str]:
+    """«أسبوعين» of the user came back as «14 يوم عمل», which is nearly three
+    weeks: a period of whole weeks is given in the user's own word."""
+    said, out = str(challenges or ''), dict(sections)
+    for days, word, name in _WEEKS:
+        if not re.search(word, said, re.I) or re.search(rf'(?<!\d){days}(?!\d)', said):
+            continue
+        # with or without the user's word after it in brackets
+        wrong = re.compile(
+            rf'(?<!\d){days}\s*(?:(?:يوم|أيام)\s*عمل|(?:working|business) days)'
+            rf'(?:\s*\((?:{word})\))?', re.I)
+        out = {k: wrong.sub(name, v) for k, v in out.items()}
+    return out

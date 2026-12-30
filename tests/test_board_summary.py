@@ -147,3 +147,12 @@ def test_the_corrections_are_not_listed_for_the_board():
     out = bs.aligned(sections, sections['vision'] + notes + '\n\n'
                      + sections['kpis'] + notes, 'ar')
     assert out == sections
+
+
+def test_a_period_of_weeks_keeps_the_words_of_the_user():
+    told = 'والتقارير المرفوعة للمجلس تتأخر أسبوعين'
+    body = {'kpis': '| الدورة | 14 يوم عمل (أسبوعان) | 3 أيام عمل |\n| ب | 14 يوم عمل |'}
+    assert bs.as_told(body, told) == {
+        'kpis': '| الدورة | أسبوعان | 3 أيام عمل |\n| ب | أسبوعان |'}
+    assert bs.as_told(body, 'تتأخر 14 يوم عمل') == body
+    assert bs.as_told(body, None) == body

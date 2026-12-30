@@ -93744,12 +93744,17 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-{lang}] confidence not graded: {exc}', flush=True)
     keep = {k: sections[k] for k in _ws.ORDER}
-    # asked beside the matrix below, so it adds no waiting of its own
-    pool = ThreadPoolExecutor(max_workers=1)
-    unscheduled = pool.submit(_in_this_context(lambda ask: _generate_document(
-        ask, lang, 'strategy', user_id=user_id, rounds=1)[0]),
-        _ws.schedule_prompt(keep, lang))
-    pool.shutdown(wait=False)
+    # before the matrix, which links each gap to the initiatives it finds
+    _strategy_heartbeat_begin_ai_call(section='strategy')
+    try:
+        keep = _ws.one_row(keep)
+        keep = _ws.schedule(keep, _generate_document(
+            _ws.schedule_prompt(keep, lang), lang, 'strategy',
+            user_id=user_id, rounds=1)[0], lang)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-{lang}] initiatives not scheduled: {exc!r}', flush=True)
+    finally:
+        _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
     if lang == 'ar' and frameworks:
         _strategy_heartbeat_begin_ai_call(section='strategy')
         try:
@@ -93773,13 +93778,6 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             print(f'[STRATEGY-ar] no traceability matrix: {exc}', flush=True)
         finally:
             _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
-    _strategy_heartbeat_begin_ai_call(section='strategy')
-    try:
-        keep = _ws.schedule(keep, unscheduled.result(timeout=240), lang)
-    except Exception as exc:  # noqa: BLE001
-        print(f'[STRATEGY-{lang}] initiatives not scheduled: {exc!r}', flush=True)
-    finally:
-        _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
     try:
         keep = _ws.link_pillars(_ws.fit_phases(keep))
     except Exception as exc:  # noqa: BLE001
@@ -93903,6 +93901,7 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
             except Exception as exc:  # noqa: BLE001
                 print(f'[BOARD] not aligned: {exc}', flush=True)
             sections['kpis'] = _bs.with_a_doer(sections['kpis'])
+            sections = _bs.as_told(sections, data.get('challenges'))
     except (ProviderTimeoutError, RuntimeError) as exc:
         print(f'[BOARD] generation failed: {exc}', flush=True)
         return jsonify({'success': False, 'error': str(exc)}), 503
