@@ -103,7 +103,8 @@ def test_it_is_saved_in_the_language_of_the_page(client, monkeypatch, lang):
         'frameworks': ['PDPL (Personal Data Protection Law)'],
         'generation_mode': 'drafting', 'challenges': 'c'}).get_json()
     assert reply['success'], reply
-    assert len(asked) == 2
+    # the paper, its missing section, and the reading that makes them agree
+    assert len(asked) == 3
     assert reply['strategy_id']
     titles = [s['title'] for s in reply['content_json']['sections']]
     assert titles == [f'{n}. {h}' for n, h in enumerate(bs.HEADINGS[lang], 1)]
@@ -116,3 +117,24 @@ def test_it_is_saved_in_the_language_of_the_page(client, monkeypatch, lang):
             'ملخص مجلس الإدارة' if lang == 'ar' else 'Board Executive Summary')
         assert json.loads(row['sections_json'])['_contract_meta']['board']
         assert module._written_strategy_sections(row)
+
+
+def test_the_objectives_and_the_dashboard_follow_the_roadmap():
+    for lang in ('ar', 'en'):
+        sections = bs.split(paper(lang))
+        ask = bs.align_prompt(sections, lang)
+        assert all(sections[k] in ask for k in ('vision', 'roadmap', 'kpis'))
+        assert sections['confidence'] not in ask
+        new = {k: v.replace('1 |', '1 x |') for k, v in sections.items()}
+        answer = '\n\n'.join((new['vision'], new['kpis']))
+        out = bs.aligned(sections, answer, lang)
+        assert out['vision'] == new['vision'] and out['kpis'] == new['kpis']
+        assert out['roadmap'] == sections['roadmap']
+        # an unusable answer changes nothing
+        assert bs.aligned(sections, 'no', lang) == sections
+
+
+def test_every_raci_row_has_somebody_who_does_the_work():
+    body = ('| مسار | مجلس | إدارة | قائد |\n|---|---|---|---|\n'
+            '| الكتالوج | I | C | A |\n| الميثاق | A | R | C |')
+    assert bs.with_a_doer(body) == body.replace('| I | C | A |', '| I | C | A/R |')

@@ -18,7 +18,7 @@ from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash, abort, Response, g
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash, abort, Response, g, has_request_context
 
 from dotenv import load_dotenv
 from runtime_release import backend_release
@@ -2541,6 +2541,8 @@ TOKEN_LIMIT_DEFAULT = 500000
 
 # True while a document whose generation began within the quota is written.
 _WITHIN_QUOTA = contextvars.ContextVar('within_quota', default=False)
+# The domain the user generates in, for a task that has no request of its own.
+_ASKED_DOMAIN = contextvars.ContextVar('asked_domain', default='')
 
 
 def _finish_what_was_started(task):
@@ -2551,9 +2553,13 @@ def _finish_what_was_started(task):
     def run(task_id, user_id, *args, **kwargs):
         with app.app_context():
             token = _WITHIN_QUOTA.set(bool(check_token_quota(user_id)[0]))
+        asked = _ASKED_DOMAIN.set(next(
+            (a['domain'] for a in (*args, *kwargs.values())
+             if isinstance(a, dict) and a.get('domain')), ''))
         try:
             return task(task_id, user_id, *args, **kwargs)
         finally:
+            _ASKED_DOMAIN.reset(asked)
             _WITHIN_QUOTA.reset(token)
     return run
 
@@ -16197,6 +16203,25 @@ _JSON_ANSWER = re.compile(r'^\s*(?:```(?:json)?\s*)?(?:\{\s*["}]|\[\s*[\[{\]"])'
 _JSON_CONTENT = frozenset({'review', 'gap_diagnosis', 'diagnostic'})
 
 
+def _chosen_domain():
+    """The domain chosen on the page, as ``(stated, English name)``.
+
+    It was guessed from the first words of the prompt: a quality strategy that
+    mentioned another field was partly written, and reviewed, by a
+    cybersecurity expert told to write about nothing else."""
+    stated = _ASKED_DOMAIN.get()
+    if not stated and has_request_context():
+        body = request.get_json(silent=True)
+        stated = ((body.get('domain') if isinstance(body, dict) else '')
+                  or request.form.get('domain') or '')
+    if not isinstance(stated, str) or not stated.strip():
+        return False, None
+    try:
+        return True, domain_display_name(normalize_domain_strict(stated), 'en')
+    except DomainResolutionError:
+        return True, None
+
+
 def generate_ai_content(prompt, language='en', task_type='generate', content_type=None):
     """Generate content using the user's preferred AI provider.
     
@@ -16383,10 +16408,14 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         'Global Standards': ['global standards', 'المعايير العالمية', 'iso 27001', 'cobit'],
     }
     prompt_lower = prompt.lower()[:500]
-    for dom, kws in domain_keywords.items():
-        if any(kw in prompt_lower for kw in kws):
-            detected_domain = dom
-            break
+    _stated, _chosen = _chosen_domain()
+    if _stated:
+        detected_domain = None if content_type == 'master' else _chosen
+    else:
+        for dom, kws in domain_keywords.items():
+            if any(kw in prompt_lower for kw in kws):
+                detected_domain = dom
+                break
     
     lang_key = 'ar' if language == 'ar' else 'en'
     
@@ -18379,6 +18408,13 @@ _ACTIVITY_WORDS = {
     'generate_strategy': ('توليد استراتيجية', 'Strategy generated'),
     'inline_edit_document': ('تعديل وثيقة', 'Document edited'),
     'json_sync_insert': ('مزامنة مهام', 'Tasks synchronised'),
+    'manage_quota': ('تعديل الحصة', 'Quota changed'),
+    'pipe_gaps_to_tasks': ('مهام من الفجوات', 'Tasks from the gaps'),
+    'pipe_initiatives_to_tasks': ('مهام من المبادرات', 'Tasks from the initiatives'),
+    'pipe_kpis_to_tasks': ('مهام من المؤشرات', 'Tasks from the indicators'),
+    'pipe_roadmap_to_tasks': ('مهام من خارطة الطريق', 'Tasks from the roadmap'),
+    'reset_tokens': ('تصفير الاستخدام', 'Usage reset'),
+    'set_token_limit': ('تحديد حد الاستخدام', 'Usage limit set'),
     'pipe_risk_to_register': ('نقل خطر إلى السجل', 'Risk moved to the register'),
     'password_reset': ('تغيير كلمة المرور', 'Password changed'),
     'request_approval': ('طلب اعتماد', 'Approval requested'),
@@ -77922,7 +77958,7 @@ def api_modify_policy():
         # Submit to bounded thread pool (max 5 concurrent AI tasks)
         ai_executor.submit(
             _run_policy_revision_task, task_id, session['user_id'], prompt,
-            lang, framework, data.get('policy_id'))
+            lang, framework, data.get('policy_id'), {'domain': domain})
         
         # Return immediately with task_id — client will poll
         return jsonify({
@@ -77937,7 +77973,8 @@ def api_modify_policy():
 
 
 @_finish_what_was_started
-def _run_policy_revision_task(task_id, user_id, prompt, lang, framework, policy_id):
+def _run_policy_revision_task(task_id, user_id, prompt, lang, framework, policy_id,
+                              data=None):
     """Rewrite a policy after its review and save it on the same policy.
 
     The result used to be written over whatever policy or procedure of the
@@ -93843,6 +93880,16 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
             got = _bs.split(again).get(key)
             if got and key not in _bs.problems(dict(sections, **{key: got}), lang):
                 sections[key] = got
+        if not _bs.problems(sections, lang):
+            # one more reading, of the parts that must agree with each other;
+            # the paper is complete already, so a failure here costs nothing
+            try:
+                again, _done = _generate_document(
+                    _bs.align_prompt(sections, lang), lang, 'strategy')
+                sections = _bs.aligned(sections, again, lang)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[BOARD] not aligned: {exc}', flush=True)
+            sections['kpis'] = _bs.with_a_doer(sections['kpis'])
     except (ProviderTimeoutError, RuntimeError) as exc:
         print(f'[BOARD] generation failed: {exc}', flush=True)
         return jsonify({'success': False, 'error': str(exc)}), 503

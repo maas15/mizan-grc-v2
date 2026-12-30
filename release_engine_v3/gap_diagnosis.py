@@ -88,10 +88,11 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
 - months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
+- after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل. اكتب 0 إن لم يحتج.
 - measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف مما تبلغه منظمة بهذا النضج والحجم.
 {structure}
 أعد مصفوفة JSON فقط، بلا أي نص آخر:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "measure": "..."}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "after": 0, "measure": "..."}}]"""
     return f"""Name the gaps of an organisation in {domain} before its strategy is written.
 
 Organisation: {profile.get('org_name')} | Sector: {profile.get('sector')} | Size: {profile.get('size')} | Maturity: {profile.get('maturity_level')} | Structure: {profile.get('org_structure') or none} | Budget: {profile.get('budget') or none}
@@ -111,10 +112,11 @@ Write 5 to 7 gaps:
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
 - months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
+- after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis. Write 0 when it needs none.
 - measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is one that an organisation of this maturity and size can reach.
 {structure}
 Return a JSON array only, with no other text:
-[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "measure": "..."}}]"""
+[{{"name": "...", "description": "...", "priority": "critical|high|medium", "action": "...", "months": "2-5", "after": 0, "measure": "..."}}]"""
 
 
 def parse(answer: Any) -> List[Dict[str, str]]:
@@ -125,8 +127,8 @@ def parse(answer: Any) -> List[Dict[str, str]]:
         items = json.loads(text[start:end + 1]) if 0 <= start < end else []
     except ValueError:
         return []
-    out, seen = [], set()
-    for item in items if isinstance(items, list) else []:
+    out, seen, needs, place = [], set(), {}, {}
+    for number, item in enumerate(items if isinstance(items, list) else [], 1):
         if not isinstance(item, dict):
             continue
         clean = {k: re.sub(r'\s+', ' ', str(item.get(k) or '')).replace(
@@ -153,7 +155,36 @@ def parse(answer: Any) -> List[Dict[str, str]]:
                         r'[:：]\s*\S', measure):
                     gap['measure'] = measure
         out.append(gap)
+        place[number] = gap
+        after = re.match(r'\s*(\d+)\s*$', str(item.get('after') or ''))
+        if after:
+            needs[number] = int(after.group(1))
+    _in_order(place, needs)
     return out[:7] if len(out) >= 3 else []
+
+
+def _in_order(place: Dict[int, Dict[str, str]], needs: Dict[int, int]) -> None:
+    """Move work that needs the output of other work behind it. The model
+    names what a plan is built on and still dates the two side by side."""
+    def span(gap):
+        return [int(x) for x in gap['months'].split('-')]
+
+    for _round in range(len(needs)):
+        moved = False
+        for number, before in needs.items():
+            gap, first = place.get(number), place.get(before)
+            if number == before or not gap or not first or \
+                    'months' not in gap or 'months' not in first:
+                continue
+            start, end = span(gap)
+            ready = span(first)[1]
+            # the last month is kept; two gaps that need each other stop here
+            if start > ready or ready >= 24:
+                continue
+            gap['months'] = f'{ready + 1}-{min(24, end + ready + 1 - start)}'
+            moved = True
+        if not moved:
+            break
 
 
 _NO_STRUCTURE = re.compile(
@@ -254,7 +285,9 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
         'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
         'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.'
-        '\nولكل فجوة مبادرة واحدة على الأقل في الركائز تنفّذ عملها المذكور.\n'
+        '\nولكل فجوة مبادرة واحدة على الأقل في الركائز تنفّذ عملها المذكور. '
+        'ويُكتب كل عمل في صف واحد من خارطة الطريق ولو امتد إلى المرحلة التالية. '
+        'وأول اختبار لخطة أو إجراء يقع ضمن أشهر عمله، وما بعده يُكتب إعادة اختبار.\n'
         + (_MEASURE_AR if measured else '')
         if ar else
         '\nMonths count from the start of the programme, not of a phase: put '
@@ -267,4 +300,7 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         'measurement of the work come after it ends. Give no work to a role '
         'before the month it is appointed; name who carries it until then.'
         '\nEach gap has at least one initiative in the pillars that does the '
-        'work named for it.\n' + (_MEASURE_EN if measured else ''))
+        'work named for it. Each piece of work has one row in the roadmap, even '
+        'when it runs into the next phase. The first test of a plan or procedure '
+        'falls within the months of its own work; a later one is written as a '
+        'repeat test.\n' + (_MEASURE_EN if measured else ''))
