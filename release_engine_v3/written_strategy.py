@@ -217,14 +217,17 @@ def trace_prompt(sections: Dict[str, str], frameworks: Sequence[str],
         parts.append(head + ':\n' + '\n'.join(
             f'{i}. {x}' for i, x in enumerate(items, 1)))
     parts.append(
-        'اكتب سطراً واحداً لكل فجوة بهذه الصيغة، دون أي نص آخر:\n'
-        'رقم الفجوة | رقم المبادرة | رقم المؤشر | رقم الخطر | رقم الإطار | '
-        'موضوع المتطلب في ذلك الإطار\n'
+        'أجب بهذا الجدول وحده، بسطر واحد لكل فجوة، وبالأرقام لا بالأسماء في '
+        'الأعمدة الخمسة الأولى:\n'
+        '| رقم الفجوة | رقم المبادرة | رقم المؤشر | رقم الخطر | رقم الإطار | '
+        'موضوع المتطلب في ذلك الإطار |\n|---|---|---|---|---|---|\n'
         'الموضوع من كلمتين إلى سبع كلمات بالعربية، دون رقم بند أو ضابط. إن لم '
         'يوجد عنصر يخص الفجوة فاكتب 0 مكان رقمه.' if ar else
-        'Write one line per gap in this form and nothing else:\n'
-        'gap no. | initiative no. | indicator no. | risk no. | framework no. | '
-        'subject of the requirement in that framework\n'
+        'Answer with this table only, one row per gap, numbers and not names '
+        'in the first five columns:\n'
+        '| Gap no. | Initiative no. | Indicator no. | Risk no. | Framework no. '
+        '| Subject of the requirement in that framework |\n'
+        '|---|---|---|---|---|---|\n'
         'The subject has two to seven words and no clause or control number. '
         'When nothing in a list belongs to the gap write 0.')
     return '\n\n'.join(parts)
@@ -241,21 +244,29 @@ def trace_section(answer: str, sections: Dict[str, str],
     frameworks = list(frameworks)
 
     def pick(items: Sequence[str], cell: str) -> str:
-        """The names behind «3» or «3، 5»; two at most."""
-        named = [items[int(n) - 1] for n in re.findall(r'\d+', cell)
-                 if 0 < int(n) <= len(items)]
+        """The names behind «3» or «3، 5»; two at most. A name written in
+        place of its number counts too."""
+        cell = cell.lower()
+        named = [x for x in items if len(cell) > 2 and (
+            x.lower() in cell or cell in x.lower())] or [
+                items[int(n) - 1] for n in re.findall(r'\d+', cell)
+                if 0 < int(n) <= len(items)]
         return ('؛ ' if ar else '; ').join(dict.fromkeys(named[:2])) or '—'
 
+    text = str(answer or '').translate(
+        str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    # «1 | 3 | …» comes back from the answer clean-up as «1» and «| 3 | …»
+    text = re.sub(r'(?m)^[ \t]*(\d{1,2})[ \t]*\n\s*\|', r'| \1 |', text)
     rows: Dict[int, List[str]] = {}
-    for line in str(answer or '').translate(
-            str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')).split('\n'):
+    for line in text.split('\n'):
         cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        cells = cells[-6:]  # a counting column in front is dropped
         gap = re.search(r'\d+', cells[0])
-        if len(cells) < 6 or not gap or not all(
-                re.search(r'\d', c) for c in cells[1:4]):
+        if len(cells) < 6 or not gap or not cells[0][:1].isdigit() and \
+                len(cells[0]) > 12:
             continue
         gap = int(gap.group())
-        subject = cells[5].strip(' .،')
+        subject = ' '.join(cells[5].strip(' .،').split()[:12])
         if not 0 < gap <= len(lists['gaps']) or gap in rows or \
                 not 3 <= len(subject) <= 120:
             continue
@@ -287,6 +298,35 @@ def document(sections: Dict[str, str], title: str = '') -> str:
     body = '\n\n'.join(str(sections[k]).strip() for k in (*ORDER, TRACE)
                        if str(sections.get(k) or '').strip())
     return (f'# {title}\n\n' if title else '') + body + '\n'
+
+
+_GUIDE = re.compile(r'^#{3,5}\s[^\n]*(?:دليل|أدلة|إرشادات|guide)', re.I)
+
+
+def overview(text: str, limit: int = 36000) -> str:
+    """The whole strategy in ``limit`` characters: the step-by-step guides go
+    first, then every section gives up its end in proportion. Cutting the
+    text itself loses the roadmap, the indicators and the risks."""
+    text = str(text or '').strip()
+    if len(text) <= limit:
+        return text
+    out: List[str] = []
+    skip = 0
+    for line in text.split('\n'):
+        head = re.match(r'#{1,5}(?=\s)', line)
+        if head and (not skip or len(head.group()) <= skip
+                     or _GUIDE.match(line)):
+            skip = len(head.group()) if _GUIDE.match(line) else 0
+        if not skip:
+            out.append(line)
+    text = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip()
+    if len(text) <= limit:
+        return text
+    parts = re.split(r'(?m)^(?=##\s)', text)
+    share = (limit - 20 * len(parts)) / len(text)
+    return ''.join(
+        p[:int(len(p) * share)].rsplit('\n', 1)[0] + '\n\n[…]\n\n'
+        for p in parts if p.strip()).strip()
 
 
 def is_as_written(sections: Any) -> bool:

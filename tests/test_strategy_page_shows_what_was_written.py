@@ -69,6 +69,33 @@ def test_matrix_needs_every_gap_first_and_most_of_them_at_the_end():
     assert ws.trace_section('تعذر', _sections(), ['NCA ECC'], 'ar', True) == ''
 
 
+def test_matrix_survives_the_answer_clean_up():
+    """The clean-up put the first number of «1 | 3 | …» on its own line, and
+    every matrix was refused after it."""
+    import app
+    rows = ['1 | 1 | 1 | 1 | 2 | تعريف البيانات', '2 | 2 | 2 | 1 | 1 | الموافقة',
+            '3 | 2 | 2 | 0 | 2 | الحفظ']
+    names = ['PDPL', 'NDMO Data Governance Framework']
+    for answer in ('\n'.join(rows),
+                   '\n'.join(f'| {r} |' for r in rows),
+                   ws.trace_prompt(_sections(), names, 'ar').split('\n\n')[-1]
+                   + '\n' + '\n'.join(f'| {r} |' for r in rows)):
+        got = ws.trace_section(
+            app.clean_ai_response(answer), _sections(), names, 'ar')
+        assert got.count('| NDMO Data Governance Framework |') == 2, answer
+        assert '| PDPL | الموافقة | لا مراقبة ليلية | خدمة مراقبة |' in got
+
+
+def test_matrix_accepts_names_in_place_of_numbers():
+    names = ['PDPL', 'ISO 27001', 'NIST CSF 2']
+    answer = ('| 1 | حسابات فردية | 1 | 1 | ISO 27001 | الهويات |\n'
+              '| 2 | 2 | 2 | 1 | PDPL | المراقبة |\n'
+              '| 3 | 0 | 0 | 1 | NIST CSF 2 | الاستعادة |')
+    got = ws.trace_section(answer, _sections(), names, 'ar')
+    assert '| ISO 27001 | الهويات | حسابات مشتركة | حسابات فردية |' in got
+    assert '| NIST CSF 2 | الاستعادة | فشل الاستعادة | — | — |' in got
+
+
 def test_the_name_of_the_framework_is_not_doubled():
     text = '## 1. الرؤية\n\nالالتزام بضوابط الضوابط الأساسية للأمن السيبراني'
     got = ws.split(text, lambda line: 'vision')['vision']

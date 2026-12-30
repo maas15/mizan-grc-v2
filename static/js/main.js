@@ -357,6 +357,11 @@ const Progress = {
             steps_ar: ['تقييم بيئة التهديدات', 'احتساب الاحتمالية والأثر', 'بناء خطة المعالجة', 'إنهاء السجل'],
             timings: [0, 22, 58, 84]
         },
+        handoff: {
+            steps: ['Reading the strategy', 'Sorting stated and inferred facts', 'Writing the work plan', 'Finalising the pack'],
+            steps_ar: ['قراءة الاستراتيجية', 'فرز ما أفادت به المنظمة وما استُنتج', 'كتابة خطة العمل', 'إنهاء الحزمة'],
+            timings: [0, 20, 55, 82]
+        },
         default: {
             steps: ['Analysing requirements', 'Building structure', 'Writing content', 'Quality review', 'Finalising'],
             steps_ar: ['تحليل المتطلبات', 'بناء الهيكل', 'كتابة المحتوى', 'التدقيق والمراجعة', 'الاكتمال'],
@@ -808,9 +813,12 @@ function traceabilityRows(r, ar) {
     const names = {
         org_name: ['المنظمة', 'Organisation'], sector: ['القطاع', 'Sector'],
         maturity: ['النضج', 'Maturity'], size: ['الحجم', 'Size'],
-        technologies: ['التقنيات', 'Technologies'], domain: ['المجال', 'Domain']
+        technologies: ['التقنيات', 'Technologies'], domain: ['المجال', 'Domain'],
+        structure: ['الهيكل', 'Structure'], budget: ['الميزانية', 'Budget'],
+        challenges: ['التحديات', 'Challenges']
     };
     const maturity = {initial: 'ابتدائي', developing: 'تطويري', defined: 'محدد', managed: 'مُدار', optimized: 'محسّن'};
+    const structure = {centralized: 'فريق مركزي', distributed: 'فرق موزعة في الأقسام', hybrid: 'فريق مركزي مع منسقين', outsourced: 'مزود خدمات خارجي', none: 'لا يوجد هيكل محدد'};
     const domains = {
         'cyber security': 'الأمن السيبراني', 'data management': 'إدارة البيانات',
         'artificial intelligence': 'الذكاء الاصطناعي', 'digital transformation': 'التحول الرقمي',
@@ -822,7 +830,7 @@ function traceabilityRows(r, ar) {
         const v = given[k];
         const value = Array.isArray(v) ? v.join(ar ? '، ' : ', ') : (v || '');
         if (!value || typeof value === 'object') return '';
-        const known = {maturity: maturity, domain: domains}[k] || {};
+        const known = {maturity: maturity, domain: domains, structure: structure}[k] || {};
         const shown = (ar && known[String(value).toLowerCase()]) || value;
         return (names[k] ? names[k][ar ? 0 : 1] : k) + ': ' + shown;
     }).filter(Boolean);

@@ -139,6 +139,40 @@ def test_diagnostic_is_scored_from_the_answers(client, ai):
     assert 'لا يوجد سجل مخاطر' in ai['prompts'][-1]
 
 
+def test_handoff_knows_what_the_organisation_entered(client, ai, monkeypatch):
+    """The pack called the user's own challenges «inferred, low reliability»
+    and saw only the first part of the strategy."""
+    monkeypatch.setattr(A, '_latest_strategy_row', lambda *a: {
+        'id': 7, 'content': '## 1. الرؤية\n\n' + 'نص ' * 9000
+        + '\n\n## 5. خارطة الطريق\n\nإطلاق البوابة في الشهر الرابع'})
+    monkeypatch.setattr(A, '_build_handoff_context', lambda *a: dict(
+        diagnostic='', org_memory='', traceability='', review_findings='',
+        evidence_gaps='', inputs={'budget': '1-5 مليون ريال'}))
+    ai['answers'] = ['# حزمة تسليم\n\n## 1. ملخص الوضع الراهن\n\nنص.']
+    r = client.send('/api/handoff-pack', {
+        'domain': 'Data Management', 'language': 'ar', 'inputs': {
+            'structure': 'distributed', 'budget': 'أخرى',
+            'challenges': 'أرقام المبيعات تختلف'}})
+    assert r.status_code == 200, r.data
+    prompt = ai['prompts'][-1]
+    assert 'أرقام المبيعات تختلف' in prompt and 'فرق موزعة' in prompt
+    assert 'نطاق الميزانية: 1-5 مليون ريال' in prompt
+    assert 'إطلاق البوابة في الشهر الرابع' in prompt
+
+
+def test_overview_keeps_every_section():
+    from release_engine_v3.written_strategy import overview
+    guide = '### دليل تنفيذ الفجوة رقم 1: س\n\n' + 'خطوة\n' * 900
+    text = ('## 4. الفجوات\n\n| # | الفجوة |\n|---|---|\n| 1 | س |\n\n' + guide
+            + '\n## 7. المخاطر\n\n| 1 | تأخر التعيين |')
+    got = overview(text, 1000)
+    assert 'خطوة' not in got and 'تأخر التعيين' in got and '| 1 | س |' in got
+    assert overview('قصير') == 'قصير'
+    long = '\n'.join(f'## {n}. قسم\n' + 'سطر\n' * 500 for n in range(1, 8))
+    got = overview(long, 2000)
+    assert len(got) <= 2100 and all(f'## {n}. ' in got for n in range(1, 8))
+
+
 def test_questions_exist_in_both_languages():
     for name, en in A._DIAGNOSTIC_QUESTIONS.items():
         assert len(A._DIAGNOSTIC_QUESTIONS_AR[name]) == len(en), name

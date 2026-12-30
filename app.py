@@ -19208,6 +19208,8 @@ def diagnose_org_gaps(org_profile, domain, frameworks, lang='en', topics=()):
             _gd.request(org_profile, domain, frameworks, lang, topics), lang,
             content_type='gap_diagnosis')
         gaps = _gd.parse(answer)
+        if org_profile.get('org_structure_is_none'):
+            gaps = _gd.without_structure(gaps)
         print(f'[GAP-DIAGNOSIS] {len(gaps)} gaps from the organisation profile',
               flush=True)
         if gaps:
@@ -63299,6 +63301,7 @@ def api_generate_strategy():
 قواعد المؤشرات:
 - يقيس النتيجة لا النشاط ("نسبة تغطية الأصول الحرجة بسياسات معتمدة" أفضل من "إعداد السياسات")
 - الصيغة معادلة رياضية محددة وليس وصفاً
+- اسم المؤشر وصيغته ومستهدفه عن الكمية نفسها: «نسبة انخفاض الفجوة» تُحسب من قيمتها قبل وبعد، و«الفجوة» من قيمتها الحالية. وما مستهدفه صفر يُقاس بعدد لا بنسبة
 - القيمة المستهدفة واقعية لمنظمة بنضج {_maturity_ar} تحقق الهدف في الإطار الزمني المحدد
 
 ### أدلة تقييم مؤشرات الأداء
@@ -63861,6 +63864,7 @@ KPIs must measure gap closure, not process activity. NO empty cells. ALL 9 colum
 CRITICAL KPI RULES:
 - KPIs measure outcomes, not activities ("% of critical assets with approved classification" not "classification policy approved")
 - Formula must be a specific mathematical expression — never a description
+- Name, formula and target describe the same quantity: a "reduction rate" is calculated from the value before and after, a "gap" from its present value. What has a target of zero is a count, not a percentage
 - Target value must be realistic for a {maturity} maturity organization achieving it by the stated timeframe
 - NEVER put the KPI name in the # column — # is for row numbers ONLY
 - CORRECT: | 1 | Governance Structure Completeness Rate | KPI | 100% | (Filled Roles ÷ Total Required Roles) × 100 | Approved organisation chart | HR Director | Quarterly | 6 months |
@@ -95813,7 +95817,8 @@ def api_handoff_pack():
         publishability  = data.get('publishability_score', 0)
         generation_mode = data.get('generation_mode', 'consulting')
         artifact_type   = data.get('artifact_type', 'strategy')
-        artifact_id     = data.get('artifact_id')
+        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        artifact_id     = data.get('artifact_id') or (_row['id'] if _row else None)
 
         # ── Pull ALL evidence sources for defensible handoff ──────────────────
         ctx = _build_handoff_context(
@@ -95826,8 +95831,11 @@ def api_handoff_pack():
         eg_ctx      = ctx['evidence_gaps']
 
         from release_engine_v3 import supporting_prompts as _sp
-        _row = _latest_strategy_row(get_db(), session['user_id'], domain)
+        from release_engine_v3.written_strategy import overview as _overview
         _document = str((_row['content'] if _row else '') or doc_summary or '')
+        # what was saved with the strategy wins over the form as it is now
+        _stated = _sp.stated_inputs(dict(data.get('inputs') or {}, **{
+            k: v for k, v in (ctx.get('inputs') or {}).items() if v}), lang)
         if unresolved:
             org_mem_ctx += '\n' + '; '.join(str(u) for u in unresolved[:10])
         _evidence = '\n'.join(x for x in (
@@ -95845,7 +95853,7 @@ def api_handoff_pack():
                 org_name=('' if org_name == 'The Organization'
                           else (org_name or '')),
                 sector=sector or '', evidence=_evidence,
-                document=_document[:24000]),
+                document=_overview(_document), stated=_stated),
             lang, session['user_id'], 'handoff',
             ((1, 2), (3, 4), (5, 6), (7, 8)), '\n\n')
         _adv_err = _ai_fallback_advisory_error(content, lang)
@@ -95884,6 +95892,9 @@ def _auto_capture_traceability(user_id, strategy_id, data, sections, diagnostic_
             'size':         data.get('size'),
             'technologies': data.get('technologies', []),
             'domain':       data.get('domain'),
+            'structure':    data.get('org_structure'),
+            'budget':       data.get('budget'),
+            'challenges':   data.get('challenges'),
         }
         gaps_section    = sections.get('gaps', '')
         kpis_section    = sections.get('kpis', '')
@@ -96291,7 +96302,8 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
     """Pull all evidence sources for handoff pack generation."""
     ctx = {
         'diagnostic': '', 'org_memory': '', 'traceability': '',
-        'review_findings': '', 'evidence_gaps': '', 'unresolved_issues': ''
+        'review_findings': '', 'evidence_gaps': '', 'unresolved_issues': '',
+        'inputs': {}
     }
     try:
         conn = get_db()
@@ -96339,13 +96351,19 @@ def _build_handoff_context(user_id: int, domain: str, diagnostic_id,
         if artifact_id and artifact_type:
             tr_rows = conn.execute(
                 'SELECT evidence_sufficiency, inferred_assumptions, unresolved_ambiguities, '
-                'linked_gaps, linked_risks, source_frameworks '
+                'linked_gaps, linked_risks, source_frameworks, user_inputs_used '
                 'FROM traceability_records WHERE user_id=? AND artifact_type=? AND artifact_id=?',
                 (user_id, artifact_type, artifact_id)
             ).fetchall()
             if tr_rows:
                 tr_parts = []
                 for r in tr_rows:
+                    try:
+                        ctx['inputs'] = dict(
+                            json.loads(r['user_inputs_used'] or '{}'),
+                            frameworks=json.loads(r['source_frameworks'] or '[]'))
+                    except (TypeError, ValueError):
+                        pass
                     tr_parts.append(f"Evidence Level: {r['evidence_sufficiency']}")
                     try:
                         ambig = json.loads(r['unresolved_ambiguities'] or '[]')

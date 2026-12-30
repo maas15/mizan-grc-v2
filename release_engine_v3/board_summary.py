@@ -84,6 +84,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - لا تخترع أرقاماً أو وقائع عن المنظمة. ما لم يُذكر أعلاه اكتبه «غير مقاس حالياً» أو «يحتاج إلى تأكيد الإدارة».
 - كل صف خاص بهذه المنظمة وبالفجوات أعلاه، ولا خلايا فارغة.
 - لا خطوات تقنية ولا أسماء منتجات.
+- موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
 - {how}
 
 اكتب الأقسام الستة التالية بعناوينها وترتيبها، ولا تكتب شيئاً قبلها أو بعدها، ولا تنسخ التعليمات التي بين القوسين:
@@ -168,6 +169,7 @@ Rules:
 - Invent no figures or facts about the organisation. Where nothing above says it, write "Not measured yet" or "To be confirmed by management".
 - Every row is specific to this organisation and to the gaps above. No empty cells.
 - No technical steps and no product names.
+- One date for the same work in every section. Give no work to a role before the month it is appointed; name who carries it until then.
 - {how}
 
 Write these six sections with their headings and in this order, nothing before or after them, and do not copy the instructions in brackets:

@@ -149,6 +149,24 @@ def parse(answer: Any) -> List[Dict[str, str]]:
     return out[:7] if len(out) >= 3 else []
 
 
+_NO_STRUCTURE = re.compile(
+    r'^(?:غياب|انعدام|عدم وجود|لا يوجد|الافتقار إلى)\s+(?:'
+    r'(?:ال)?هيكل(?:ية)?\s+(?:ال)?(?:حوكم|تنظيم|إدار|مؤسس|رسم)'
+    r'|(?:ال)?(?:إدارة|وحدة|جهة)\s+(?:ال)?(?:مختص|متخصص)'
+    r'|مكتب\s+(?:حوكمة|إدارة البيانات|(?:ال)?تحول))'
+    r'|^(?:no|absence of|lack of|missing)\s+(?:an?\s+)?'
+    r'(?:(?:formal|dedicated|defined|clear|central|accountable)\s+)*'
+    r'(?:[\w-]+\s+){0,3}?(?:governance (?:structure|body|office|function)'
+    r'|department|(?:management|transformation) office)(?![\w-])', re.I)
+
+
+def without_structure(gaps: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """The gaps without the missing department, which the table already has as
+    its first row; the model repeats it in other words when told not to."""
+    left = [g for g in gaps if not _NO_STRUCTURE.match(g['name'])]
+    return left if len(left) >= 3 else gaps
+
+
 def from_challenges(profile: Dict[str, Any], lang: str) -> List[Dict[str, str]]:
     """One gap per stated challenge, in the user's words."""
     return [{'name': c[:110], 'priority': 'high', 'description': (
@@ -197,9 +215,12 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         '\nهذه مواعيد العمل نفسه في الأهداف وأدلة المعالجة وخارطة الطريق '
         'والمؤشرات وعوامل النجاح والمخاطر: لا تكتب له موعداً آخر في أي قسم، ولا '
         'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
-        'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه.\n' if ar else
+        'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
+        'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.\n'
+        if ar else
         '\nThese dates hold for the same work in the objectives, remediation '
         'guides, roadmap, KPIs, success factors and risks: give it no other '
         'date in any section, and do not copy this list into the document. What '
         'is needed earlier is written as an interim measure. Review and '
-        'measurement of the work come after it ends.\n')
+        'measurement of the work come after it ends. Give no work to a role '
+        'before the month it is appointed; name who carries it until then.\n')
