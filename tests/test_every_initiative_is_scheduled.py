@@ -74,3 +74,37 @@ def test_the_same_work_in_two_phases_is_one_row():
     # a later test of the same gap is other work
     two = _roadmap(a, '| 1 | إعادة اختبار الخطة — الفجوة 1 | م | الأشهر 18-19 | و |\n')
     assert ws.one_row(two) == two
+
+
+def _dated():
+    out = _roadmap(
+        '| 1 | إنشاء الإدارة | م | الأشهر 1-3 | و |\n| 2 | تأهيل الفريق | م | الأشهر 5-6 | و |\n',
+        '| 1 | تحليل الأثر | م | الأشهر 4-6 (يبدأ في المرحلة 1) | تقرير |\n'
+        '| 2 | خطة الاستمرارية | م | الأشهر 7-11 | خطة |\n')
+    out['roadmap'] = out['roadmap'].replace(': أ', ': أ (الأشهر 1-6)').replace(
+        ': ب', ': ب (الأشهر 6-12)')
+    return out
+
+
+def test_work_is_listed_in_the_phase_it_begins_in():
+    first, second = ws.in_its_phase(_dated())['roadmap'].split('### المرحلة 2')
+    assert ('| 2 | تحليل الأثر | م | الأشهر 4-6 | تقرير |\n'
+            '| 3 | تأهيل الفريق |') in first
+    assert 'تحليل الأثر' not in second and '| 1 | خطة الاستمرارية |' in second
+    # headings without months say nothing about where work belongs
+    bare = {'roadmap': _dated()['roadmap'].replace(' (الأشهر 1-6)', '')}
+    assert ws.in_its_phase(bare) == bare
+
+
+def test_an_initiative_has_the_months_of_its_row():
+    row = '| 1 | تأهيل الفريق | برنامج يُنفَّذ في الأشهر 1-3 بالتوازي مع الإنشاء، بمدرب | سجل |'
+    sections = dict(_dated(), pillars=row)
+    assert 'تأهيل الفريق (الأشهر 1-3)' in ws.schedule_prompt(
+        dict(sections, pillars=SECTIONS['pillars'].replace(
+            '| 2 | إعداد سياسة الجودة | و | م |', row)), 'ar')
+    assert ws.same_months(sections)['pillars'] == (
+        '| 1 | تأهيل الفريق | برنامج يُنفَّذ في الأشهر 5-6، بمدرب | سجل |')
+    late = row.replace('الأشهر 1-3 بالتوازي مع الإنشاء', 'المصنع ابتداءً من الشهر 9')
+    assert 'المصنع خلال الأشهر 5-6، بمدرب' in ws.same_months(dict(sections, pillars=late))['pillars']
+    same = dict(sections, pillars=row.replace('1-3', '5-6'))
+    assert ws.same_months(same) == same
