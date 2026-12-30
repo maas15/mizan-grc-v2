@@ -78272,6 +78272,8 @@ def api_generate_policy():
             print('[POLICY] save_decision=BLOCKED '
                   'reason=ai_fallback_advisory', flush=True)
             return jsonify({'success': False, 'error': _adv_err}), 503
+        content = _agreeing(
+            content, prompt, lang, 'policy', session['user_id'])
         
         # Ensure consistent table formatting across all document types
         try:
@@ -78374,6 +78376,8 @@ def api_analyze_risk():
             print('[RISK] save_decision=BLOCKED '
                   'reason=ai_fallback_advisory', flush=True)
             return jsonify({'success': False, 'error': _adv_err}), 503
+        content = _agreeing(
+            content, prompt, lang, 'risk', session['user_id'])
         
         # POST-PROCESSING: Check if AI produced generic controls despite instructions
         generic_markers = [
@@ -78600,6 +78604,8 @@ def api_generate_audit():
             print('[AUDIT] save_decision=BLOCKED '
                   'reason=ai_fallback_advisory', flush=True)
             return jsonify({'success': False, 'error': _adv_err}), 503
+        content = _agreeing(
+            content, prompt, lang, 'audit', session['user_id'])
         
         # Ensure consistent table formatting across all document types
         try:
@@ -93781,6 +93787,25 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                 _ws.after_it_ends(keep)))))
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
+    # the guides were written before the roadmap was: the months of the same
+    # work, and who does it, are read against each other
+    read = _agreeing_sections(
+        keep, ('vision', 'gaps', 'roadmap'), prompt, lang, fixed=('vision',),
+        extra=('الأهداف ومواعيدها ثابتة لا تُغيَّر: خطوات كل دليل وصفوف خارطة '
+               'الطريق توافقها، ويوافق بعضها بعضاً في أشهر العمل نفسه ومنفذه، '
+               'وكل صف يذكر المرحلة التي هو فيها فعلاً.'
+               if lang == 'ar' else
+               'The objectives and their dates do not change: the steps of each '
+               'guide and the rows of the roadmap agree with them, and with each '
+               'other on the months and the owner of the same work; a row names '
+               'the phase it really stands in.'))
+    try:
+        read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
+            _ws.on_time(read, prompt))))
+        if not _ws.problems({k: read[k] for k in _ws.ORDER}, lang):
+            keep = read
+    except Exception as exc:  # noqa: BLE001
+        print(f'[STRATEGY-{lang}] corrections not used: {exc}', flush=True)
     return _store_written_strategy(
         keep, data, domain, lang, strategy_document_title(domain, lang))
 
@@ -93899,6 +93924,9 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
                 sections = _bs.aligned(sections, again, lang)
             except Exception as exc:  # noqa: BLE001
                 print(f'[BOARD] not aligned: {exc}', flush=True)
+            read = _agreeing_sections(sections, _bs.KEYS, prompt, lang)
+            if not _bs.problems(read, lang):
+                sections = read
             sections['kpis'] = _bs.with_a_doer(sections['kpis'])
             sections = _bs.as_told(sections, data.get('challenges'))
     except (ProviderTimeoutError, RuntimeError) as exc:
@@ -96651,6 +96679,38 @@ def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
     return text, complete
 
 
+def _agreeing(text, prompt, lang, content_type, user_id=None, fixed=(), extra=''):
+    """A finished document with what contradicts itself in it corrected.
+
+    The document is complete already: when the reading fails it stays as it
+    was written."""
+    from release_engine_v3 import agreement as _ag
+    if len(str(text or '')) < 1500:
+        return text
+    try:
+        answer = _generate_document(
+            _ag.prompt(text, lang, extra), lang, content_type,
+            user_id=user_id, rounds=1)[0]
+        text, lines = _ag.corrected(text, answer, prompt, fixed)
+        print(f'[DOC-GEN] lines corrected to agree: {lines}', flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[DOC-GEN] agreement not checked: {exc}', flush=True)
+    return text
+
+
+def _agreeing_sections(sections, keys, prompt, lang, fixed=(), extra=''):
+    """The same for a document kept in sections. A strategy page is waiting,
+    so its heartbeat runs through the request."""
+    from release_engine_v3 import agreement as _ag
+    text, stay = _ag.joined(sections, keys, fixed)
+    _strategy_heartbeat_begin_ai_call(section='strategy')
+    try:
+        return _ag.parted(sections, keys, _agreeing(
+            text, prompt, lang, 'strategy', session.get('user_id'), stay, extra))
+    finally:
+        _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
+
+
 def _generate_whole_document(prompt, lang, content_type, user_id=None, rounds=3,
                              task_type='generate'):
     """Generate one document to its end. Returns ``(text, complete)``.
@@ -96770,6 +96830,7 @@ def _run_policy_generation_task(task_id, user_id, data):
                   'reason=ai_fallback_advisory', flush=True)
             fail_background_task(task_id, _adv_err)
             return
+        content = _agreeing(content, prompt, lang, 'policy', user_id)
         try:
             content = _tidy_plain_document(content, 'policy')
         except Exception:
@@ -97013,6 +97074,7 @@ def _run_audit_generation_task(task_id, user_id, data):
                   'reason=ai_fallback_advisory', flush=True)
             fail_background_task(task_id, _adv_err)
             return
+        content = _agreeing(content, prompt, lang, 'audit', user_id)
         try:
             content = _tidy_plain_document(content, 'audit')
         except Exception:
@@ -97408,6 +97470,7 @@ def _run_risk_generation_task(task_id, user_id, data):
                     and not _ai_fallback_advisory_error(_again, lang)
                     and not _risk_analysis_stray_terms(_again, domain)):
                 content, _complete = _again, _again_ok
+        content = _agreeing(content, prompt, lang, 'risk', user_id)
         try:
             content = _tidy_plain_document(
                 content, 'risk', domain, lang)

@@ -175,7 +175,7 @@ def titled(name, lang, kind='policy'):
 _RULES_AR = '''
 قواعد الكتابة:
 - ابدأ بالعنوان مباشرة في سطر واحد يبدأ بعلامة #، ثم رقّم الأقسام الرئيسية (## 1. ...) بالترتيب المذكور ودون إضافة أقسام أخرى.
-- لا تكتب أي حقيقة عن المنظمة لم ترد في المعطيات: لا مستويات نضج حالية، ولا نسب امتثال، ولا حوادث سابقة، ولا أسماء. ما يحتاج إلى قياس اكتب مكانه «يُحدد بالقياس».
+- لا تكتب أي حقيقة عن المنظمة لم ترد في المعطيات: لا مستويات نضج حالية، ولا نسب امتثال، ولا حوادث سابقة، ولا أسماء. ما يحتاج إلى قياس اكتب مكانه «يُحدد بالقياس»، وهذه العبارة للوضع الحالي وحده: المستهدفات والمهل تقترحها أنت، ومدة الاحتفاظ التي لا يحددها المرجع تُكتب «وفق سياسة الاحتفاظ المعتمدة».
 - مسميات وظيفية فقط، ومدد نسبية بدل التواريخ.
 - كل جدول بصيغة Markdown وله سطر فاصل، وكل صف فيه بعدد أعمدة العنوان نفسه، ولا خلايا فارغة.
 - لا تستخدم الرمز | خارج الجداول، ولا كتل الكود.
@@ -185,7 +185,7 @@ _RULES_AR = '''
 _RULES_EN = '''
 Writing rules:
 - Start with the title on one line beginning with #, then number the main sections (## 1. ...) in the order given and add no other sections.
-- State nothing about the organisation that is not in the input: no current maturity levels, no compliance percentages, no past incidents, no names. Where a measurement is needed write "To be measured".
+- State nothing about the organisation that is not in the input: no current maturity levels, no compliance percentages, no past incidents, no names. Where a measurement is needed write "To be measured"; that is for the current state only: targets and deadlines are for you to propose, and a retention period the reference does not set is "As set by the approved retention policy".
 - Job titles only; relative periods instead of dates.
 - Every table is Markdown with a separator line; every row has as many cells as the header; no empty cells.
 - Never use the | character outside tables, and no code blocks.
@@ -235,7 +235,7 @@ def policy_prompt(name, framework, framework_label, domain, lang):
 ## 1. الملخص التنفيذي (فقرتان: لماذا السياسة، والمخاطر التي تعالجها، والنتيجة المطلوبة)
 ## 2. الغرض والأهداف (جدول: # / الهدف / مقياس النجاح / المستهدف / مرجع الإطار)
 ## 3. النطاق (ما يدخل وما لا يدخل)
-## 4. بنود السياسة (من 4 إلى 6 محاور خاصة بالموضوع، ولكل محور عنوان فرعي و3 إلى 4 بنود ملزمة وقابلة للتحقق، لكل بند رقم مثل 4.1.1 وينتهي بمرجع الإطار بين قوسين)
+## 4. بنود السياسة (من 4 إلى 6 محاور خاصة بالموضوع، ولكل محور عنوان فرعي و3 إلى 4 بنود ملزمة وقابلة للتحقق، لكل بند رقم مثل 4.1.1 وينتهي بمرجع الإطار بين قوسين هلاليين لا مربعين)
 ## 5. الأدوار والمسؤوليات (جدول RACI: النشاط ثم الأدوار، وتحته سطر يشرح الحروف؛ محاسب واحد A لكل نشاط)
 ## 6. دليل التطبيق (جدول: # / المتطلب / الخطوات العملية / المسؤول / الدليل المطلوب / المدة)
 ## 7. مؤشرات الأداء (جدول: # / المؤشر / صيغة الاحتساب / المستهدف / مصدر البيانات / التكرار / المالك)
@@ -255,7 +255,7 @@ Sections:
 ## 1. Executive Summary (two paragraphs: why the policy exists, the risks it treats, the outcome wanted)
 ## 2. Purpose and Objectives (table: # / Objective / Success metric / Target / Framework reference)
 ## 3. Scope (in scope, out of scope)
-## 4. Policy Statements (4 to 6 themes specific to the subject, each a sub-heading with 3 to 4 binding, verifiable statements numbered like 4.1.1 and ending with the framework reference in brackets)
+## 4. Policy Statements (4 to 6 themes specific to the subject, each a sub-heading with 3 to 4 binding, verifiable statements numbered like 4.1.1 and ending with the framework reference in round parentheses, never square brackets)
 ## 5. Roles and Responsibilities (RACI table: activity then roles, with one line below explaining the letters; exactly one A per activity)
 ## 6. Implementation Guide (table: # / Requirement / Practical steps / Owner / Evidence / Duration)
 ## 7. Performance Indicators (table: # / Indicator / Formula / Target / Data source / Frequency / Owner)
@@ -691,10 +691,10 @@ def procedures_list_prompt(framework, framework_label, domain, lang):
                 f'\nThe framework\'s subdomains (cover all of them and add nothing outside them):\n{rule}\n')
     if ar:
         return f'''اذكر الإجراءات التشغيلية التي يتطلبها {framework_label} في مجال {domain}، دون إجراءات من أطر أخرى ودون تكرار.{rule}
-من 15 إلى 35 إجراءً، لكل إجراء عنوان محدد ووصف في جملة واحدة قصيرة.
+اكتب ما يتطلبه فعلاً ولا تكمل عدداً: لا تذكر إجراءً لمجرد أنه ممارسة جيدة. 35 إجراءً على الأكثر، لكل إجراء عنوان محدد ووصف في جملة واحدة قصيرة.
 أجب بمصفوفة JSON وحدها:
 [{{"title": "عنوان الإجراء", "description": "وصف موجز"}}]'''
     return f'''List the operating procedures that {framework_label} requires in the {domain} domain, with nothing from other frameworks and no duplicates.{rule}
-Give 15 to 35 procedures, each with a specific title and one short sentence.
+Give what it really requires and do not fill up a number: leave out what is only good practice. At most 35 procedures, each with a specific title and one short sentence.
 Respond with a JSON array only:
 [{{"title": "Procedure name", "description": "Brief description"}}]'''
