@@ -42,12 +42,13 @@ def test_the_main_work_of_a_gap_is_an_initiative():
     sections = dict(SECTIONS, gaps='| # | الفجوة | الوصف | الأولوية | الحالة |\n|---|---|---|---|---|\n'
                     '| 1 | غياب الإدارة | و | حرجة | مفتوحة |\n| 2 | غياب خطة الاستمرارية | و | عالية | مفتوحة |\n')
     assert ws.trace_lists(sections)['gaps'] == ['غياب الإدارة', 'غياب خطة الاستمرارية']
-    row = '| 2 | 1 | إعداد خطة الاستمرارية | توثيق البدائل | خطة معتمدة | 2 |'
+    row = '| 2 | 0 | 1 | إعداد خطة الاستمرارية | توثيق البدائل | خطة معتمدة |'
     out = ws.schedule(sections, 'لا يوجد\n\n' + row, 'ar')
     assert out['roadmap'] == sections['roadmap']
     assert out['pillars'] == sections['pillars'] + (
         '| 3 | إعداد خطة الاستمرارية | معالجة الفجوة 2: توثيق البدائل | خطة معتمدة |\n')
-    for bad in (row.replace('| 2 | 1', '| 7 | 1'), row.replace('| 2 | 1', '| 2 | 4'),
+    for bad in (row.replace('| 2 | 0', '| 7 | 0'), row.replace('0 | 1', '0 | 4'),
+                '| 2 | 1 | - | - | - | - |', '| 2 | 0 | 1 | - | - | - |',
                 row.replace('إعداد خطة الاستمرارية', 'إعداد سياسة الجودة')):
         assert ws.schedule(sections, bad, 'ar') == sections
 
@@ -108,3 +109,65 @@ def test_an_initiative_has_the_months_of_its_row():
     assert 'المصنع خلال الأشهر 5-6، بمدرب' in ws.same_months(dict(sections, pillars=late))['pillars']
     same = dict(sections, pillars=row.replace('1-3', '5-6'))
     assert ws.same_months(same) == same
+
+
+HEAD = '| # | المبادرة | الوصف | المخرج المتوقع |\n|---|---|---|---|\n'
+
+
+def _pillars():
+    return {'gaps': '| # | الفجوة | الوصف | الأولوية | الحالة |\n|---|---|---|---|---|\n'
+                    '| 1 | غياب التقارير | و | عالية | مفتوحة |\n| 2 | غموض الأدوار | و | عالية | مفتوحة |\n',
+            'pillars': f'### الركيزة 1: أ\n\n{HEAD}'
+                       '| 1 | لوحة متابعة مركزية — معالجة الفجوة 1 | في الأشهر 8-12 | لوحة |\n'
+                       '| 2 | توثيق أدوار الفروع — معالجة الفجوة 2 | و | مصفوفة |\n\n'
+                       f'### الركيزة 2: ب\n\n{HEAD}'
+                       '| 1 | تقرير دوري — معالجة الفجوة 1 | و | تقرير |\n'
+                       '| 2 | مصفوفة أدوار الفروع — معالجة الفجوة 2 | و | مصفوفة |\n'
+                       '| 3 | تقييم سنوي — معالجة الفجوة 1 | و | تقرير |\n'}
+
+
+def test_an_initiative_is_not_added_again_without_its_ending():
+    row = '| 1 | 0 | 1 | لوحة متابعة مركزية | عرض المستوى | لوحة تشغيلية |'
+    assert ws.schedule(_pillars(), row, 'ar')['pillars'] == _pillars()['pillars']
+    # and its months follow a roadmap row that says «يعالج الفجوة 1 (…)»
+    road = _roadmap('', '| 1 | لوحة متابعة مركزية — يعالج الفجوة 1 (غياب التقارير)، وفق المعيار '
+                    '| م | الأشهر 9-13 | لوحة |\n')
+    assert 'في الأشهر 9-13' in ws.same_months(dict(_pillars(), **road))['pillars']
+
+
+def test_work_repeated_in_another_pillar_is_said_once():
+    before = _pillars()['pillars']
+    out = ws.schedule(_pillars(), '| 2 | 4 |', 'ar')['pillars']
+    assert out == before.replace(
+        '| 2 | مصفوفة أدوار الفروع — معالجة الفجوة 2 | و | مصفوفة |\n| 3 |', '| 2 |')
+    for other in ('| 1 | 4 |',      # another gap: other work
+                  '| 4 | 2 |',      # the pillar would keep one row
+                  '| 4 | 4 |', '| 2 | 9 |'):
+        assert ws.schedule(_pillars(), other, 'ar')['pillars'] == before, other
+
+
+def test_a_test_after_the_appointment_waits_for_it():
+    a = '| 1 | منهجية — يعالج الفجوة 4 | م | الأشهر 4-8 | و |\n'
+    b = '| 2 | تعيين الملاك — يعالج الفجوة 6 | م | الأشهر 9-13 | و |\n'
+    late = '| 1 | خطط المعالجة — يعالج الفجوة 7 | م | الأشهر 13-18 | و |\n| 2 | قياس الأثر | م | الشهر 24 | و |\n'
+    test = '| 3 | إعادة اختبار الدورة بعد تعيين الملاك رسمياً (الفجوة 6) | م | الشهر 12 | مقارنة بالشهر 7 |\n'
+    assert ws.after_it_ends(_roadmap(a + b + test, late)) == _roadmap(a + b, (
+        late.split('\n')[0] + '\n' + test.replace('| 3 |', '| 2 |').replace('الشهر 12', 'الشهر 14')
+        + '| 3 | قياس الأثر | م | الشهر 24 | و |\n'))
+    fine = _roadmap(a + b, late + test.replace('الشهر 12', 'الشهر 15'))
+    assert ws.after_it_ends(fine) == fine
+
+
+def test_lines_of_the_template_stay_out_of_the_document():
+    told = '⚠ هذه الركيزة يجب أن تحتوي فقرة سرد خاصة بها + جدول خاص بها. لا تدمج مع الركائز الأخرى.'
+    out = ws.cleaned({'pillars': f'## 2. الركائز\n\n### الركيزة 2: ب\n\n{told}\n\nنص الركيزة.\n'})
+    assert out['pillars'] == '## 2. الركائز\n\n### الركيزة 2: ب\n\nنص الركيزة.'
+    kept = '⚠ تحفظ الضمان: لا تكشف الأدلة السبب.'
+    assert kept in ws.cleaned({'gaps': f'## 4. الفجوات\n\n{kept}'})['gaps']
+    source = open('app.py', encoding='utf-8').read()
+    assert '⚠ هذه الركيزة يجب' not in source and '⚠ قاعدة العدد' not in source
+
+
+def test_bold_words_in_a_cell_are_shown_bold():
+    text = open('static/js/rel32-preview-table-schema.js', encoding='utf-8').read()
+    assert "'<td>'+esc(val)+'</td>'" not in text and '<strong>$1</strong>' in text
