@@ -382,6 +382,29 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
     return dict(sections, roadmap=''.join(parts))
 
 
+_MONTHS = re.compile(r'(\d{1,2})\s*[-–—]\s*(\d{1,2})')
+
+
+def fit_phases(sections: Dict[str, str]) -> Dict[str, str]:
+    """A phase named «months 1-6» that holds work until month 7 ends in 7."""
+    body = sections.get('roadmap') or ''
+    heads = list(_PHASE.finditer(body))
+    parts = [body[:heads[0].start()]] if heads else [body]
+    for i, head in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+        title, rest = head.group(), body[head.end():end]
+        named = _MONTHS.search(title)
+        last = [int(m.group(2)) for line in rest.split('\n')
+                if line.lstrip().startswith('|')
+                for cell in split_row(line)[2:4]
+                for m in [re.fullmatch(r'[^\d|]{0,12}' + _MONTHS.pattern, cell.strip())]
+                if m]
+        if named and last and int(named.group(2)) < max(last) <= 24:
+            title = title[:named.start(2)] + str(max(last)) + title[named.end(2):]
+        parts.append(title + rest)
+    return dict(sections, roadmap=''.join(parts))
+
+
 _PILLAR = re.compile(r'(?m)^###\s[^\n]*(?:الركيزة|Pillar)[^\n]*$', re.I)
 _MEASURED = re.compile(
     r'(?mi)^[ \t]*[*_]*(?:يُ?قاس التقدم|Progress\b[^\n]{0,40}?\bmeasured)[^\n]*\n?')

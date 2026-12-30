@@ -28,3 +28,11 @@ def test_nothing_else_is_added():
                    '| 2 | 1 | م | 20-30 | مخرج |', '| 2 | 1 | — | 3-4 | مخرج |',
                    '| 2 | 1 | م | لاحقاً | مخرج |'):
         assert ws.schedule(SECTIONS, answer, 'ar') == SECTIONS, answer
+
+
+def test_a_phase_lasts_as_long_as_its_work():
+    body = SECTIONS['roadmap'].replace('التأسيس', 'التأسيس (الأشهر 1-2)').replace(
+        'البناء', 'البناء (الأشهر 6-12)')
+    out = ws.fit_phases({'roadmap': body})['roadmap']
+    assert out == body.replace('(الأشهر 1-2)', '(الأشهر 1-3)')
+    assert ws.fit_phases({'roadmap': 'نص'})['roadmap'] == 'نص'

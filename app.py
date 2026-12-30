@@ -93781,7 +93781,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     finally:
         _strategy_heartbeat_end_ai_call(next_stage='ai_provider_call_done')
     try:
-        keep = _ws.link_pillars(keep)
+        keep = _ws.link_pillars(_ws.fit_phases(keep))
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
     return _store_written_strategy(
