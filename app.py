@@ -93743,7 +93743,8 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     # before the matrix, which links each gap to the initiatives it finds
     _strategy_heartbeat_begin_ai_call(section='strategy')
     try:
-        keep = _ws.on_time(_ws.one_row(keep), prompt)
+        keep = _ws.on_time(
+            _ws.one_row(_ws.one_work(keep)), prompt)
         keep = _ws.schedule(keep, _generate_document(
             _ws.schedule_prompt(keep, lang), lang, 'strategy',
             user_id=user_id, rounds=1)[0], lang)
@@ -96630,6 +96631,28 @@ def _nca_names(prompt, lang):
 
 def _generate_document(prompt, lang, content_type, user_id=None, rounds=3,
                        task_type='generate'):
+    """One document, whole and in one language: ``(text, complete)``."""
+    from release_engine_v3 import one_language as _ol
+    text, complete = _generate_whole_document(
+        prompt, lang, content_type, user_id, rounds, task_type)
+    found = _ol.words(text, prompt)
+    if found:
+        print(f'[DOC-GEN] words in another language: {found}', flush=True)
+        try:
+            ask = _ol.prompt(text, found, lang)
+            answer = (generate_ai_content(ask, lang, content_type=content_type)
+                      if user_id is None else _generate_ai_content_for_user(
+                          user_id, ask, lang, content_type=content_type,
+                          task_type=task_type))
+        except Exception as exc:  # noqa: BLE001
+            print(f'[DOC-GEN] not translated: {exc}', flush=True)
+            answer = ''
+        text = _ol.replaced(text, found, answer)
+    return text, complete
+
+
+def _generate_whole_document(prompt, lang, content_type, user_id=None, rounds=3,
+                             task_type='generate'):
     """Generate one document to its end. Returns ``(text, complete)``.
 
     A long answer stops at the provider's output limit, in the middle of a
