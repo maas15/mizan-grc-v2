@@ -176,3 +176,16 @@ def test_records_are_found_from_the_page_in_either_language():
             conn.commit()
     # text that is no domain is not taken for one
     assert A._domain_key('General') == 'General' and A._domain_key(None) == ''
+
+
+def test_the_board_paper_stands_on_its_own():
+    from release_engine_v3 import board_summary as bs
+    for lang, words in (('ar', ('بكلماتها لا برقمها', 'خلية A واحدة',
+                                'المستهدف نفسه للمؤشر نفسه')),
+                        ('en', ('never by its number', 'exactly one A',
+                                'the same target for the same month'))):
+        text = bs.prompt(lang, domain='x', profile='p', gaps='', frameworks=[])
+        assert all(w in text for w in words)
+    # the privacy role does not lead the data programme
+    assert 'CDO' in gd.lead_rule('data', 'ar') and 'CDO' in gd.lead_rule('data', 'en')
+    assert gd.lead_rule('cyber', 'ar') == ''

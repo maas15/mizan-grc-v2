@@ -183,6 +183,19 @@ def from_challenges(profile: Dict[str, Any], lang: str) -> List[Dict[str, str]]:
         for c in challenges_of(profile.get('challenges'))]
 
 
+def lead_rule(domain: str, lang: str) -> str:
+    """Who leads the work, where the model tends to name the wrong role: the
+    data protection officer was given the whole data governance programme."""
+    if domain != 'data':
+        return ''
+    return ('\nيقود حوكمة البيانات مدير مكتب إدارة البيانات (CDO). أما مسؤول حماية '
+            'البيانات (DPO) فعمله حماية البيانات الشخصية وحدها، ولا يُسند إليه غيرها.\n'
+            if lang == 'ar' else
+            '\nData governance is led by the head of the data management office '
+            '(CDO). The data protection officer (DPO) deals with the protection '
+            'of personal data only; give that role no other work.\n')
+
+
 def complete_rule(lang: str, frameworks: str, count: int) -> str:
     """What to do about the table when fewer than five gaps are known."""
     if count >= 5:

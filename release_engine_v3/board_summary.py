@@ -84,6 +84,9 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - لا تخترع أرقاماً أو وقائع عن المنظمة. ما لم يُذكر أعلاه اكتبه «غير مقاس حالياً» أو «يحتاج إلى تأكيد الإدارة».
 - كل صف خاص بهذه المنظمة وبالفجوات أعلاه، ولا خلايا فارغة.
 - لا خطوات تقنية ولا أسماء منتجات.
+- سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
+- المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
+- في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل.
 - موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
 - {how}
 
@@ -169,6 +172,9 @@ Rules:
 - Invent no figures or facts about the organisation. Where nothing above says it, write "Not measured yet" or "To be confirmed by management".
 - Every row is specific to this organisation and to the gaps above. No empty cells.
 - No technical steps and no product names.
+- Name a gap in words, never by its number: the board does not see the table of gaps above.
+- The same indicator has the same target for the same month in the objectives, the dashboard and the roadmap.
+- Every row of the RACI table has exactly one A and at least one R.
 - One date for the same work in every section. Give no work to a role before the month it is appointed; name who carries it until then.
 - {how}
 

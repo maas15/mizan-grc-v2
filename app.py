@@ -63027,8 +63027,9 @@ def api_generate_strategy():
                     row_idx_ar += 1
 
             from release_engine_v3.gap_diagnosis import (
-                complete_rule, schedule_rule)
+                complete_rule, lead_rule, schedule_rule)
             _gaps_rule_ar = complete_rule('ar', frameworks_ar, row_idx_ar - 1)
+            _gaps_rule_ar += lead_rule(normalize_domain(domain), 'ar')
             _gaps_rule_ar += schedule_rule(
                 diag_gaps_ar or [], 'ar', gap_name_ar if _has_no_org_ar else '')
 
@@ -63524,8 +63525,9 @@ def api_generate_strategy():
                     row_idx += 1
 
             from release_engine_v3.gap_diagnosis import (
-                complete_rule, schedule_rule)
+                complete_rule, lead_rule, schedule_rule)
             _gaps_rule_en = complete_rule('en', fw_short, row_idx - 1)
+            _gaps_rule_en += lead_rule(normalize_domain(domain), 'en')
             _gaps_rule_en += schedule_rule(
                 diag_gaps or [], 'en', gap_name if _has_no_org else '')
 
@@ -93815,9 +93817,11 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
     """Write the board summary in one answer and save it as written. A section
     that is missing, cut off or thin is asked for once more on its own."""
     from release_engine_v3 import board_summary as _bs
+    from release_engine_v3.gap_diagnosis import lead_rule
     label = domain_display_name(domain, lang)
     prompt = _bs.prompt(
-        lang, domain=label, profile=profile, gaps=gaps,
+        lang, domain=label, profile=profile + lead_rule(
+            normalize_domain(domain), lang), gaps=gaps,
         frameworks=[str(f) for f in data.get('frameworks') or []],
         mode=data.get('generation_mode') or 'drafting')
     _bump_stage('ai_generation_started')
