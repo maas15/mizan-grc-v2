@@ -2753,7 +2753,7 @@ fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:J
 function printDocument(type){var content='',title='';var domainAr2={'Cyber Security':'\u0627\u0644\u0623\u0645\u0646 \u0627\u0644\u0633\u064a\u0628\u0631\u0627\u0646\u064a','Data Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a','Artificial Intelligence':'\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a','Digital Transformation':'\u0627\u0644\u062a\u062d\u0648\u0644 \u0627\u0644\u0631\u0642\u0645\u064a','Global Standards':'\u0627\u0644\u0645\u0639\u0627\u064a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645\u064a\u0629','Enterprise Risk Management':'\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 \u0627\u0644\u0645\u0624\u0633\u0633\u064a\u0629'};var dn2=isRtl?(domainAr2[currentDomain]||currentDomain):currentDomain;if(type==='strategy'){var order=['vision','pillars','environment','gaps','roadmap','kpis','confidence','traceability'];var parts=[];order.forEach(function(k){if(strategyData[k]&&strategyData[k].trim())parts.push(strategyData[k].trim())});content=parts.length?parts.join('\n\n'):currentStrategyContent;title=isRtl?'\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629 '+dn2:currentDomain+' Strategy'}else if(type==='policy'){content=currentPolicyContent;title=isRtl?'\u0633\u064a\u0627\u0633\u0629 - '+dn2:'Policy - '+currentDomain}else if(type==='audit'){content=currentAuditContent;title=isRtl?'\u062a\u0642\u0631\u064a\u0631 \u062a\u062f\u0642\u064a\u0642 - '+dn2:'Audit Report - '+currentDomain}else if(type==='risk'){content=currentRiskContent;title=isRtl?'\u062a\u062d\u0644\u064a\u0644 \u0627\u0644\u0645\u062e\u0627\u0637\u0631 - '+dn2:'Risk Analysis - '+currentDomain}else if(type==='procedure'){content=currentProcedureContent;title=isRtl?'\u0625\u062c\u0631\u0627\u0621 - '+dn2:'Procedure - '+currentDomain}if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var w=window.open('','_blank');var html=(type==='strategy'?grcMarkdownToHTML:grcPlainMarkdownToHTML)(content);if(type==='procedure')html=enhanceProcedureContent(html);var font=isRtl?"'Noto Sans Arabic','Arial'":"'Segoe UI',Arial";var align=isRtl?'right':'left';var dir=isRtl?'rtl':'ltr';var d=w.document;d.open();d.write('<!DOCTYPE html><html dir="ltr"><head><meta charset="UTF-8"><title>'+title+'</title><style>@page{size:A4;margin:2cm}body{font-family:'+font+',sans-serif;font-size:12pt;line-height:1.6;color:#333}.print-header{text-align:center;padding-bottom:20px;margin-bottom:30px;border-bottom:2px solid #1B2A4A}.print-logo{font-size:24pt;font-weight:bold;color:#1B2A4A}.print-content{direction:'+dir+';text-align:'+align+'}h1{font-size:18pt;color:#1B2A4A}h2{font-size:14pt;border-bottom:1px solid #ddd;padding-bottom:5px}table{width:100%;border-collapse:collapse;margin:15px 0;font-size:10pt}th,td{border:1px solid #ddd;padding:8px;text-align:'+align+'}th{background:#1B2A4A;color:white}tr:nth-child(even){background:#f9f9f9}.print-footer{margin-top:40px;padding-top:20px;border-top:1px solid #ddd;text-align:center;font-size:9pt;color:#666}</style></head><body><div class="print-header"><div class="print-logo">MIZAN</div><div style="font-size:10pt;color:#666">'+(isRtl?'الحوكمة • المخاطر • الامتثال':'Governance • Risk • Compliance')+'</div><div style="font-size:14pt;margin-top:10px">'+title+'</div></div><div class="print-content">'+html+'</div><div class="print-footer"><p>'+(isRtl?'منصة ميزان':'Mizan GRC')+' | '+new Date().toLocaleDateString()+'</p><p>Created by Eng. Mohammad Abbas Alsaadon</p></div></body></html>');d.close();w.onload=function(){w.print()}}
 
 /* Chat */
-async function sendChat(docType){var input=document.getElementById(docType+'-chat-input');var msgs=document.getElementById(docType+'-chat-messages');var q=input.value.trim();if(!q)return;var content='';if(docType==='strategy')content=currentStrategyContent;else if(docType==='policy')content=currentPolicyContent;else if(docType==='audit')content=currentAuditContent;else if(docType==='risk')content=currentRiskContent;if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var um=document.createElement('div');um.className='chat-message user';um.textContent=q;msgs.appendChild(um);input.value='';input.disabled=true;var am=document.createElement('div');am.className='chat-message assistant';am.textContent=isRtl?'أقرأ الوثيقة…':'Reading the document…';msgs.appendChild(am);msgs.scrollTop=msgs.scrollHeight;try{var res=await fetch('/api/chat-document',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,question:q,language:lang})});var data=await res.json();if(data.success)am.innerHTML=grcPlainMarkdownToHTML(data.response);else am.textContent=isRtl?'تعذرت الإجابة. أعد السؤال.':'No answer this time. Ask again.';msgs.scrollTop=um.offsetTop-msgs.offsetTop}catch(e){am.textContent=isRtl?'انقطع الاتصال قبل وصول الإجابة. أعد السؤال.':'The connection was lost before the answer. Ask again.'}input.disabled=false;input.focus()}
+async function sendChat(docType){var input=document.getElementById(docType+'-chat-input');var msgs=document.getElementById(docType+'-chat-messages');var q=input.value.trim();if(!q)return;var content='';if(docType==='strategy')content=currentStrategyContent;else if(docType==='policy')content=currentPolicyContent;else if(docType==='audit')content=currentAuditContent;else if(docType==='risk')content=currentRiskContent;if(!content){alert(isRtl?'لا يوجد محتوى':'No content');return}var um=document.createElement('div');um.className='chat-message user';um.textContent=q;msgs.appendChild(um);input.value='';input.disabled=true;var am=document.createElement('div');am.className='chat-message assistant';am.textContent=isRtl?'أقرأ الوثيقة…':'Reading the document…';msgs.appendChild(am);msgs.scrollTop=msgs.scrollHeight;try{var res=await fetch('/api/chat-document',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:content,question:q,domain:currentDomain,language:lang})});var data=await res.json();if(data.success)am.innerHTML=grcPlainMarkdownToHTML(data.response);else am.textContent=isRtl?'تعذرت الإجابة. أعد السؤال.':'No answer this time. Ask again.';msgs.scrollTop=um.offsetTop-msgs.offsetTop}catch(e){am.textContent=isRtl?'انقطع الاتصال قبل وصول الإجابة. أعد السؤال.':'The connection was lost before the answer. Ask again.'}input.disabled=false;input.focus()}
 
 /* Policy Review */
 function openReviewModal(){
@@ -2769,7 +2769,7 @@ function closeReviewModal(){
     if(m) m.classList.add('hidden');
   }catch(e){}
 }
-async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review,true);document.getElementById('policy-review-content').innerHTML=grcPlainMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
+async function startPolicyReview(){var rt=document.getElementById('review-type-select').value;if(!currentPolicyContent)return;closeReviewModal();showProgress('policy');try{var res=await fetch('/api/review-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:currentPolicyContent,review_type:rt,framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var data=await res.json();if(data.success){if(data.gen_provider)resolvedGenProvider=data.gen_provider;if(data.rev_provider)resolvedRevProvider=data.rev_provider;showDualModelIndicator();lastPolicyReview=cleanAILeaks(data.review,true);document.getElementById('policy-review-content').innerHTML=grcPlainMarkdownToHTML(lastPolicyReview);document.getElementById('policy-review-output').classList.remove('hidden');Toast.success(isRtl?'تمت المراجعة':'Review completed')}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ':'Error')}hideLoading()}
 let lastPolicyReview='';
 
 async function applyReviewToPolicy(){if(!currentPolicyContent){Toast.error('No policy');return}var rc=lastPolicyReview||document.getElementById('policy-review-content').innerText;if(!rc)return;showLoading();try{var res=await fetch('/api/modify-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({policy_id:window._lastPolicyId||null,policy_content:currentPolicyContent,review_content:lastPolicyReview||rc,framework:document.getElementById('policy-framework-select').value,domain:currentDomain,language:lang})});var sd=await res.json();if(!sd.success||!sd.task_id){Toast.error(sd.error||'Failed');hideLoading();return}var tid=sd.task_id,att=0;var poll=setInterval(async function(){att++;try{var pr=await fetch('/api/task-status/'+tid);var pd=await pr.json();if(pd.status==='done'){clearInterval(poll);policyData=pd.modified_policy;currentPolicyContent=pd.modified_policy;document.getElementById('policy-content').innerHTML=grcPlainMarkdownToHTML(pd.modified_policy);wrapOutputTables(document.getElementById('policy-content'));document.getElementById('policy-review-output').classList.add('hidden');Toast.success(isRtl?'تم التعديل':'Modified');hideLoading()}else if(pd.status==='error'){clearInterval(poll);Toast.error(pd.error||'Failed');hideLoading()}else if(att>=240){clearInterval(poll);Toast.error('Timeout');hideLoading()}}catch(e){if(att>=240){clearInterval(poll);hideLoading()}}},3000)}catch(e){Toast.error('Error');hideLoading()}}
@@ -2801,7 +2801,7 @@ function toggleHeatMap(){var el=document.getElementById('risk-heatmap');el.class
 
 function renderHeatMap(){var grid=document.getElementById('heatmap-grid');var labels=isRtl?['كارثي','كبير','متوسط','طفيف','ضئيل']:['Catastrophic','Major','Moderate','Minor','Insignificant'];while(grid.children.length>6)grid.removeChild(grid.lastChild);for(var impact=5;impact>=1;impact--){var lb=document.createElement('div');lb.style.cssText='padding:8px;font-weight:600;text-align:center;font-size:.75rem;display:flex;align-items:center;justify-content:center';lb.textContent=labels[5-impact];grid.appendChild(lb);for(var lk=1;lk<=5;lk++){var score=impact*lk;var rl=getRiskLevel(score);var cnt=riskRegisterData.filter(function(r){return r.likelihood==lk&&r.impact==impact}).length;var cell=document.createElement('div');cell.style.cssText='background:'+rl.color+'22;border:2px solid '+rl.color+'44;border-radius:6px;padding:8px 4px;text-align:center;min-height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center';cell.innerHTML='<span style="font-size:.7rem;color:#888">'+score+'</span>'+(cnt?'<span style="background:'+rl.color+';color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.75rem;margin-top:2px">'+cnt+'</span>':'');grid.appendChild(cell)}}}
 
-async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcPlainMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ في الاتصال':'Connection error')}hideLoading()}
+async function generateRiskAppetite(){if(!riskRegisterData.length){Toast.error(isRtl?'أضف مخاطر':'Add risks first');return}showLoading();try{var res=await fetch('/api/risk-appetite',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({risks:riskRegisterData,domain:currentDomain,language:lang})});var data=await res.json();if(data.success){document.getElementById('risk-appetite-content').innerHTML=grcPlainMarkdownToHTML(data.content);document.getElementById('risk-appetite-output').classList.remove('hidden');riskAppetiteContent=data.content}else{Toast.error(data.error||(isRtl?'فشل':'Failed'))}}catch(e){Toast.error(isRtl?'خطأ في الاتصال':'Connection error')}hideLoading()}
 let riskAppetiteContent='';
 function downloadRiskAppetite(fmt){
   if(!riskAppetiteContent) return;
@@ -3043,7 +3043,7 @@ document.addEventListener('DOMContentLoaded',function(){
 /* ── Org Memory auto-fill ──────────────────────────────────────────────── */
 async function _loadOrgMemory(){
   try {
-    var domain = (typeof domain_name !== 'undefined') ? domain_name : '';
+    var domain = currentDomain;
     if(!domain) return;
     var res = await fetch('/api/org-memory?domain='+encodeURIComponent(domain));
     var d = await res.json();
@@ -3064,10 +3064,15 @@ async function _loadOrgMemory(){
     if(m.preferred_frameworks && m.preferred_frameworks.length){
       m.preferred_frameworks.forEach(function(fw){
         var cb = form.querySelector('input[name="frameworks"][value="'+fw+'"]');
-        if(cb) cb.checked = true;
+        if(!cb) return;
+        cb.checked = true;
+        /* a chosen framework is never left inside a closed group */
+        for(var box = cb.parentElement; box && box !== form; box = box.parentElement){
+          if(getComputedStyle(box).display === 'none') box.style.display = 'block';
+        }
       });
     }
-    console.log('[OrgMemory] Pre-filled from saved profile');
+    Toast.info(isRtl?'عُبّئ النموذج من ملف المنظمة المحفوظ. راجعه قبل التوليد.':'Filled in from your saved organisation profile. Check it before generating.');
   } catch(e){ /* non-fatal */ }
 }
 
@@ -3076,7 +3081,7 @@ async function saveOrgMemory(){
     var form = document.getElementById('strategy-form');
     if(!form) return;
     var fd = new FormData(form);
-    var domain = fd.get('domain') || (typeof domain_name !== 'undefined' ? domain_name : '');
+    var domain = fd.get('domain') || currentDomain;
     var res = await fetch('/api/org-memory', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
@@ -3316,7 +3321,7 @@ function setAdvisoryMode(mode, btn) {
 /* ── Diagnostic Engine ───────────────────────────────────────────────────── */
 async function loadDiagnosticQuestions() {
   var domain = document.querySelector('[name="domain"]') ?
-    document.querySelector('[name="domain"]').value : (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security');
+    document.querySelector('[name="domain"]').value : currentDomain;
   var lang = document.querySelector('[name="language"]') ?
     document.querySelector('[name="language"]').value : (isRtl ? 'ar' : 'en');
   try {
@@ -3341,7 +3346,7 @@ async function runDiagnostic() {
   if(btn){ btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> '+(isRtl?'جارٍ التشخيص...':'Running diagnostic...'); }
   var form = document.getElementById('strategy-form');
   var fd = new FormData(form);
-  var domain = fd.get('domain') || (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security');
+  var domain = fd.get('domain') || currentDomain;
   var frameworks = fd.getAll('frameworks');
   try {
     var res = await fetch('/api/diagnostic/run', {
@@ -3416,7 +3421,7 @@ async function runStrategyReview() {
         doc_type: 'strategy',
         doc_id: window._lastStrategyId || null,
         content: content,
-        domain: fd.get('domain') || (typeof domain_name !== 'undefined' ? domain_name : ''),
+        domain: fd.get('domain') || currentDomain,
         sector: fd.get('sector') || '',
         org_name: fd.get('org_name') || '',
         language: isRtl ? 'ar' : 'en'
@@ -3487,7 +3492,7 @@ async function startCoachingSession() {
   var sessionMode = document.getElementById('coaching-session-mode').value;
   var form = document.getElementById('strategy-form');
   var fd = form ? new FormData(form) : null;
-  var domain = fd ? fd.get('domain') : (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security');
+  var domain = fd ? fd.get('domain') : currentDomain;
   var sector = fd ? fd.get('sector') : 'Government';
   var lang = isRtl ? 'ar' : 'en';
   var modeIntros = {
@@ -3525,7 +3530,7 @@ async function sendCoachingMessage() {
       body: JSON.stringify({
         role: document.getElementById('coaching-role').value,
         session_mode: document.getElementById('coaching-session-mode').value,
-        domain: fd ? fd.get('domain') : (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security'),
+        domain: fd ? fd.get('domain') : currentDomain,
         sector: fd ? fd.get('sector') : 'Government',
         language: isRtl ? 'ar' : 'en',
         messages: _coachingHistory.slice(-8),
@@ -3614,7 +3619,7 @@ async function generateHandoffPack() {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
-        domain: fd ? fd.get('domain') : (typeof domain_name !== 'undefined' ? domain_name : 'Cyber Security'),
+        domain: fd ? fd.get('domain') : currentDomain,
         sector: fd ? fd.get('sector') : 'Government',
         org_name: fd ? fd.get('org_name') : 'The Organization',
         language: isRtl ? 'ar' : 'en',
@@ -3697,7 +3702,7 @@ async function runDocReview(docType) {
   try {
     var form = document.getElementById('strategy-form');
     var fd = form ? new FormData(form) : null;
-    var domain = fd ? fd.get('domain') : (typeof domain_name !== 'undefined' ? domain_name : '');
+    var domain = fd ? fd.get('domain') : currentDomain;
     var res = await fetch('/api/review-document-v2', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -3907,7 +3912,7 @@ window.renderPublishabilityStrip = function(d){
 
 /* ── Org Memory 2.0 panel ────────────────────────────────────────────────── */
 async function openOrgMemoryPanel(){
-  var domain = (typeof domain_name !== 'undefined') ? domain_name : '';
+  var domain = currentDomain;
   try {
     var res = await fetch('/api/org-memory/full?domain='+encodeURIComponent(domain));
     var d   = await res.json();
@@ -3943,7 +3948,7 @@ function _memField(name, label, val){
 
 async function saveOrgMemoryPanel(btn){
   btn.disabled = true;
-  var domain = (typeof domain_name !== 'undefined') ? domain_name : '';
+  var domain = currentDomain;
   var payload = {domain: domain};
   ['org_name','sector','risk_appetite','operating_model','governance_model','key_constraints','terminology_notes']
     .forEach(function(k){ var el=document.getElementById('mem-'+k); if(el)payload[k]=el.value; });
