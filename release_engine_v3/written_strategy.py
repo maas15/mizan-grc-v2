@@ -47,6 +47,15 @@ _VISION = {
 }
 
 
+def _plain_names(body: str) -> str:
+    """«ضوابط الضوابط الأساسية»: the name of the framework starts with the word."""
+    body = re.sub(r'(?<![\u0621-\u064A])(و?)([بل]?)ضوابط (?=الضوابط (?:الأساسية|للأمن))',
+                  r'\1\2', body)
+    return re.sub(r'(?<![\u0621-\u064A])(و?)([بل])الضوابط (?=الأساسية|للأمن)',
+                  lambda m: m.group(1) + ('لل' if m.group(2) == 'ل' else 'بال')
+                  + 'ضوابط ', body)
+
+
 def split(text: str, section_of: Callable[[str], Any]) -> Dict[str, str]:
     """The seven sections of ``text``, tidied."""
     found: Dict[str, List[str]] = {}
@@ -59,7 +68,7 @@ def split(text: str, section_of: Callable[[str], Any]) -> Dict[str, str]:
             found.setdefault(key, []).append(line)
     out = {}
     for n, k in enumerate(ORDER, 1):
-        body = tidy('\n'.join(found.get(k) or ())).strip()
+        body = _plain_names(tidy('\n'.join(found.get(k) or ()))).strip()
         if not body:
             continue
         # a drafting notice is about the generator, not the organisation
@@ -222,32 +231,47 @@ def trace_prompt(sections: Dict[str, str], frameworks: Sequence[str],
 
 
 def trace_section(answer: str, sections: Dict[str, str],
-                  frameworks: Sequence[str], lang: str) -> str:
+                  frameworks: Sequence[str], lang: str,
+                  partly: bool = False) -> str:
     """The traceability section from the numbers, or '' when a gap is left
-    out of the answer."""
+    out of the answer. ``partly`` accepts an answer for most of the gaps; the
+    others are listed as not linked."""
     lists = trace_lists(sections)
     ar = lang == 'ar'
+    frameworks = list(frameworks)
 
-    def pick(items: Sequence[str], number: str) -> str:
-        n = int(number)
-        return items[n - 1] if 0 < n <= len(items) else '—'
+    def pick(items: Sequence[str], cell: str) -> str:
+        """The names behind «3» or «3، 5»; two at most."""
+        named = [items[int(n) - 1] for n in re.findall(r'\d+', cell)
+                 if 0 < int(n) <= len(items)]
+        return ('؛ ' if ar else '; ').join(dict.fromkeys(named[:2])) or '—'
 
     rows: Dict[int, List[str]] = {}
-    for m in re.finditer(
-            r'(?m)^[ \t|]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|'
-            r'[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|[ \t]*([^|\n]{3,90})',
-            str(answer or '').translate(
-                str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))):
-        gap, init, kpi, risk, fw, subject = m.groups()
-        if not 0 < int(gap) <= len(lists['gaps']) or int(gap) in rows:
+    for line in str(answer or '').translate(
+            str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')).split('\n'):
+        cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        gap = re.search(r'\d+', cells[0])
+        if len(cells) < 6 or not gap or not all(
+                re.search(r'\d', c) for c in cells[1:4]):
             continue
-        rows[int(gap)] = [
-            pick(list(frameworks), fw) if frameworks else '—', subject.strip(),
-            pick(lists['gaps'], gap), pick(lists['pillars'], init),
-            pick(lists['kpis'], kpi), pick(lists['confidence'], risk)]
-    if not lists['gaps'] or len(rows) < len(lists['gaps']) or any(
-            r[0] == '—' for r in rows.values()):
+        gap = int(gap.group())
+        subject = cells[5].strip(' .،')
+        if not 0 < gap <= len(lists['gaps']) or gap in rows or \
+                not 3 <= len(subject) <= 120:
+            continue
+        framework = pick(frameworks, cells[4])
+        if framework == '—' and len(frameworks) == 1:
+            framework = frameworks[0]
+        rows[gap] = [
+            framework, subject, lists['gaps'][gap - 1],
+            pick(lists['pillars'], cells[1]), pick(lists['kpis'], cells[2]),
+            pick(lists['confidence'], cells[3])]
+    total = len(lists['gaps'])
+    linked = [n for n, r in rows.items() if r[0] != '—']
+    if not total or len(linked) < (total * 2 / 3 if partly else total):
         return ''
+    for n in range(1, total + 1):
+        rows.setdefault(n, ['—', '—', lists['gaps'][n - 1], '—', '—', '—'])
     head = ('| الإطار المرجعي | موضوع المتطلب | الفجوة المرتبطة | '
             'المبادرة | المؤشر | الخطر المرتبط |' if ar else
             '| Framework | Requirement subject | Gap | Initiative | Indicator '
@@ -270,6 +294,24 @@ def is_as_written(sections: Any) -> bool:
     return isinstance(meta, dict) and bool(meta.get('as_written'))
 
 
+def _one_box_a_line(body: str) -> str:
+    """«**Evidence:** ☐ a ☐ b» as a label and one line per item."""
+    out: List[str] = []
+    for line in body.split('\n'):
+        if '☐' not in line or line.lstrip().startswith('|'):
+            out.append(line)
+            continue
+        label, *items = [x.strip(' -*•') if i else x.strip()
+                         for i, x in enumerate(line.split('☐'))]
+        label = re.sub(r'^[-•]\s*$', '', label)
+        if label:
+            out += [label, '']
+        for item in items:
+            if item:
+                out += ['☐ ' + item, '']
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(out))
+
+
 def cleaned(sections: Dict[str, Any]) -> Dict[str, str]:
     """Saved sections ready for a file."""
     out = {}
@@ -278,5 +320,5 @@ def cleaned(sections: Dict[str, Any]) -> Dict[str, str]:
         body = _BANNER.sub(lambda m: '' if 'DRAFT DOCUMENT' in m.group(0)
                            else m.group(0), body)
         if body:
-            out[k] = body
+            out[k] = _one_box_a_line(body)
     return out
