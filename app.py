@@ -16201,6 +16201,9 @@ def _resolve_provider_timeout_excs(provider: str):
 # sentences from it to the end of the line, and with them its closing quotes.
 _JSON_ANSWER = re.compile(r'^\s*(?:```(?:json)?\s*)?(?:\{\s*["}]|\[\s*[\[{\]"])')
 _JSON_CONTENT = frozenset({'review', 'gap_diagnosis', 'diagnostic'})
+# Notes on a document, and the lines of it to correct. Told to begin with the
+# document itself, the model could not write them.
+_NOTES_CONTENT = 'agreement'
 
 
 def _chosen_domain():
@@ -16458,7 +16461,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
         "10. Do NOT use conversational filler like 'Here is your strategy' or 'I have created'.\n"
         "    Start each section directly with content."
     )
-    if content_type not in _JSON_CONTENT:
+    if content_type not in _JSON_CONTENT and content_type != _NOTES_CONTENT:
         system_prompt += table_format_rule
 
     # ── Grounding: no invented organisational facts ──
@@ -16486,7 +16489,8 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     system_prompt += (
         '\n\nThe answer is one JSON value and nothing else: no heading, no '
         'Markdown and no text before or after it.'
-        if content_type in _JSON_CONTENT else silence_rule)
+        if content_type in _JSON_CONTENT
+        else '' if content_type == _NOTES_CONTENT else silence_rule)
     
     # ── Estimate prompt size for routing decisions ──
     _prompt_tokens = _estimate_prompt_tokens(system_prompt, prompt, language)
@@ -16611,7 +16615,7 @@ def generate_ai_content(prompt, language='en', task_type='generate', content_typ
     
     if result:
         # Clean AI response to remove any instruction artifacts
-        if not _JSON_ANSWER.match(result):
+        if content_type != _NOTES_CONTENT and not _JSON_ANSWER.match(result):
             result = clean_ai_response(result)
         
         # ── Pillar 3: Track approximate token usage ──
@@ -96688,11 +96692,12 @@ def _agreeing(text, prompt, lang, content_type, user_id=None, fixed=(), extra=''
     if len(str(text or '')) < 1500:
         return text
     try:
-        answer = _generate_document(
-            _ag.prompt(text, lang, extra), lang, content_type,
+        answer = _generate_whole_document(
+            _ag.prompt(text, lang, extra), lang, _NOTES_CONTENT,
             user_id=user_id, rounds=1)[0]
         text, lines = _ag.corrected(text, answer, prompt, fixed)
-        print(f'[DOC-GEN] lines corrected to agree: {lines}', flush=True)
+        print(f'[DOC-GEN] {content_type}: lines corrected to agree: {lines}',
+              flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f'[DOC-GEN] agreement not checked: {exc}', flush=True)
     return text

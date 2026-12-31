@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
+from release_engine_v3.document_prompts import once
 from release_engine_v3.plain_document import (
     is_separator, looks_cut_off, split_row, tidy)
 
@@ -74,7 +75,7 @@ def split(text: str, section_of: Callable[[str], Any]) -> Dict[str, str]:
             found.setdefault(key, []).append(line)
     out = {}
     for n, k in enumerate(ORDER, 1):
-        body = _plain_names(tidy('\n'.join(found.get(k) or ()))).strip()
+        body = _plain_names(tidy(once('\n'.join(found.get(k) or ())))).strip()
         if not body:
             continue
         # a drafting notice is about the generator, not the organisation
