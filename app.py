@@ -93794,7 +93794,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     # the guides were written before the roadmap was: the months of the same
     # work, and who does it, are read against each other
     read = _agreeing_sections(
-        keep, ('vision', 'gaps', 'roadmap'), prompt, lang, fixed=('vision',),
+        keep, ('vision', 'gaps', 'roadmap', 'confidence'), prompt, lang, fixed=('vision',),
         extra=('الأهداف ومواعيدها ثابتة لا تُغيَّر: خطوات كل دليل وصفوف خارطة '
                'الطريق توافقها، ويوافق بعضها بعضاً في أشهر العمل نفسه ومنفذه، '
                'وكل صف يذكر المرحلة التي هو فيها فعلاً. وكل جملة أو خطوة '
@@ -93810,7 +93810,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                'order of their months: nothing is built on an unfinished output.'))
     try:
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
-            _ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt))))))
+            _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))))
         if not _ws.problems({k: read[k] for k in _ws.ORDER}, lang):
             keep = read
     except Exception as exc:  # noqa: BLE001
@@ -96713,6 +96713,12 @@ def _agreeing_sections(sections, keys, prompt, lang, fixed=(), extra=''):
     so its heartbeat runs through the request."""
     from release_engine_v3 import agreement as _ag
     text, stay = _ag.joined(sections, keys, fixed)
+    if 'confidence' in keys and keys[-1] == 'confidence':
+        # the score and its reasons are computed; only its tables are read
+        lines = text.split('\n')
+        own = len(str(sections.get('confidence') or '').split('\n'))
+        stay += [n for n in range(len(lines) - own + 1, len(lines) + 1)
+                 if not lines[n - 1].lstrip().startswith('|')]
     _strategy_heartbeat_begin_ai_call(section='strategy')
     try:
         return _ag.parted(sections, keys, _agreeing(

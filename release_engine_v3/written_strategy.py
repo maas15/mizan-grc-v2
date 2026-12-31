@@ -467,7 +467,50 @@ def on_time(sections: Dict[str, str], prompt: str) -> Dict[str, str]:
             continue
         cells[3] = cells[3][:months.start()] + '-'.join(agreed[gap])
         lines[rows[0]] = '| ' + ' | '.join(cells) + ' |'
+    # of several rows, the one that reaches the target of the gap ends with it:
+    # an objective had 70% by month 8 and the roadmap by month 14
+    for gap, target in _TARGET.findall(str(prompt or '')):
+        rows = found.get(gap, [])
+        if gap not in agreed or len(rows) < 2:
+            continue
+        start, end = map(int, agreed[gap])
+        for n in rows:
+            cells = [c.strip() for c in split_row(lines[n])]
+            months = _MONTHS.search(cells[3])
+            if int(months.group(2)) <= end or _AGAIN.match(cells[1]) or not re.search(
+                    rf'(?<![\d.]){target}\s*[%٪]', cells[1] + ' ' + cells[4]):
+                continue
+            first = int(months.group(1))
+            cells[3] = (cells[3][:months.start()]
+                        + f'{first if first < end else start}-{end}')
+            lines[n] = '| ' + ' | '.join(cells) + ' |'
     return dict(sections, roadmap='\n'.join(lines))
+
+
+_TARGET = re.compile(
+    r'(?m)^- (?:الفجوة|Gap) (\d+) \(.*? — (?:الأشهر|months) \d{1,2}-\d{1,2}\b.*?'
+    r'[:：]\s*(\d{1,3})\s*[%٪][^\n:]*$')
+_AGAIN = re.compile(r'\s*(?:إعادة|مراجعة|تحديث|الحفاظ|re-?|review|maintain|updat)', re.I)
+
+
+def by_others(sections: Dict[str, str]) -> Dict[str, str]:
+    """A guide step that appoints the director is not done by the director,
+    but by who did the step before it."""
+    out, before = [], ''
+    for line in (sections.get('gaps') or '').split('\n'):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        if len(cells) == 5 and cells[0].isdigit():
+            role = re.match(r'(?:استكمال\s+)?(?:تعيين|appoint(?:ing)?(?:\s+the)?)\s+(\S+(?:\s+\S+){1,2})',
+                            cells[1], re.I)
+            if role and before and role.group(1).lower() in cells[2].lower() \
+                    and role.group(1).lower() not in before.lower():
+                cells[2] = before
+                line = '| ' + ' | '.join(cells) + ' |'
+            before = cells[2]
+        else:
+            before = ''
+        out.append(line)
+    return dict(sections, gaps='\n'.join(out))
 
 
 _WHEN = re.compile(

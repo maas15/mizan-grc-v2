@@ -443,7 +443,11 @@ def scored(text):
                 cells = [c.strip() for c in cells]
                 cells[-1] = word.sub(found.group(), cells[-1], count=1)
                 lines[n] = '| ' + ' | '.join(cells) + ' |'
-    if total == 100 and top == 100:
+    # only where a test scores 1, 0.5 or 0; one that scores 100, 50 or 0 is
+    # weighted right with the division
+    prose = '\n'.join(x for x in lines if not x.lstrip().startswith('|'))
+    if total == 100 and top == 100 and re.search(r'0[.,٫]5|نصف|\bhalf\b', prose, re.I) \
+            and not re.search(r'(?<![\d.,])50(?![\d.,]?\d)', prose):
         lines = [x if x.lstrip().startswith('|') or not re.search(r'[×x*]', x)
                  else re.sub(r'\s*[÷/]\s*100(?!\s*[×x*\d])', '', x) for x in lines]
     return '\n'.join(lines)
