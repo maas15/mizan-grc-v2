@@ -93699,6 +93699,13 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                 out[key] = ('يذكر أطراً لم تُختر: ' if lang == 'ar' else
                             'it names standards that were not selected: '
                             ) + ', '.join(names)
+        short = _ws.unmeasured(secs, prompt)
+        if short and 'kpis' not in out:
+            out['kpis'] = (
+                f'ينقص الجدول {short} من المؤشرات المعتمدة: لكل فجوة صف بمؤشرها '
+                'ومستهدفه' if lang == 'ar' else
+                f'the table lacks {short} of the agreed indicators: one row for '
+                'each gap with its indicator and target')
         return out
 
     bad = _ws.problems(sections, lang)
@@ -93742,7 +93749,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
         return None
     left = _others(sections)
     if left:
-        print(f'[STRATEGY-{lang}] still names other standards: {left}',
+        print(f'[STRATEGY-{lang}] still not as asked: {left}',
               flush=True)
     try:
         confidence_basis.grade_section(
@@ -93788,7 +93795,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     try:
         keep = _ws.link_pillars(_ws.fit_phases(
             _ws.same_months(_ws.in_its_phase(
-                _ws.after_it_ends(keep)))))
+                _ws.taught_first(_ws.after_it_ends(keep))))))
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
     # the guides were written before the roadmap was: the months of the same
@@ -93814,6 +93821,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                'month of the change is the same in every place, and work that '
                'begins after it is given to the permanent one.'))
     try:
+        read = _ws.after_what_is_ready(read)
         read = _ws.after_the_interim(
             _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
@@ -93934,12 +93942,20 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
         if not _bs.problems(sections, lang):
             # one more reading, of the parts that must agree with each other;
             # the paper is complete already, so a failure here costs nothing
+            link = {}
+            try:
+                again, _done = _generate_document(
+                    _bs.cover_prompt(sections, lang), lang, 'strategy')
+                sections, link = _bs.covered(sections, again, lang)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[BOARD] objectives not traced: {exc!r}', flush=True)
             try:
                 again, _done = _generate_document(
                     _bs.align_prompt(sections, lang), lang, 'strategy')
                 sections = _bs.aligned(sections, again, lang)
             except Exception as exc:  # noqa: BLE001
                 print(f'[BOARD] not aligned: {exc}', flush=True)
+            sections = _bs.on_the_day(sections, link, lang)
             read = _agreeing_sections(sections, _bs.KEYS, prompt, lang)
             if not _bs.problems(read, lang):
                 sections = read

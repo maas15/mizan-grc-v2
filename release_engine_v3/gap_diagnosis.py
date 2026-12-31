@@ -161,35 +161,31 @@ def parse(answer: Any) -> List[Dict[str, str]]:
         after = re.match(r'\s*(\d+)\s*$', str(item.get('after') or ''))
         if after:
             needs[number] = int(after.group(1))
-    _on_the_analysis(place, needs)
-    _in_order(place, needs)
+    built = _on_the_analysis(place)
+    needs = {n: b for n, b in needs.items() if built.get(b) != n}
+    for order in (needs, built, needs):
+        _in_order(place, order)
     return out[:7] if len(out) >= 3 else []
 
 
 _ANALYSIS = re.compile(
     r'تحليل\s+(?:الأثر|أثر|تأثير)|business impact analysis|\bBIA\b', re.I)
 _PLAN = re.compile(
-    r'خط(?:ة|ط)\s+(?:\S+\s+)?(?:ال)?(?:استمرارية|تعافي|الاستمرارية|التعافي)'
-    r'|(?:continuity|recovery) (?:\w+ )?plans?', re.I)
+    r'خط(?:ة|ط)\s+(?:\S+\s+)?(?:ال)?(?:استمرارية|تعافي|بديلة)'
+    r'|(?:continuity|recovery|contingency) (?:\w+ )?plans?', re.I)
 
 
-def _on_the_analysis(place: Dict[int, Dict[str, str]],
-                     needs: Dict[int, int]) -> None:
-    """A continuity plan is built on the impact analysis, whether or not the
-    model said so: it dated the plan 3-7 and the analysis 3-5."""
-    def work(gap):
-        return gap.get('action', '')
-    first = next((n for n, g in place.items() if _ANALYSIS.search(work(g))
-                  and not _PLAN.search(work(g))), None)
+def _on_the_analysis(place: Dict[int, Dict[str, str]]) -> Dict[int, int]:
+    """Continuity plan -> the impact analysis it is built on. The model names
+    one thing a plan waits for, and that was the manager to be appointed: the
+    plan was dated 3-8 and the analysis 3-5."""
+    first = next((n for n, g in place.items() if _ANALYSIS.search(g['name'])), None) \
+        or next((n for n, g in place.items() if _ANALYSIS.search(g.get('action', ''))
+                 and not _PLAN.search(g['name'] + ' ' + g.get('action', ''))), None)
     if first is None:
-        return
-    for number, gap in place.items():
-        if number != first and _PLAN.search(work(gap)) \
-                and not _ANALYSIS.search(work(gap)):
-            if not needs.get(number):
-                needs[number] = first
-            if needs.get(first) == number:
-                needs[first] = 0
+        return {}
+    return {n: first for n, g in place.items() if n != first and _PLAN.search(
+        g['name'] + ' ' + g.get('action', ''))}
 
 
 def _in_order(place: Dict[int, Dict[str, str]], needs: Dict[int, int]) -> None:

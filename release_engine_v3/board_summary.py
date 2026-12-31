@@ -14,7 +14,7 @@ from typing import Dict, Sequence
 
 from release_engine_v3.plain_document import looks_cut_off, tidy
 from release_engine_v3.supporting_prompts import numbered_sections
-from release_engine_v3.written_strategy import _rows
+from release_engine_v3.written_strategy import _rows, months_in
 
 KEYS = ('vision', 'pillars', 'gaps', 'roadmap', 'kpis', 'confidence')
 
@@ -404,9 +404,12 @@ def as_told(sections: Dict[str, str], challenges: object) -> Dict[str, str]:
     return out
 
 
+_PLACES = (('الأول', '1', 'أ', 'A', 'one'), ('الثاني', '2', 'ب', 'B', 'two'),
+           ('الثالث', '3', 'ج', 'C', 'three'), ('الرابع', '4', 'د', 'D', 'four'))
 _OPTION = re.compile(
-    r'^\W*(?P<no>الخيار\s+(?:الأول|الثاني|الثالث|الرابع|\d+|[أبجد])|Option\s+(?:\d+|[A-D]))'
-    r'\s*[:：.–—-]\s*(?P<name>[^|]+)$', re.I)
+    r'^\W*(?:(?:الخيار|Option)\s+)?(?P<no>' + '|'.join(
+        w for place in _PLACES for w in place)
+    + r')\s*[:：.)–—-]\s*(?P<name>[^|]+)$', re.I)
 
 
 def one_option(sections: Dict[str, str]) -> Dict[str, str]:
@@ -418,21 +421,142 @@ def one_option(sections: Dict[str, str]) -> Dict[str, str]:
         cells = line.strip().strip('|').split('|') if line.lstrip().startswith('|') else []
         m = _OPTION.match(cells[0].strip(' *')) if len(cells) == 5 else None
         if m:
-            name = re.sub(r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
-                          m.group('name'), flags=re.I).strip(' *_«»"')
-            names[' '.join(m.group('no').lower().split())] = name
+            place = next(i for i, p in enumerate(_PLACES)
+                         if m.group('no').lower() in [w.lower() for w in p])
+            names[place] = re.sub(
+                r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
+                m.group('name'), flags=re.I).strip(' *_«»"')
     out = dict(sections)
     for key in ('vision', 'roadmap', 'confidence'):
         text = str(out.get(key) or '')
-        for no, name in names.items():
-            head = r'\s+'.join(map(re.escape, no.split()))
-            text = re.sub(
-                rf'(?i)(?<!\w)({head})(\W{{0,6}}?)([«"“])[^«»"“”|\n]{{4,120}}([»"”])',
-                lambda m, name=name: m.group(1) + m.group(2) + m.group(3)
-                + name + m.group(4), text)
+        for place, name in names.items():
+            head = (r'(?<!\w)((?:الخيار|Option)\s+(?:' + '|'.join(_PLACES[place]) + r'))(?!\w)')
+
+            def named(m, name=name):
+                # without bold or quotation marks the sentence may run on
+                if m.group(4)[:1] not in ('*', '»', '"', '”') and len(m.group(3).split()) > 5:
+                    return m.group()
+                return m.group(1) + m.group(2) + name + m.group(4)
+            # in quotation marks, or after a colon up to the end of the bold
+            # words, a comma or a full stop
+            text = re.sub(rf'(?i){head}(\W{{0,6}}?[«"“])([^«»"“”|\n]{{4,120}})([»"”])',
+                          named, text)
+            text = re.sub(rf'(?i){head}(\*{{0,2}}\s*[:：]\s*\*{{0,2}}\s*)(?!\s*{re.escape(name)})'
+                          r'([^\W\d][^«»"“”|*\n،,.؛;:()]{3,70})(\*\*|[،,.؛;(]|$)',
+                          named, text, flags=re.M)
         # «مسؤولة اسمياً» says that the duty is in name only
         text = re.sub(r'(المسؤولية) الاسمية', r'\1', text)
         text = re.sub(r'((?:مسؤول|تدير|يدير|تتولى|يتولى)[^\s|]*) اسمياً', r'\1', text)
         if text:
             out[key] = text
+    return out
+
+
+def _table(body: str, columns: int):
+    """(line number, cells) of the counted rows with that many columns."""
+    for n, line in enumerate(str(body or '').split('\n')):
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if line.lstrip().startswith('|') and len(cells) == columns and cells[0].isdigit():
+            yield n, cells
+
+
+def cover_prompt(sections: Dict[str, str], lang: str) -> str:
+    """Ask which roadmap activity completes each objective.
+
+    A university was promised that no message leaves unencrypted by month 9,
+    and no activity in its roadmap put the encryption in place."""
+    paper = f"{sections['vision']}\n\n{sections['roadmap']}"
+    if lang_of(lang) == 'ar':
+        return f"""هذان قسما الأهداف وخارطة التنفيذ من ملخص مجلس الإدارة نفسه:
+
+{paper}
+
+لكل هدف في جدول الأهداف: ما آخر نشاط في الخارطة يكتمل به كل ما ورد في اسم الهدف ومستهدفه، ولو في شهر غير شهر الهدف؟ إن كان جزء من الهدف لا ينفذه أي نشاط، فاكتب 0، واكتب في بقية الأعمدة العمل نفسه الذي ينفذ ذلك الجزء، لا التحقق منه ولا قياسه ولا إعداد تقرير عنه: مالكه دور ورد أعلاه وعُيّن قبل بدء العمل، وشهره هو شهر الهدف. وتعليق العمل مؤقتاً ليس تنفيذاً لحله الدائم. وما ينفذه نشاط قائم، ولو بصياغة أخرى أو في شهر آخر، ليس ناقصاً. وإن لم ينقص شيء فاكتب «-» في بقية الأعمدة.
+| رقم الهدف | رقم النشاط | رقم المرحلة | النشاط الناقص | المالك التنفيذي | الشهر | ما يراجعه المجلس |
+|---|---|---|---|---|---|---|
+
+أجب بهذا الجدول وحده، بصف واحد لكل هدف، والأرقام بالأرقام لا بالحروف."""
+    return f"""These are the objectives and the roadmap of one board summary:
+
+{paper}
+
+For each objective in the table: which is the last activity of the roadmap with which everything in its name and target is complete, even in another month than the objective's? When no activity carries out a part of the objective, write 0, and in the other columns the very work that carries out that part, not a check, measurement or report of it: its owner is a role named above and appointed before the work begins, and its month is the month of the objective. Suspending something for the time being is not its lasting solution. What an activity already does, in other words or in another month, is not missing. When nothing is missing write "-" in the other columns.
+| Objective no. | Activity no. | Phase no. | Missing activity | Executive owner | Month | What the board reviews |
+|---|---|---|---|---|---|---|
+
+Answer with this table only, one row per objective, numbers in figures."""
+
+
+def covered(sections: Dict[str, str], answer: str, lang: str):
+    """(sections with the missing activities in the roadmap, objective -> the
+    number of the activity that completes it)."""
+    ar = lang_of(lang) == 'ar'
+    lines = str(sections.get('roadmap') or '').split('\n')
+    rows = [(n, c) for n, c in _table(sections.get('roadmap'), 6)]
+    goals = {int(c[0]) for _n, c in _table(sections.get('vision'), 5)}
+    if not rows or not goals:
+        return sections, {}
+    phases = list(dict.fromkeys(c[1] for _n, c in rows))
+    ends = [max(months_in(c[4]) or [0]) for _n, c in rows]
+    paper = f"{sections['vision']} {sections['roadmap']} {sections.get('kpis')}"
+    # each row with the objectives it completes
+    table = [(line, end, set()) for (n, _c), end in zip(rows, ends) for line in [lines[n]]]
+    text = str(answer or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    seen = set()
+    for line in text.split('\n'):
+        cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        if len(cells) != 7 or not (cells[0].isdigit() and cells[1].isdigit()):
+            continue
+        goal, done = int(cells[0]), int(cells[1])
+        if goal not in goals or goal in seen:
+            continue
+        seen.add(goal)
+        if 0 < done <= len(rows):
+            table[next(i for i, t in enumerate(table) if t[0] == lines[rows[done - 1][0]])][2].add(goal)
+            continue
+        phase, month = (re.search(r'\d+', cells[i]) for i in (2, 5))
+        roles = re.split(r'\s*(?:[،,/]|\s[—–-]\s)\s*', cells[4])
+        if done or not phase or not month or not 1 <= int(month.group()) <= 24 \
+                or not 0 < int(phase.group()) <= len(phases) or len(cells[3]) < 10 \
+                or len(cells[6]) < 4 or not all(r and r in paper for r in roles):
+            continue
+        month, label = int(month.group()), phases[int(phase.group()) - 1]
+        # the phase that has this month, whatever number was given
+        spans = [re.search(r'(\d+)\s*[-–—]\s*(\d+)', p) for p in phases]
+        if all(spans):
+            label = next((p for p, m in zip(phases, spans) if month <= int(m.group(2))), label)
+        row = '| ' + ' | '.join(('0', label, cells[3], cells[4],
+                                 f'الشهر {month}' if ar else f'Month {month}', cells[6])) + ' |'
+        same = [i for i, t in enumerate(table) if t[0].split('|')[2] == row.split('|')[2]]
+        at = next((i for i in same if table[i][1] > month), same[-1] + 1)
+        table.insert(at, (row, month, {goal}))
+    first, last = rows[0][0], rows[-1][0]
+    if last - first + 1 != len(rows):
+        return sections, {}
+    link = {g: i for i, t in enumerate(table, 1) for g in t[2]}
+    new = [re.sub(r'(\|\s*)\d+', rf'\g<1>{i}', t[0], count=1) for i, t in enumerate(table, 1)]
+    return dict(sections, roadmap='\n'.join(lines[:first] + new + lines[last + 1:])), link
+
+
+def on_the_day(sections: Dict[str, str], link: Dict[int, int], lang: str) -> Dict[str, str]:
+    """An objective is due in the month its activity ends, and the 12-month
+    column promises nothing that is due after month 12."""
+    ar = lang_of(lang) == 'ar'
+    out = dict(sections)
+    ends = {int(c[0]): max(months_in(c[4]) or [0]) for _n, c in _table(out.get('roadmap'), 6)}
+    lines = str(out.get('vision') or '').split('\n')
+    for n, cells in _table(out.get('vision'), 5):
+        end, due = ends.get(link.get(int(cells[0]), 0), 0), months_in(cells[4])
+        if end and len(due) == 1 and due[0] != end:
+            cells[4] = f'الشهر {end}' if ar else f'Month {end}'
+            lines[n] = '| ' + ' | '.join(cells) + ' |'
+    out['vision'] = '\n'.join(lines)
+    lines = str(out.get('kpis') or '').split('\n')
+    for n, cells in _table(out.get('kpis'), 6):
+        late = max(months_in(cells[3]) or [0])
+        if late > 12:
+            cells[3] = (f'لم يحن موعده: يكتمل في الشهر {late}' if ar else
+                        f'Not due yet: completed in month {late}')
+            lines[n] = '| ' + ' | '.join(cells) + ' |'
+    out['kpis'] = '\n'.join(lines)
     return out
