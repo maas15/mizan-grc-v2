@@ -93753,8 +93753,8 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     # before the matrix, which links each gap to the initiatives it finds
     _strategy_heartbeat_begin_ai_call(section='strategy')
     try:
-        keep = _ws.on_time(
-            _ws.one_row(_ws.one_work(keep)), prompt)
+        keep = _ws.goals_end(_ws.on_time(
+            _ws.one_row(_ws.one_work(keep)), prompt), prompt)
         keep = _ws.schedule(keep, _generate_document(
             _ws.schedule_prompt(keep, lang), lang, 'strategy',
             user_id=user_id, rounds=1)[0], lang)
@@ -93799,7 +93799,9 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                'الطريق توافقها، ويوافق بعضها بعضاً في أشهر العمل نفسه ومنفذه، '
                'وكل صف يذكر المرحلة التي هو فيها فعلاً. وكل جملة أو خطوة '
                'تجعل عملاً شرطاً لآخر أو مبنياً على ناتجه، في المقدمة وفي '
-               'الأدلة، توافق ترتيب أشهرهما: لا يُبنى عمل على ناتج لم يكتمل.'
+               'الأدلة، توافق ترتيب أشهرهما: لا يُبنى عمل على ناتج لم يكتمل. '
+               'والمنصب الذي يتولاه مؤقت ثم دائم: شهر تولي الدائم واحد في '
+               'كل موضع، وما يبدأ بعده باسم الدائم لا المؤقت.'
                if lang == 'ar' else
                'The objectives and their dates do not change: the steps of each '
                'guide and the rows of the roadmap agree with them, and with each '
@@ -93807,10 +93809,15 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                'the phase it really stands in. Every sentence or step, in the '
                'introduction and in the guides, that makes one piece of work a '
                'condition of another or builds on its output agrees with the '
-               'order of their months: nothing is built on an unfinished output.'))
+               'order of their months: nothing is built on an unfinished output. '
+               'Where an interim holder comes before a permanent one, the '
+               'month of the change is the same in every place, and work that '
+               'begins after it is given to the permanent one.'))
     try:
+        read = _ws.after_the_interim(
+            _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
-            _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))))
+            _ws.owners_exist(read, data.get('challenges')))))
         if not _ws.problems({k: read[k] for k in _ws.ORDER}, lang):
             keep = read
     except Exception as exc:  # noqa: BLE001
@@ -93937,6 +93944,7 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
             if not _bs.problems(read, lang):
                 sections = read
             sections['kpis'] = _bs.with_a_doer(sections['kpis'])
+            sections = _bs.one_option(sections)
             sections = _bs.as_told(sections, data.get('challenges'))
     except (ProviderTimeoutError, RuntimeError) as exc:
         print(f'[BOARD] generation failed: {exc}', flush=True)

@@ -402,3 +402,37 @@ def as_told(sections: Dict[str, str], challenges: object) -> Dict[str, str]:
             rf'(?:\s*\((?:{word})\))?', re.I)
         out = {k: wrong.sub(name, v) for k, v in out.items()}
     return out
+
+
+_OPTION = re.compile(
+    r'^\W*(?P<no>الخيار\s+(?:الأول|الثاني|الثالث|الرابع|\d+|[أبجد])|Option\s+(?:\d+|[A-D]))'
+    r'\s*[:：.–—-]\s*(?P<name>[^|]+)$', re.I)
+
+
+def one_option(sections: Dict[str, str]) -> Dict[str, str]:
+    """The decision and the recommendation call an option by the name it has in
+    the table: the board was asked for «بناء الحوكمة» and advised to take
+    «الإصلاح الموجَّه», both «الخيار الثاني»."""
+    names = {}
+    for line in str(sections.get('gaps') or '').split('\n'):
+        cells = line.strip().strip('|').split('|') if line.lstrip().startswith('|') else []
+        m = _OPTION.match(cells[0].strip(' *')) if len(cells) == 5 else None
+        if m:
+            name = re.sub(r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
+                          m.group('name'), flags=re.I).strip(' *_«»"')
+            names[' '.join(m.group('no').lower().split())] = name
+    out = dict(sections)
+    for key in ('vision', 'roadmap', 'confidence'):
+        text = str(out.get(key) or '')
+        for no, name in names.items():
+            head = r'\s+'.join(map(re.escape, no.split()))
+            text = re.sub(
+                rf'(?i)(?<!\w)({head})(\W{{0,6}}?)([«"“])[^«»"“”|\n]{{4,120}}([»"”])',
+                lambda m, name=name: m.group(1) + m.group(2) + m.group(3)
+                + name + m.group(4), text)
+        # «مسؤولة اسمياً» says that the duty is in name only
+        text = re.sub(r'(المسؤولية) الاسمية', r'\1', text)
+        text = re.sub(r'((?:مسؤول|تدير|يدير|تتولى|يتولى)[^\s|]*) اسمياً', r'\1', text)
+        if text:
+            out[key] = text
+    return out
