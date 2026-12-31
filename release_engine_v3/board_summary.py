@@ -10,11 +10,12 @@ no ready-made rows.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Dict, Sequence
 
 from release_engine_v3.plain_document import looks_cut_off, tidy
 from release_engine_v3.supporting_prompts import numbered_sections
-from release_engine_v3.written_strategy import _rows, months_in
+from release_engine_v3.written_strategy import _rows, _stems, months_in
 
 KEYS = ('vision', 'pillars', 'gaps', 'roadmap', 'kpis', 'confidence')
 
@@ -87,7 +88,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
 - المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
 - في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل. ومن ينفذ العمل فيها هو نفسه مالكه التنفيذي في الخارطة.
-- خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
+- كل خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري يخصه في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
 - موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
 - {how}
 
@@ -176,7 +177,7 @@ Rules:
 - Name a gap in words, never by its number: the board does not see the table of gaps above.
 - The same indicator has the same target for the same month in the objectives, the dashboard and the roadmap.
 - Every row of the RACI table has exactly one A and at least one R, and the one who does the work there is its executive owner in the roadmap.
-- A risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
+- Every risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure of its own in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
 - One date for the same work in every section. Give no work to a role before the month it is appointed; name who carries it until then.
 - {how}
 
@@ -296,7 +297,26 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
     it in the first prompt was not enough."""
     paper = '\n\n'.join(sections[k] for k in (
         'vision', 'roadmap', 'kpis', 'confidence'))
-    if lang_of(lang) == 'ar':
+    option, risks = _recommended(sections), _critical(sections)
+    ar = lang_of(lang) == 'ar'
+    told = ''
+    if option:
+        told += (f'\n- اسم الخيار الموصى به ومدته واستثماره من القسم 3، يُكتب بلفظه في القسمين 1 و6: '
+                 f'{option}.' if ar else
+                 '\n- The recommended option with its duration and investment in section 3, written in '
+                 f'these words in sections 1 and 6: {option}.')
+    if risks:
+        listed = '\n'.join(f'  {n}. {r}' for n, r in enumerate(risks, 1))
+        told += ('\n- هذه مخاطر القسم 3 الحرجة القائمة الآن. لكل واحد منها، لا لأولها وحده، إجراء مؤقت '
+                 'يخصه في القرار المطلوب وفي التوصية: ما الذي يُفعل أو يُعلَّق من يوم الاعتماد، ومن '
+                 'يتولاه ممن يشغلون مناصبهم اليوم، وإلى أي شهر. ولا يُكتب أن عملاً منها لا يبدأ قبل '
+                 f'التعيينات:\n{listed}' if ar else
+                 '\n- These are the critical risks of section 3 that exist now. Each of them, not only '
+                 'the first, has an interim measure of its own in the decision requested and in the '
+                 'recommendation: what is done or suspended from the day of approval, who does it among '
+                 'those already in post, and until which month. Do not write that this work waits for '
+                 f'the appointments:\n{listed}')
+    if ar:
         return f"""هذه أربعة أقسام من ملخص مجلس الإدارة نفسه:
 
 {paper}
@@ -306,10 +326,10 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 - إن حدد هدف مستهدفاً لشهر، فاللوحة تحمل المستهدف نفسه للشهر نفسه: ما مستهدفه 95% في الشهر 12 يُكتب 95% في عمود 12 شهراً، ولا يقل عنه في عمود 24 شهراً.
 - إن انتهى الهدف بعد الشهر 12، فمستهدفه في عمود 24 شهراً، ويحمل عمود 12 شهراً مستهدفاً مرحلياً أدنى منه أو «خط أساس مقاس»، لا المستهدف النهائي ولا صفراً ولا عبارة مثل «قيد التنفيذ». وما ينتهي في الشهر 12 أو قبله يحمل مستهدفه في العمودين.
 - كل مهلة في القسم 6، في الاستجابات والتوصية، توافق موعد العمل نفسه في الخارطة: عمل ينتهي في الشهر 6 لا يُطلب إكماله خلال 90 يوماً. وما يُطلب قبله يُسمى إجراءً مؤقتاً يختلف عن العمل الكامل.
-- خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
+- كل خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري يخصه في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
 - الخيار الموصى به ومستوى استثماره يبقيان كما وردا في القسمين 1 و6.
 - الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس، ويُكتب بالوحدة التي ورد بها دون تحويل.
-- كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل."""
+- كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل، وR لعمود مالك العمل في الخارطة.{told}"""
     return f"""These are four sections of one board summary:
 
 {paper}
@@ -319,10 +339,31 @@ Read them together, then write sections 1, 5 and 6 again, complete with their he
 - When an objective sets a target for a month, the dashboard has the same target for that month: 95% by month 12 is 95% in the 12-month column, and no less in the 24-month column.
 - When an objective ends after month 12, its target stands in the 24-month column, and the 12-month column has a lower interim target or "Measured baseline", not the final target, zero or words such as "In progress". What ends in month 12 or before has its target in both columns.
 - Every deadline in section 6, in the responses and the recommendation, agrees with the date of the same work in the roadmap: work that ends in month 6 is not asked for within 90 days. What is wanted sooner is named as an interim measure that differs from the full work.
-- A risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
+- Every risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure of its own in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
 - The option recommended and its level of investment stay as sections 1 and 6 name them.
 - The current state is a figure only where the sections above say it was measured, in the unit they give it in and not converted.
-- Every row of the RACI table has exactly one A and at least one R."""
+- Every row of the RACI table has exactly one A and at least one R, and the R stands in the column of the owner of the work in the roadmap.{told}"""
+
+
+def _recommended(sections: Dict[str, str]) -> str:
+    """«الخيار الثاني: اسمه، 24 شهراً، 2 – 3 ملايين ريال» from the table."""
+    for line in str(sections.get('gaps') or '').split('\n'):
+        cells = [c.strip(' *') for c in line.strip().strip('|').split('|')]
+        if line.lstrip().startswith('|') and len(cells) == 5 and re.search(
+                r'\((?:الخيار )?(?:الموصى|recommended)', cells[0], re.I):
+            ar = re.search('[\u0600-\u06ff]', cells[0])
+            name = re.sub(r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
+                          cells[0], flags=re.I).strip()
+            if not re.match(r'الخيار|option', name, re.I):
+                name = ('الخيار ' if ar else 'Option ') + name
+            return ('، ' if ar else ', ').join((name, cells[2], cells[3]))
+    return ''
+
+
+def _critical(sections: Dict[str, str]) -> list:
+    """The risks of section 3 that are called critical or urgent."""
+    return [c[1] for _n, c in _table(sections.get('gaps'), 5)
+            if re.search(r'حرج|لا [يت]حتمل|critical|urgent', c[4], re.I)]
 
 
 def _parted(body: str):
@@ -434,7 +475,7 @@ def one_option(sections: Dict[str, str]) -> Dict[str, str]:
 
             def named(m, name=name):
                 # without bold or quotation marks the sentence may run on
-                if m.group(4)[:1] not in ('*', '»', '"', '”') and len(m.group(3).split()) > 5:
+                if not m.group(4).strip(' ،,.؛;(') and len(m.group(3).split()) > 5:
                     return m.group()
                 return m.group(1) + m.group(2) + name + m.group(4)
             # in quotation marks, or after a colon up to the end of the bold
@@ -444,6 +485,13 @@ def one_option(sections: Dict[str, str]) -> Dict[str, str]:
             text = re.sub(rf'(?i){head}(\*{{0,2}}\s*[:：]\s*\*{{0,2}}\s*)(?!\s*{re.escape(name)})'
                           r'([^\W\d][^«»"“”|*\n،,.؛;:()]{3,70})(\*\*|[،,.؛;(]|$)',
                           named, text, flags=re.M)
+            # «الخيار الثاني — التحوّل المرحلي خلال 24 شهراً باستثمار …»
+            text = re.sub(rf'(?i){head}(\*{{0,2}}\s+[—–-]\s+\*{{0,2}})(?!\s*{re.escape(name)})'
+                          # a reason or a remark is not a name
+                          r'(?!(?:و?هو|و?هي|ل?أن|لأنه|لأنها|لكونه|الذي|التي|أي|مع|إذ|بما|دون|و?ذلك'
+                          r'|which|that|because|since|as|it|with|the one)\b)'
+                          r'([^\W\d][^«»"“”|*\n،,.؛;:()—–]{3,80}?)(\*\*|\s+(?:خلال|على مدى|بمدة|لمدة|باستثمار'
+                          r'|بميزانية|over|with an?|at an?|for)\s|\s+[—–]\s|[،,.؛;(]|$)', named, text, flags=re.M)
         # «مسؤولة اسمياً» says that the duty is in name only
         text = re.sub(r'(المسؤولية) الاسمية', r'\1', text)
         text = re.sub(r'((?:مسؤول|تدير|يدير|تتولى|يتولى)[^\s|]*) اسمياً', r'\1', text)
@@ -466,6 +514,7 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
     A university was promised that no message leaves unencrypted by month 9,
     and no activity in its roadmap put the encryption in place."""
     paper = f"{sections['vision']}\n\n{sections['roadmap']}"
+    signs = '\n'.join(f'{c[0]}. {c[1]}: {c[4]}' for _n, c in _table(sections.get('kpis'), 6))
     if lang_of(lang) == 'ar':
         return f"""هذان قسما الأهداف وخارطة التنفيذ من ملخص مجلس الإدارة نفسه:
 
@@ -475,7 +524,13 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
 | رقم الهدف | رقم النشاط | رقم المرحلة | النشاط الناقص | المالك التنفيذي | الشهر | ما يراجعه المجلس |
 |---|---|---|---|---|---|---|
 
-أجب بهذا الجدول وحده، بصف واحد لكل هدف، والأرقام بالأرقام لا بالحروف."""
+ثم لكل مؤشر من مؤشرات لوحة الأداء التالية، ومعه مستهدفه النهائي: ما آخر نشاط في الخارطة يبلغ به مستهدفه؟ واكتب 0 إن لم يوجد.
+{signs}
+
+| رقم المؤشر | رقم النشاط |
+|---|---|
+
+أجب بالجدولين وحدهما، بصف واحد لكل هدف ولكل مؤشر، والأرقام بالأرقام لا بالحروف."""
     return f"""These are the objectives and the roadmap of one board summary:
 
 {paper}
@@ -484,12 +539,19 @@ For each objective in the table: which is the last activity of the roadmap with 
 | Objective no. | Activity no. | Phase no. | Missing activity | Executive owner | Month | What the board reviews |
 |---|---|---|---|---|---|---|
 
-Answer with this table only, one row per objective, numbers in figures."""
+Then for each of these indicators of the dashboard, given with its final target: which is the last activity of the roadmap with which it reaches the target? Write 0 when there is none.
+{signs}
+
+| Indicator no. | Activity no. |
+|---|---|
+
+Answer with the two tables only, one row per objective and per indicator, numbers in figures."""
 
 
 def covered(sections: Dict[str, str], answer: str, lang: str):
     """(sections with the missing activities in the roadmap, objective -> the
-    number of the activity that completes it)."""
+    number of the activity that completes it). An indicator stands there by
+    its name."""
     ar = lang_of(lang) == 'ar'
     lines = str(sections.get('roadmap') or '').split('\n')
     rows = [(n, c) for n, c in _table(sections.get('roadmap'), 6)]
@@ -503,8 +565,15 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
     table = [(line, end, set()) for (n, _c), end in zip(rows, ends) for line in [lines[n]]]
     text = str(answer or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
     seen = set()
+    signs = {int(c[0]): c[1] for _n, c in _table(sections.get('kpis'), 6)}
     for line in text.split('\n'):
         cells = [c.strip(' *`') for c in line.strip().strip('|').split('|')]
+        # «7 و8»: the last of them
+        done = max(map(int, re.findall(r'\d+', cells[-1])), default=0)
+        if len(cells) == 2 and cells[0].isdigit() and int(cells[0]) in signs and 0 < done <= len(rows):
+            own = lines[rows[done - 1][0]]
+            next(t for t in table if t[0] == own)[2].add(signs[int(cells[0])])
+            continue
         if len(cells) != 7 or not (cells[0].isdigit() and cells[1].isdigit()):
             continue
         goal, done = int(cells[0]), int(cells[1])
@@ -520,6 +589,13 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
                 or not 0 < int(phase.group()) <= len(phases) or len(cells[3]) < 10 \
                 or len(cells[6]) < 4 or not all(r and r in paper for r in roles):
             continue
+        # the same work in other words is there already
+        words = _stems(cells[3])
+        same = next((n for n, c in rows if c[5] == cells[6]
+                     or len(words & _stems(c[2])) >= .6 * max(1, len(words))), None)
+        if same is not None:
+            next(t for t in table if t[0] == lines[same])[2].add(goal)
+            continue
         month, label = int(month.group()), phases[int(phase.group()) - 1]
         # the phase that has this month, whatever number was given
         spans = [re.search(r'(\d+)\s*[-–—]\s*(\d+)', p) for p in phases]
@@ -527,8 +603,8 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
             label = next((p for p, m in zip(phases, spans) if month <= int(m.group(2))), label)
         row = '| ' + ' | '.join(('0', label, cells[3], cells[4],
                                  f'الشهر {month}' if ar else f'Month {month}', cells[6])) + ' |'
-        same = [i for i, t in enumerate(table) if t[0].split('|')[2] == row.split('|')[2]]
-        at = next((i for i in same if table[i][1] > month), same[-1] + 1)
+        near = [i for i, t in enumerate(table) if t[0].split('|')[2] == row.split('|')[2]]
+        at = next((i for i in near if table[i][1] > month), near[-1] + 1)
         table.insert(at, (row, month, {goal}))
     first, last = rows[0][0], rows[-1][0]
     if last - first + 1 != len(rows):
@@ -554,6 +630,15 @@ def on_the_day(sections: Dict[str, str], link: Dict[int, int], lang: str) -> Dic
     lines = str(out.get('kpis') or '').split('\n')
     for n, cells in _table(out.get('kpis'), 6):
         late = max(months_in(cells[3]) or [0])
+        # work of month 21 cannot be shown as done, or at its final share, by
+        # month 12; a baseline or a lower share can
+        end = next((ends.get(at, 0) for name, at in link.items() if isinstance(name, str)
+                    and SequenceMatcher(None, name.split(), cells[1].split(), False).ratio() >= .6), 0)
+        share, final = (re.findall(r'\d+(?=\s*[%٪])', cells[i]) for i in (3, 4))
+        if end > 12 and late <= 12 and not re.search(
+                r'خط (?:ال)?أساس|مرحلي|بدء|baseline|interim|start', cells[3], re.I) \
+                and not (share and final and int(share[0]) < int(final[0])):
+            late = end
         if late > 12:
             cells[3] = (f'لم يحن موعده: يكتمل في الشهر {late}' if ar else
                         f'Not due yet: completed in month {late}')

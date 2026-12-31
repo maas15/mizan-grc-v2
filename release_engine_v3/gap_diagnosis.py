@@ -156,6 +156,7 @@ def parse(answer: Any) -> List[Dict[str, str]]:
                 if 8 <= len(measure) <= 160 and re.search(
                         r'[:：]\s*\S', measure):
                     gap['measure'] = measure
+        _room_for_two(gap)
         out.append(gap)
         place[number] = gap
         after = re.match(r'\s*(\d+)\s*$', str(item.get('after') or ''))
@@ -166,6 +167,21 @@ def parse(answer: Any) -> List[Dict[str, str]]:
     for order in (needs, built, needs):
         _in_order(place, order)
     return out[:7] if len(out) >= 3 else []
+
+
+_TWICE = re.compile(
+    r'(?:مرتين|مرتان|تمرينين|تمرينان|مراجعتين|مراجعتان|اختبارين|twice|two\b).*(?:سنوي|السنة|year|annual)'
+    r'|(?:سنوي|السنة|year|annual).*(?:مرتين|مرتان|تمرينين|تمرينان|مراجعتين|مراجعتان|اختبارين|twice|two\b)'
+    r'|نصف سنوي|semi-?annual', re.I)
+
+
+def _room_for_two(gap: Dict[str, str]) -> None:
+    """Two reviews a year are not held in months 8-10: both were dated there
+    to close the gap in time. The work lasts until the second, half a year on."""
+    if 'measure' in gap and _TWICE.search(gap['measure']):
+        first, last = map(int, gap['months'].split('-'))
+        if last - first < 6:
+            gap['months'] = f'{min(first, 18)}-{min(first, 18) + 6}'
 
 
 _ANALYSIS = re.compile(
