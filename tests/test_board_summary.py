@@ -103,9 +103,10 @@ def test_it_is_saved_in_the_language_of_the_page(client, monkeypatch, lang):
         'frameworks': ['PDPL (Personal Data Protection Law)'],
         'generation_mode': 'drafting', 'challenges': 'c'}).get_json()
     assert reply['success'], reply
-    # the paper, its missing section, the reading that makes them agree, and
-    # the last one for what still contradicts itself
-    assert len(asked) == 4
+    # the paper, its missing section, which activity completes each objective,
+    # the reading that makes them agree, and the last one for what still
+    # contradicts itself
+    assert len(asked) == 5
     assert reply['strategy_id']
     titles = [s['title'] for s in reply['content_json']['sections']]
     assert titles == [f'{n}. {h}' for n, h in enumerate(bs.HEADINGS[lang], 1)]

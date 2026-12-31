@@ -456,7 +456,7 @@ def on_time(sections: Dict[str, str], prompt: str) -> Dict[str, str]:
     found: Dict[str, List[int]] = {}
     for n, line in enumerate(lines):
         cells = split_row(line) if line.lstrip().startswith('|') else []
-        gaps = _CLOSES.findall(cells[1]) if len(cells) == 5 else []
+        gaps = _closed(cells[1]) if len(cells) == 5 else []
         if len(gaps) == 1 and _MONTHS.search(cells[3]):
             found.setdefault(gaps[0], []).append(n)
     for gap, rows in found.items():
@@ -516,7 +516,18 @@ def by_others(sections: Dict[str, str]) -> Dict[str, str]:
 
 _ORDINAL = {w: n for n, w in enumerate((
     'الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع',
-    'الثامن', 'التاسع', 'العاشر', 'الحادي عشر', 'الثاني عشر'), 1)}
+    'الثامن', 'التاسع', 'العاشر', 'الحادي عشر', 'الثاني عشر', 'الثالث عشر',
+    'الرابع عشر', 'الخامس عشر', 'السادس عشر', 'السابع عشر', 'الثامن عشر',
+    'التاسع عشر', 'العشرون', 'الحادي والعشرون', 'الثاني والعشرون',
+    'الثالث والعشرون', 'الرابع والعشرون'), 1)}
+
+
+def months_in(text: str) -> List[int]:
+    """The months named in ``text``, in figures or in words."""
+    text = str(text or '').replace('عشرين', 'عشرون')
+    words = '|'.join(sorted(_ORDINAL, key=len, reverse=True))
+    return [int(a) if a else _ORDINAL[b] for a, b in re.findall(
+        rf'(?:شهر|month)\s+(?:(\d{{1,2}})(?!\d)|({words}))', text, re.I)]
 
 
 def _first_month(cell: str) -> int:
@@ -618,7 +629,7 @@ def after_the_interim(sections: Dict[str, str]) -> Dict[str, str]:
         if not months:
             continue
         start = int(months.group(1))
-        for gap in _CLOSES.findall(cells[1]):
+        for gap in _closed(cells[1]):
             begins.setdefault(gap, start)
         new = later(cells, start)
         if new != cells:
@@ -651,7 +662,7 @@ def owners_exist(sections: Dict[str, str], said: object = '') -> Dict[str, str]:
     for line in (sections.get('roadmap') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
         roles = _roles(cells[2]) if len(cells) == 5 and cells[0].strip().isdigit() else []
-        for gap in _CLOSES.findall(cells[1]) if roles else ():
+        for gap in _closed(cells[1]) if roles else ():
             doer.setdefault(gap, roles[0])
     # the objective in row n closes a gap and is measured by indicator n
     goals = [split_row(x) for x in (sections.get('vision') or '').split('\n')
@@ -1013,6 +1024,19 @@ _CLOSES = re.compile(
     r'(?:[يت]ُ?عالج|معالجة|[يت]ُ?غلق|إغلاق|closes|addresses)\s+(?:الفجوة|gap)\s*(?:رقم|#)?\s*(\d+)', re.I)
 
 
+_IN_BRACKETS = re.compile(r'\((?:الفجوة|gap)\s*(?:رقم|#)?\s*(\d+)\)', re.I)
+
+
+def _closed(activity: str) -> List[str]:
+    """The gaps a roadmap row closes: «— يعالج الفجوة 3», or a plain «(الفجوة
+    3)» when the row is no repeat and names no work of that gap as done."""
+    found = _CLOSES.findall(activity)
+    if found or _AGAIN.match(activity):
+        return found
+    done = _ONCE_DONE.findall(activity)
+    return [n for n in _IN_BRACKETS.findall(activity) if n not in done]
+
+
 def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
     """«إعادة اختبار بعد تعيين الملاك (الفجوة 6)» comes after the months in
     which gap 6 is closed; it was dated before they end."""
@@ -1022,9 +1046,9 @@ def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
         for line in lines:
             cells = split_row(line) if line.lstrip().startswith('|') else []
             months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
-            main = _CLOSES.search(cells[1]) if months else None
+            main = _closed(cells[1]) if months else None
             if main:
-                ends.setdefault(main.group(1), int(months.group(2)))
+                ends.setdefault(main[0], int(months.group(2)))
     def start(line):
         cells = split_row(line) if line.lstrip().startswith('|') else []
         when = (_MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
@@ -1034,7 +1058,7 @@ def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
     for p, lines in enumerate(phases):
         for n, line in enumerate(list(lines)):
             cells = split_row(line) if line.lstrip().startswith('|') else []
-            if len(cells) != 5 or _CLOSES.search(cells[1]):
+            if len(cells) != 5 or _closed(cells[1]):
                 continue
             needs = [ends[g] for g in _ONCE_DONE.findall(cells[1]) if g in ends]
             when = _MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
@@ -1066,6 +1090,84 @@ def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
         '\n'.join(_numbered(lines)) for lines in phases))
 
 
+_AFTER = re.compile(
+    r'\s*[—–،,-]?\s*(?:و?(?:يُ?بدأ|تُ?بدأ|ينطلق|تنطلق)\s+)?بعد\s+(?:الانتهاء من|اكتمال|استكمال'
+    r'|اعتماد|إنجاز|إكمال|إتمام|إعداد|بناء)\s+(?P<ar>[^|،؛.()—–]{3,90})'
+    r'|\s*[—–,-]?\s*(?:(?:starts?|begins?)\s+)?(?:after|once)\s+(?:the\s+)?(?:completion|approval|end) of'
+    r'\s+(?P<en>[^|,;.()—–]{3,90})', re.I)
+
+
+def _stems(text: str) -> set:
+    text = re.sub(r'\bBIA\b|business impact analysis', 'تحليل الأثر', text, flags=re.I)
+    return {re.sub(r'^و?(?:ال|لل|بال)?', '', w) for w in re.findall(r'\w{3,}', text)
+            } - {'نتائج', 'عمال', 'أعمال', 'the', 'and', 'results'}
+
+
+def after_what_is_ready(sections: Dict[str, str]) -> Dict[str, str]:
+    """A row for months 6-11 «بعد الانتهاء من خطة المستودع», when that plan
+    runs until month 8, loses these words: the dates are the agreed ones."""
+    lines = (sections.get('roadmap') or '').split('\n')
+    rows = {}
+    for n, line in enumerate(lines):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        months = (_MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
+                  ) if len(cells) == 5 else None
+        if months and cells[0].isdigit():
+            rows[n] = (cells, int(months.group(1)), int(months.group(months.lastindex)))
+    own = {n: _stems(_AFTER.sub('', r[0][1])) for n, r in rows.items()}
+
+    def ready(what: str, n: int) -> bool:
+        for part in re.split(r'\s+(?:و(?=\w)|and\s)', what):
+            words = _stems(part)
+            fit = {k: len(words & own[k]) / len(words) for k in rows if k != n} if words else {}
+            best = max(fit.values(), default=0)
+            if best >= .6 and min(rows[k][2] for k in fit if fit[k] == best) >= rows[n][1]:
+                return False
+        return True
+    for n, (cells, _first, _last) in rows.items():
+        new = _AFTER.sub(lambda m: m.group() if ready(m.group('ar') or m.group('en'), n)
+                         else ' ' if m.end() < len(m.string) else '', cells[1])
+        new = re.sub(r' {2,}', ' ', new).strip()
+        if new != cells[1] and len(new) > 15:
+            lines[n] = '| ' + ' | '.join([cells[0], new, *cells[2:]]) + ' |'
+    return dict(sections, roadmap='\n'.join(lines))
+
+
+_TEACHES = re.compile(r'\s*(?:برنامج\s+)?(?:تدريب|تأهيل|train)', re.I)
+_AUDITS = re.compile(r'(?:مراجع(?:ة|ات)|تدقيق)\s+(?:ال)?داخلي|(?:المراجع(?:ة|ات)|التدقيق)\s+الداخلي'
+                     r'|internal audits?', re.I)
+
+
+def taught_first(sections: Dict[str, str]) -> Dict[str, str]:
+    """The team is trained for the internal audit before it does one: the
+    audit was in months 18-20 and its training in 21-24."""
+    lines = (sections.get('roadmap') or '').split('\n')
+    taught, done = [], []
+    for n, line in enumerate(lines):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+        if months and _AUDITS.search(cells[1]):
+            (taught if _TEACHES.match(cells[1]) else done).append(
+                (n, cells, int(months.group(1)), int(months.group(2)), months))
+    for n, cells, first, last, months in taught:
+        audit = min((x[2] for x in done), default=0)
+        size = min(last - first, audit - 2)
+        if last < audit or size < 0:
+            continue
+        cells[3] = (cells[3][:months.start()] + f'{audit - 1 - size}-{audit - 1}'
+                    + cells[3][months.end():])
+        lines[n] = '| ' + ' | '.join(cells) + ' |'
+    return dict(sections, roadmap='\n'.join(lines))
+
+
+def unmeasured(sections: Dict[str, str], prompt: str) -> int:
+    """How many of the indicators agreed in ``prompt`` the table is short of."""
+    agreed = len(re.findall(
+        r'(?m)^- (?:الفجوة|Gap) \d+ \(.*(?:المؤشر والمستهدف|indicator and target): ',
+        str(prompt or '')))
+    return max(0, agreed - len(trace_lists(sections)['kpis'])) if agreed else 0
+
+
 _BUILDS_ON = re.compile(
     r'[،,]?\s*(?:بالاستناد إلى|استناداً إلى|بناءً على|اعتماداً على|based on|building on|using)'
     r'\s[^|،,.؛;]{3,120}?(?:الفجوة|gap)\s*(?:رقم|no\.?|#)?\s*(\d+)(?!\d)', re.I)
@@ -1078,9 +1180,9 @@ def nothing_unfinished(sections: Dict[str, str]) -> Dict[str, str]:
     for line in (sections.get('roadmap') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
         months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
-        main = _CLOSES.search(cells[1]) if months else None
+        main = _closed(cells[1]) if months else None
         if main:
-            ends.setdefault(main.group(1), int(months.group(2)))
+            ends.setdefault(main[0], int(months.group(2)))
     out = []
     for line in (sections.get('gaps') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
