@@ -132,7 +132,7 @@ def test_an_objective_without_work_gets_an_activity():
 
 @pytest.mark.parametrize('answer', [
     'no', '| 2 | 0 | 2 | تطبيق ضوابط التشفير | مدير التشفير الجديد | 9 | تقرير |',
-    '| 2 | 0 | 9 | تطبيق ضوابط التشفير | مدير البيانات | 9 | تقرير |', '| 7 | 1 | - | - | - | - | - |'])
+    '| 2 | 0 | 9 | تطبيق ضوابط التشفير | مدير البيانات | 29 | تقرير |', '| 7 | 1 | - | - | - | - | - |'])
 def test_an_unusable_answer_changes_nothing(answer):
     assert bs.covered(_paper(), answer, 'ar') == (_paper(), {})
 
