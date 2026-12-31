@@ -87,6 +87,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
 - المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
 - في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل. ومن ينفذ العمل فيها هو نفسه مالكه التنفيذي في الخارطة.
+- خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
 - موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
 - {how}
 
@@ -175,6 +176,7 @@ Rules:
 - Name a gap in words, never by its number: the board does not see the table of gaps above.
 - The same indicator has the same target for the same month in the objectives, the dashboard and the roadmap.
 - Every row of the RACI table has exactly one A and at least one R, and the one who does the work there is its executive owner in the roadmap.
+- A risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
 - One date for the same work in every section. Give no work to a role before the month it is appointed; name who carries it until then.
 - {how}
 
@@ -304,6 +306,7 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 - إن حدد هدف مستهدفاً لشهر، فاللوحة تحمل المستهدف نفسه للشهر نفسه: ما مستهدفه 95% في الشهر 12 يُكتب 95% في عمود 12 شهراً، ولا يقل عنه في عمود 24 شهراً.
 - إن انتهى الهدف بعد الشهر 12، فمستهدفه في عمود 24 شهراً، ويحمل عمود 12 شهراً مستهدفاً مرحلياً أدنى منه أو «خط أساس مقاس»، لا المستهدف النهائي ولا صفراً ولا عبارة مثل «قيد التنفيذ». وما ينتهي في الشهر 12 أو قبله يحمل مستهدفه في العمودين.
 - كل مهلة في القسم 6، في الاستجابات والتوصية، توافق موعد العمل نفسه في الخارطة: عمل ينتهي في الشهر 6 لا يُطلب إكماله خلال 90 يوماً. وما يُطلب قبله يُسمى إجراءً مؤقتاً يختلف عن العمل الكامل.
+- خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
 - الخيار الموصى به ومستوى استثماره يبقيان كما وردا في القسمين 1 و6.
 - الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس، ويُكتب بالوحدة التي ورد بها دون تحويل.
 - كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل."""
@@ -316,6 +319,7 @@ Read them together, then write sections 1, 5 and 6 again, complete with their he
 - When an objective sets a target for a month, the dashboard has the same target for that month: 95% by month 12 is 95% in the 12-month column, and no less in the 24-month column.
 - When an objective ends after month 12, its target stands in the 24-month column, and the 12-month column has a lower interim target or "Measured baseline", not the final target, zero or words such as "In progress". What ends in month 12 or before has its target in both columns.
 - Every deadline in section 6, in the responses and the recommendation, agrees with the date of the same work in the roadmap: work that ends in month 6 is not asked for within 90 days. What is wanted sooner is named as an interim measure that differs from the full work.
+- A risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
 - The option recommended and its level of investment stay as sections 1 and 6 name them.
 - The current state is a figure only where the sections above say it was measured, in the unit they give it in and not converted.
 - Every row of the RACI table has exactly one A and at least one R."""
