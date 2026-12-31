@@ -21,19 +21,19 @@ from .plain_document import is_separator, split_row
 
 LIMIT = 15
 _DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')
-_GAP = re.compile(r'(?:الفجوة|الفجوتين|الفجوات|Gaps?)\s*#?\s*'
+_GAP = re.compile(r'(?:الفجوة|الفجوتين|الفجوات|Gaps?)\s*(?:رقم|no\.?|#)?\s*'
                   r'(\d+(?:\s*(?:و|and|[,،&-])\s*\d+)*)', re.I)
 _MARK = re.compile(r'[ARCI](?:\s*/\s*[ARCI])?', re.I)
 _ROLE = re.compile(rf'(?:{_MARK.pattern})|[-–—]', re.I)
 
 _CHECK_AR = '''أ) لكل قرار أو سجل أو وثيقة أو عمل يعتمده أحد أو يملكه أو ينفذه أو يراجعه: من المذكور له في كل موضع، في النص وفي حرف A وR من جدول المسؤوليات وفي بقية الجداول. ومن يملك عملاً في الخطة وله عمود في جدول المسؤوليات فله A أو R في صف ذلك العمل، ومن لا عمود له فليس تعارضاً.
 ب) لكل عمل له موعد أو مدة أو نسبة أو مبلغ أو مستهدف: ما المكتوب له في كل موضع، في الأهداف والخطة والأدلة والمؤشرات والنضج والتدريب. والمؤشر يقيس المهلة التي تحددها الوثيقة نفسها.
-ج) لكل ما يحتاج إلى غيره: متى يجهز ومتى يُستخدم. الدليل يُسلَّم قبل مرحلة مراجعته لا قبل الزيارة فقط، ولكل دور يُعيَّن: شهر تعيينه وأول شهر يبدأ فيه عمل باسمه، ولا يعمل قبله إلا إن سُمّي من ينوب عنه. والخطوة الفورية تصلح لقرار يسري في تاريخ لاحق.
+ج) لكل ما يحتاج إلى غيره: متى يجهز ومتى يُستخدم. الدليل يُسلَّم قبل مرحلة مراجعته لا قبل الزيارة فقط، ومهلته تتسع لها المرحلة التي يُطلب فيها، ولكل دور يُعيَّن: شهر تعيينه وأول شهر يبدأ فيه عمل باسمه، ولا يعمل قبله إلا إن سُمّي من ينوب عنه. والخطوة الفورية تصلح لقرار يسري في تاريخ لاحق.
 د) لكل مجموع أو عدد أو إحالة إلى قسم: اجمع الأجزاء وتأكد من الرقم. وقارن الحدين الموضوعين للشيء نفسه.
 هـ) «يُحدد بالقياس» للوضع الحالي وحده، لا لمدة احتفاظ ولا لمستهدف.'''
 _CHECK_EN = '''a) For every decision, register, document or piece of work that somebody approves, owns, does or reviews: who is named for it in each place, in the text, under A and R in the responsibilities table and in the other tables. An owner in the plan who has a column in the responsibilities table has A or R in the row of that work; one without a column is no conflict.
 b) For every piece of work with a date, period, percentage, amount of money or target: what is written for it in each place, in the objectives, plan, guides, indicators, maturity and training. An indicator measures the deadline the document itself sets.
-c) For everything that needs something else: when that is ready and when it is used. Evidence is due before the phase that reviews it, not only before the visit; for each role that is appointed: the month of that and the first month work begins in its name, which is not earlier unless somebody is named to stand in; an immediate step must suit a decision that takes effect later.
+c) For everything that needs something else: when that is ready and when it is used. Evidence is due before the phase that reviews it, not only before the visit, and its deadline fits into the phase in which it is requested; for each role that is appointed: the month of that and the first month work begins in its name, which is not earlier unless somebody is named to stand in; an immediate step must suit a decision that takes effect later.
 d) For every total, count or reference to a section: add up the parts and check the number. Compare two thresholds set for the same thing.
 e) "To be measured" is for the current state only, never for a retention period or a target.'''
 
@@ -96,6 +96,26 @@ def _answers(answer: object) -> List[Tuple[int, str]]:
     return out
 
 
+_BUILT_ON = re.compile(
+    r'(?:بالاستناد|استناداً|بناءً|اعتماداً|بالاعتماد|يُ?بنى|تُ?بنى|بعد|عقب|المُ?نجز|based on|'
+    r'using|after|builds? on|built on|following)[^|.؛;]{0,120}$', re.I)
+
+
+def _gaps_kept(old: str, new: str) -> bool:
+    """The gaps a line names stay, but for one named only as what the work is
+    built on: that is the mistake when the other work comes later."""
+    was, now = _GAP.findall(old), _GAP.findall(new)
+    if was == now:
+        return True
+    left = list(now)
+    for m in _GAP.finditer(old):
+        if left and left[0] == m.group(1):
+            left.pop(0)
+        elif not _BUILT_ON.search(old[:m.start()]):
+            return False
+    return not left
+
+
 def _same_line(old: str, new: str, known: str) -> bool:
     """Whether ``new`` is ``old`` corrected, and not something else."""
     if '\n' in new or new == old.strip() or new.lstrip().startswith('#'):
@@ -123,7 +143,7 @@ def _same_line(old: str, new: str, known: str) -> bool:
     lead = re.match(r'\s*(?:[-*+]\s+)?(?:\*{0,2}\d+(?:\.\d+)+)?', old).group().strip()
     if not new.startswith(lead):
         return False
-    if _GAP.findall(old) != _GAP.findall(new):
+    if not _gaps_kept(old, new):
         return False
     if SequenceMatcher(None, old.split(), new.split(), False).ratio() < 0.5:
         return False
