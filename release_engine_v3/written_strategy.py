@@ -9,6 +9,7 @@ that stays incomplete goes to the older path.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from release_engine_v3.document_prompts import once
@@ -513,6 +514,181 @@ def by_others(sections: Dict[str, str]) -> Dict[str, str]:
     return dict(sections, gaps='\n'.join(out))
 
 
+_ORDINAL = {w: n for n, w in enumerate((
+    'الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع',
+    'الثامن', 'التاسع', 'العاشر', 'الحادي عشر', 'الثاني عشر'), 1)}
+
+
+def _first_month(cell: str) -> int:
+    """The month a guide step begins in: «الشهر 9», «الأشهر 7-9» or «الشهر
+    الحادي عشر»; 0 when it names none."""
+    m = re.search(r'(?:شهر|month)\D{0,12}?(\d{1,2})', cell, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r'(?:الشهر|الشهران|الأشهر)\s+(?:من\s+)?('
+                  + '|'.join(sorted(_ORDINAL, key=len, reverse=True)) + ')', cell)
+    return _ORDINAL[m.group(1)] if m else 0
+
+
+_GAPS_TWO = re.compile(
+    r'(?P<do>[يت]ُ?غلق|[يت]ُ?عالج|إغلاق|معالجة|closes|closing|addresses)\s+'
+    r'(?:الفجوتين|الفجوات|gaps)\s*(?P<of>\d+(?:\s*(?:و|and|[,،&])\s*\d+)+)', re.I)
+
+
+def goals_end(sections: Dict[str, str], prompt: str) -> Dict[str, str]:
+    """An objective due in month 7 «يغلق الفجوتين 4 و7» when gap 7 is closed
+    in month 12: it closes the first and prepares for the other."""
+    ends = {n: int(b) for n, _a, b in _AGREED.findall(str(prompt or ''))}
+    out = []
+    for line in (sections.get('vision') or '').split('\n'):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        due = re.findall(r'\d+', cells[-1]) if len(cells) > 3 and cells[0].isdigit() else []
+        if due:
+            due = int(due[-1])
+
+            def told(m):
+                gaps = re.findall(r'\d+', m.group('of'))
+                late = [g for g in gaps if ends.get(g, 0) > due]
+                now = [g for g in gaps if g not in late]
+                if not late or not now:
+                    return m.group()
+                ar = re.search('[\u0600-\u06ff]', m.group())
+                each = [f'الفجوة {g} التي تُغلق بحلول الشهر {ends[g]}' if ar else
+                        f'gap {g}, which is closed by month {ends[g]}' for g in late]
+                first = (('الفجوة ' if len(now) == 1 else 'الفجوتين ' if len(now) == 2
+                          else 'الفجوات ') + ' و'.join(now)) if ar else (
+                    ('gap ' if len(now) == 1 else 'gaps ') + ' and '.join(now))
+                return m.group('do') + ' ' + first + (
+                    '، ويمهّد لل' + ' ولل'.join(x[2:] for x in each) if ar else
+                    ', and prepares for ' + ' and '.join(each))
+            cells = [_GAPS_TWO.sub(told, c) for c in cells]
+            new = '| ' + ' | '.join(cells) + ' |'
+            if [c.strip() for c in split_row(line)] != cells:
+                line = new
+        out.append(line)
+    return dict(sections, vision='\n'.join(out))
+
+
+_PERMANENT = re.compile(
+    r'(?:تعيين|شغل منصب)\s+(?P<ar>(?:مسؤول|مدير|رئيس|منسق|قائد|مشرف)'
+    r'(?:\s+\S+){1,3}?)\s+الدائم(?!\w)'
+    r'|appoint\w*\s+(?:of\s+)?(?:the\s+|a\s+)?permanent\s+(?P<en>\w+(?:\s+\w+)?'
+    r'\s+(?:manager|officer|director|head|lead))\b', re.I)
+_WAITING = re.compile(
+    r'\s*[،,]?\s*(?:في انتظار|ريثما|إلى حين|لحين|pending|until)[^|،,.؛;—]*'
+    r'(?:الدائم|permanent)[^|،,.؛;—]*?(?=\s*(?:[،,.؛;—]|$))', re.I)
+
+
+def after_the_interim(sections: Dict[str, str]) -> Dict[str, str]:
+    """Work that begins after the permanent manager is in post is not done by
+    the interim one: the guide appointed him in month 2, and the roadmap kept
+    the interim one in charge until month 5."""
+    # permanent role -> (words of the interim one, month); of several steps
+    # that speak of the appointment, the last
+    found: Dict[str, tuple] = {}
+    for line in (sections.get('gaps') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        named = _PERMANENT.search(cells[1]) if len(cells) == 5 else None
+        month = _first_month(cells[3]) if named else 0
+        if month:
+            role = (named.group('ar') or named.group('en')).strip()
+            topic = re.escape(role.split()[-1] if named.group('ar')
+                              else role.split()[0])
+            found[role] = (re.compile(
+                rf'(?:مسؤول|مدير|رئيس|منسق|قائد|مشرف)(?:\s+\S+)?\s+{topic}'
+                r'\s+المؤقت(?!\w)' if named.group('ar') else
+                rf'(?:interim|acting|temporary)\s+{topic}\s+\w+', re.I), max(month, found.get(role, (None, 0))[1]))
+    known = [(interim, role, month) for role, (interim, month) in found.items()]
+    if not known:
+        return sections
+
+    def later(cells, start):
+        for interim, role, month in known:
+            if start > month:
+                cells = [_WAITING.sub('', interim.sub(lambda _m, r=role: r, c)).strip()
+                         if interim.search(c) else c for c in cells]
+        return cells
+    begins: Dict[str, int] = {}
+    out = dict(sections)
+    lines = (sections.get('roadmap') or '').split('\n')
+    for n, line in enumerate(lines):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        months = (_MONTHS.search(cells[3]) or _SINGLE.search(cells[3])
+                  ) if len(cells) == 5 else None
+        if not months:
+            continue
+        start = int(months.group(1))
+        for gap in _CLOSES.findall(cells[1]):
+            begins.setdefault(gap, start)
+        new = later(cells, start)
+        if new != cells:
+            lines[n] = '| ' + ' | '.join(new) + ' |'
+    out['roadmap'] = '\n'.join(lines)
+    lines = (sections.get('pillars') or '').split('\n')
+    for n, line in enumerate(lines):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        gaps = _CLOSES.findall(' '.join(cells)) if len(cells) == 4 else []
+        if len(set(gaps)) == 1 and gaps[0] in begins:
+            new = later(cells, begins[gaps[0]])
+            if new != cells:
+                lines[n] = '| ' + ' | '.join(new) + ' |'
+    out['pillars'] = '\n'.join(lines)
+    return out
+
+
+def _roles(cell: str) -> List[str]:
+    return [x.strip(' *') for x in re.split(r'\s*(?:[،,;؛/&]|\s[—–-]\s|\sand\s)\s*', cell)
+            if x.strip(' *')]
+
+
+def owners_exist(sections: Dict[str, str], said: object = '') -> Dict[str, str]:
+    """An indicator whose owner the plan never appoints or gives any work goes
+    to the one who does that work in the roadmap."""
+    kpis = sections.get('kpis') or ''
+    plan = ' '.join([*(str(sections.get(k) or '') for k in (
+        'pillars', 'gaps', 'roadmap', 'confidence')), str(said or '')]).lower()
+    doer: Dict[str, str] = {}
+    for line in (sections.get('roadmap') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        roles = _roles(cells[2]) if len(cells) == 5 and cells[0].strip().isdigit() else []
+        for gap in _CLOSES.findall(cells[1]) if roles else ():
+            doer.setdefault(gap, roles[0])
+    # the objective in row n closes a gap and is measured by indicator n
+    goals = [split_row(x) for x in (sections.get('vision') or '').split('\n')
+             if re.match(r'\s*\|\s*\d+\s*\|', x)]
+    by_kpi: Dict[str, List[str]] = {}
+    for line in str(sections.get(TRACE) or '').split('\n'):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        if len(cells) == 6 and cells[2] in trace_lists(sections)['gaps']:
+            gap = str(trace_lists(sections)['gaps'].index(cells[2]) + 1)
+            for name in re.split(r'[؛;]\s*', cells[4]):
+                by_kpi.setdefault(name, []).append(gap)
+    unknown: Dict[str, List[str]] = {}
+    at, names = None, trace_lists(sections)['kpis']
+    for line in re.split(r'(?m)^#{3,4}[^\n]*(?:دليل|أدلة|Guide)', kpis)[0].split('\n'):
+        cells = [c.strip(' *') for c in split_row(line)] if line.lstrip().startswith('|') else []
+        if not cells or is_separator(line.strip()):
+            continue
+        if not cells[0].isdigit():
+            at = next((i for i, c in enumerate(cells) if re.fullmatch(
+                r'(?:المالك|الجهة المالكة|المسؤول|Owner|Responsible)', c, re.I)), None)
+            continue
+        if at is None or at >= len(cells) or len(cells) < 4:
+            continue
+        gaps = by_kpi.get(cells[1], []) or (
+            _GAP_NO.findall(' '.join(goals[int(cells[0]) - 1]))
+            if len(goals) == len(names) and 0 < int(cells[0]) <= len(goals) else [])
+        for role in _roles(cells[at]):
+            if role.lower() not in plan and len(role.split()) > 1:
+                unknown.setdefault(role, []).extend(
+                    doer[g] for g in gaps[:1] if g in doer)
+    for role, by in sorted(unknown.items(), key=lambda x: -len(x[0])):
+        if by:
+            who = max(dict.fromkeys(by), key=by.count)
+            kpis = re.sub(rf'(?<!\w){re.escape(role)}(?!\w)', lambda _m: who, kpis)
+    return dict(sections, kpis=kpis)
+
+
 _WHEN = re.compile(
     r'(?:(?:الأشهر|أشهر)|months)\s*(\d{1,2})\s*[-–—]\s*(\d{1,2})'
     r'|(?:(?:ابتداءً|بدءاً|اعتباراً) من الشهر|from month)\s*(\d{1,2})', re.I)
@@ -718,7 +894,8 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
             if (0 < gap <= len(gaps) and 0 < pillar <= len(pillars)
                     and gap not in doing and 5 < len(name) <= 160
                     and min(len(c) for c in cells[4:]) > 3
-                    and name not in known):
+                    and name not in known
+                    and not _is_there(name, gap, sections.get('pillars') or '')):
                 known.add(name)
                 doing[gap] = (pillar, [name, *cells[4:]])
             continue
@@ -760,6 +937,19 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
         sections, roadmap=_with_rows(body, heads, new),
         pillars=_without(_with_rows(
             sections.get('pillars') or '', pillars, joined), drop))
+
+
+def _is_there(name: str, gap: int, pillars: str) -> bool:
+    """An initiative for the same gap has nearly this name already."""
+    words = [w for w in name.split() if len(w) > 2]
+    for line in pillars.split('\n'):
+        cells = split_row(line) if re.match(r'\s*\|\s*\d+\s*\|', line) else []
+        if len(cells) == 4 and str(gap) in _GAP_NO.findall(' '.join(cells[1:3])) \
+                and SequenceMatcher(None, words, [
+                    w for w in _bare(cells[1]).split() if len(w) > 2],
+                    False).ratio() >= .6:
+            return True
+    return False
 
 
 _SETS_UP = r'(?:إنشاء|تأسيس|تشكيل|establish\w*|set(?:ting)? up|form(?:ing|ation of)?|creat\w+)'
@@ -894,10 +1084,10 @@ def nothing_unfinished(sections: Dict[str, str]) -> Dict[str, str]:
     out = []
     for line in (sections.get('gaps') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
-        when = re.search(r'\d+', cells[3]) if len(cells) == 5 else None
+        when = _first_month(cells[3]) if len(cells) == 5 else 0
         if when and cells[0].strip().isdigit():
             step = _BUILDS_ON.sub(
-                lambda m: '' if ends.get(m.group(1), 0) >= int(when.group())
+                lambda m: '' if ends.get(m.group(1), 0) >= when
                 else m.group(), cells[1]).strip()
             if step != cells[1].strip() and len(step) > 15:
                 cells[1] = step

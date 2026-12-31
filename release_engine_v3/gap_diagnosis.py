@@ -87,6 +87,7 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الاسم جملة اسمية لا تزيد على 70 حرفاً. أسماء تصلح لأي منظمة مثل «غياب السياسات» أو «ضعف التوعية» مرفوضة.
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
+- المنصب الشاغر يُغلق بتعيين شاغله الدائم لا المؤقت، ومن يتولاه مؤقتاً يُذكر في الوصف.
 - months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
 - after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل، أو ربط بين أنظمة يلتزم بنموذج بيانات أو معيار مشترك. إن ضمّت القائمة تحليلاً أو تقييماً أو جرداً وعملاً يُبنى عليه، فالعمل يحتاج إليه ولو كان أشد إلحاحاً، وما لا يحتمل الانتظار يُذكر في الوصف إجراءً مؤقتاً. وعمل يتولاه أصحاب أدوار تُعيّن في فجوة أخرى، كتحديث سجل أو تطبيق منهجية في الوحدات، يحتاج إلى تلك الفجوة، ويكون التعيين من أول الأعمال. اكتب 0 إن لم يحتج.
 - measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف بوحدة المؤشر نفسه، ومما تبلغه منظمة بهذا النضج والحجم.
@@ -111,6 +112,7 @@ Write 5 to 7 gaps:
 - The name is a noun phrase of at most 70 characters. Names that fit any organisation, such as "Policy Gap" or "Awareness Gap", are refused.
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
+- A vacant post is closed by appointing its permanent holder, not an interim one; who stands in until then is named in the description.
 - months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
 - after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis, or a link between systems that follows a shared data model or standard. When the list holds an analysis, assessment or inventory and work that is built on it, that work needs it even when it is more urgent; what cannot wait is named in the description as an interim measure. Work carried out by people whose roles another gap appoints, such as keeping a register or applying a method in the units, needs that gap, and the appointment is among the first work. Write 0 when it needs none.
 - measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is in the unit of the indicator, and one that an organisation of this maturity and size can reach.
@@ -159,8 +161,35 @@ def parse(answer: Any) -> List[Dict[str, str]]:
         after = re.match(r'\s*(\d+)\s*$', str(item.get('after') or ''))
         if after:
             needs[number] = int(after.group(1))
+    _on_the_analysis(place, needs)
     _in_order(place, needs)
     return out[:7] if len(out) >= 3 else []
+
+
+_ANALYSIS = re.compile(
+    r'تحليل\s+(?:الأثر|أثر|تأثير)|business impact analysis|\bBIA\b', re.I)
+_PLAN = re.compile(
+    r'خط(?:ة|ط)\s+(?:\S+\s+)?(?:ال)?(?:استمرارية|تعافي|الاستمرارية|التعافي)'
+    r'|(?:continuity|recovery) (?:\w+ )?plans?', re.I)
+
+
+def _on_the_analysis(place: Dict[int, Dict[str, str]],
+                     needs: Dict[int, int]) -> None:
+    """A continuity plan is built on the impact analysis, whether or not the
+    model said so: it dated the plan 3-7 and the analysis 3-5."""
+    def work(gap):
+        return gap.get('action', '')
+    first = next((n for n, g in place.items() if _ANALYSIS.search(work(g))
+                  and not _PLAN.search(work(g))), None)
+    if first is None:
+        return
+    for number, gap in place.items():
+        if number != first and _PLAN.search(work(gap)) \
+                and not _ANALYSIS.search(work(gap)):
+            if not needs.get(number):
+                needs[number] = first
+            if needs.get(first) == number:
+                needs[first] = 0
 
 
 def _in_order(place: Dict[int, Dict[str, str]], needs: Dict[int, int]) -> None:
@@ -285,8 +314,10 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         '\nهذه مواعيد العمل نفسه في الأهداف وأدلة المعالجة وخارطة الطريق '
         'والمؤشرات وعوامل النجاح والمخاطر: لا تكتب له موعداً آخر في أي قسم، ولا '
         'تنقل عبارة «المواعيد المعتمدة» إلى الوثيقة. وما يلزم قبل موعده يُكتب '
-        'إجراءً مؤقتاً صريحاً. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
-        'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين.'
+        'إجراءً مؤقتاً صريحاً، بمن يتولاه وشهر بدئه. ومراجعة العمل وقياسه يأتيان بعد انتهائه. ولا '
+        'تُسند عملاً إلى دور قبل شهر تعيينه؛ سمِّ من يتولاه إلى ذلك الحين. ومن '
+        'يتولى منصباً مؤقتاً ينتهي دوره بآخر شهر من فجوة ذلك المنصب، وما يبدأ بعده '
+        'يُسند إلى شاغله الدائم. ومالك كل مؤشر دور تعيّنه الوثيقة أو تسند إليه عملاً.'
         '\nولكل فجوة مبادرة واحدة على الأقل في الركائز تنفّذ عملها المذكور. '
         'ويُكتب كل عمل في صف واحد من خارطة الطريق ولو امتد إلى المرحلة التالية. '
         'وأول اختبار لخطة أو إجراء يقع ضمن أشهر عمله، وما بعده يُكتب إعادة اختبار.\n'
@@ -298,9 +329,12 @@ def schedule_rule(gaps: Sequence[Dict[str, str]], lang: str,
         '\nThese dates hold for the same work in the objectives, remediation '
         'guides, roadmap, KPIs, success factors and risks: give it no other '
         'date in any section, and do not copy this list into the document. What '
-        'is needed earlier is written as an interim measure. Review and '
+        'is needed earlier is written as an interim measure, with who takes it and the month it starts. Review and '
         'measurement of the work come after it ends. Give no work to a role '
-        'before the month it is appointed; name who carries it until then.'
+        'before the month it is appointed; name who carries it until then. '
+        'An interim holder of a post stands down in the last month of the gap of '
+        'that post; work that begins later belongs to the permanent holder. The '
+        'owner of an indicator is a role this document appoints or gives work to.'
         '\nEach gap has at least one initiative in the pillars that does the '
         'work named for it. Each piece of work has one row in the roadmap, even '
         'when it runs into the next phase. The first test of a plan or procedure '
