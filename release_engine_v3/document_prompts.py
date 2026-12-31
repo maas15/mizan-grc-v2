@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+from .plain_document import split_row
+
 # NCA ECC-2:2024: subdomain -> (Arabic title, English title, number of main
 # controls). From the authority's published control document.
 NCA_ECC = {
@@ -357,9 +359,9 @@ def audit_prompt(topic, scope, framework, framework_label, domain, document, lan
 ## 2. النطاق والمنهجية
 ## 3. معايير التدقيق والاختبارات (جدول من 8 إلى 12 صفاً: # / مرجع الإطار / المتطلب / خطوة الاختبار / الدليل المطلوب / مؤشر عدم الاستيفاء). ما يُقاس كمياً فمؤشره عتبة رقمية مقترحة، مثل نسبة من العينة
 ## 4. الفجوات المحتملة وأثرها (جدول: # / الفجوة المحتملة / رقم الاختبار في القسم 3 / الخطورة إن ثبتت / الأثر / التوصية)، والخطورة منسجمة مع الأثر المذكور
-## 5. قائمة طلب الأدلة (جدول: الدليل / الجهة المالكة / الصيغة / المهلة؛ والمهلة قبل بدء مرحلة مراجعة الوثائق في القسم 6)
-## 6. خطة تنفيذ التدقيق (جدول: المرحلة / النشاط / المسؤول / المدة / المخرج؛ دون سطر لمجموع المدد)
-## 7. احتساب درجة الامتثال وصياغة الرأي (طريقة حساب واحدة: إما اختبارات متساوية الوزن وإما أوزان مكتوبة لكل اختبار مع معادلتها، وجدول: الدرجة / الوصف / الرأي)
+## 5. قائمة طلب الأدلة (جدول: الدليل / الجهة المالكة / الصيغة / المهلة؛ والمهلة أيام عمل من تاريخ الطلب، والطلب يُرسل في أول مرحلة من القسم 6)
+## 6. خطة تنفيذ التدقيق (جدول: المرحلة / النشاط / المسؤول / المدة / المخرج؛ دون سطر لمجموع المدد. مدة المرحلة الأولى تتسع لأطول مهلة في القسم 5، فتصل الأدلة قبل بدء مراجعة الوثائق)
+## 7. احتساب درجة الامتثال وصياغة الرأي (طريقة حساب واحدة: إما اختبارات متساوية الوزن وإما أوزان مكتوبة لكل اختبار مع معادلتها، والدرجة من 100 بوحدة الجدول نفسها؛ وجدول: الدرجة / الوصف / الرأي، والرأي من الأعلى درجةً إلى الأدنى: غير متحفظ، ثم متحفظ، ثم سلبي)
 {_RULES_AR}'''
     head = (f'You are a certified internal auditor in governance, risk and compliance. Subject: {topic}. Domain: {domain}.\n'
             f'Requested scope: {scope_txt}.\n'
@@ -390,10 +392,61 @@ Sections:
 ## 2. Scope and Methodology
 ## 3. Audit Criteria and Tests (table of 8 to 12 rows: # / Framework reference / Requirement / Test step / Evidence needed / Sign of non-fulfilment). Where it can be measured the sign is a proposed threshold in figures, such as a share of the sample
 ## 4. Potential Gaps and Impact (table: # / Potential gap / Test number in section 3 / Severity if confirmed / Impact / Recommendation)
-## 5. Evidence Request List (table: Evidence / Owner / Format / Deadline; due before the document review phase of section 6 begins)
-## 6. Audit Work Plan (table: Phase / Activity / Owner / Duration / Output; no line with the total duration)
-## 7. Scoring and Opinion (one method of calculation: either tests of equal weight or a stated weight for each test with its formula, and table: Score / Description / Opinion)
+## 5. Evidence Request List (table: Evidence / Owner / Format / Deadline; the deadline in working days from the date of the request, which is sent in the first phase of section 6)
+## 6. Audit Work Plan (table: Phase / Activity / Owner / Duration / Output; no line with the total duration. The first phase lasts at least as long as the longest deadline in section 5, so that the evidence is in before the document review begins)
+## 7. Scoring and Opinion (one method of calculation: either tests of equal weight or a stated weight for each test with its formula, giving a score out of 100 in the unit of the table; and table: Score / Description / Opinion, the opinion from the highest score to the lowest: unqualified, then qualified, then adverse)
 {_RULES_EN}'''
+
+
+_ADVERSE = re.compile(r'سلبي|عكسي|معاكس|\badverse\b', re.I)
+_QUALIFIED = re.compile(r'(?<!غير )(?<!غير ال)متحفظ|(?<![\w-])qualified\b', re.I)
+
+
+def scored(text):
+    """The scoring section of an audit file, right side up.
+
+    One gave «adverse» for 60-74 and the milder «qualified» below 60, and
+    divided a sum of weights out of 100 by 100 for a table that goes to 100."""
+    lines = str(text or '').split('\n')
+    tables, at = [], None
+    for n, line in enumerate(lines + ['']):
+        if line.lstrip().startswith('|'):
+            at = n if at is None else at
+        elif at is not None:
+            tables.append((at, n))
+            at = None
+    total, top = 0, 0
+    for a, b in tables:
+        head = [c.strip(' *') for c in split_row(lines[a])]
+        rows = [(n, split_row(lines[n])) for n in range(a + 2, b)]
+        rows = [(n, c) for n, c in rows if len(c) == len(head)]
+        if re.match(r'(?:ال)?وزن|weight', head[-1], re.I):
+            total = sum(float(m.group()) for _n, c in rows
+                        if not re.search(r'مجموع|إجمالي|total', c[0], re.I)
+                        for m in [re.fullmatch(r'\d+(?:\.\d+)?', c[-1].strip(' *'))] if m)
+        if not (re.search(r'درجة|score', head[0], re.I)
+                and re.search(r'رأي|opinion', head[-1], re.I)):
+            continue
+        marks = [[int(x) for x in re.findall(r'\d+', c[0])] for _n, c in rows]
+        if not rows or not all(marks):
+            continue
+        if not any('%' in c[0] or '٪' in c[0] for _n, c in rows):
+            top = max(map(max, marks))
+        harsh = [i for i, (_n, c) in enumerate(rows) if _ADVERSE.search(c[-1])]
+        mild = [i for i, (_n, c) in enumerate(rows) if _QUALIFIED.search(c[-1])]
+        if len(harsh) == len(mild) == 1 and harsh != mild \
+                and max(marks[harsh[0]]) > max(marks[mild[0]]):
+            for i, word, other in ((harsh[0], _ADVERSE, _QUALIFIED),
+                                   (mild[0], _QUALIFIED, _ADVERSE)):
+                n, cells = rows[i]
+                found = other.search(rows[mild[0] if i == harsh[0] else harsh[0]][1][-1])
+                cells = [c.strip() for c in cells]
+                cells[-1] = word.sub(found.group(), cells[-1], count=1)
+                lines[n] = '| ' + ' | '.join(cells) + ' |'
+    if total == 100 and top == 100:
+        lines = [x if x.lstrip().startswith('|') or not re.search(r'[×x*]', x)
+                 else re.sub(r'\s*[÷/]\s*100(?!\s*[×x*\d])', '', x) for x in lines]
+    return '\n'.join(lines)
 
 
 def risk_rules(lang):

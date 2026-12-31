@@ -229,5 +229,5 @@ def test_the_audit_file_asks_for_evidence_before_it_is_reviewed():
     from release_engine_v3.document_prompts import audit_prompt
     ar = audit_prompt('x', 'full', 'ISO 22000', 'ISO 22000', 'y', '', 'ar')
     en = audit_prompt('x', 'full', 'ISO 22000', 'ISO 22000', 'y', '', 'en')
-    assert 'والمهلة قبل بدء مرحلة مراجعة الوثائق' in ar and 'دون سطر لمجموع المدد' in ar
-    assert 'due before the document review phase' in en
+    assert 'فتصل الأدلة قبل بدء مراجعة الوثائق' in ar and 'دون سطر لمجموع المدد' in ar
+    assert 'the evidence is in before the document review begins' in en

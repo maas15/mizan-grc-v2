@@ -78618,8 +78618,8 @@ def api_generate_audit():
             pass
 
         # ── Repair + pre-save structural validation ──────────────────────────────
-        from release_engine_v3.document_prompts import fix_control_numbers
-        content = fix_control_numbers(content, framework)
+        from release_engine_v3.document_prompts import fix_control_numbers, scored
+        content = scored(fix_control_numbers(content, framework))
         content, _aud_val = _repair_and_revalidate(content, 'audit', lang)
         if not _complete:
             _aud_val = _incomplete_note(_aud_val, lang)
@@ -93797,15 +93797,20 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
         keep, ('vision', 'gaps', 'roadmap'), prompt, lang, fixed=('vision',),
         extra=('الأهداف ومواعيدها ثابتة لا تُغيَّر: خطوات كل دليل وصفوف خارطة '
                'الطريق توافقها، ويوافق بعضها بعضاً في أشهر العمل نفسه ومنفذه، '
-               'وكل صف يذكر المرحلة التي هو فيها فعلاً.'
+               'وكل صف يذكر المرحلة التي هو فيها فعلاً. وكل جملة أو خطوة '
+               'تجعل عملاً شرطاً لآخر أو مبنياً على ناتجه، في المقدمة وفي '
+               'الأدلة، توافق ترتيب أشهرهما: لا يُبنى عمل على ناتج لم يكتمل.'
                if lang == 'ar' else
                'The objectives and their dates do not change: the steps of each '
                'guide and the rows of the roadmap agree with them, and with each '
                'other on the months and the owner of the same work; a row names '
-               'the phase it really stands in.'))
+               'the phase it really stands in. Every sentence or step, in the '
+               'introduction and in the guides, that makes one piece of work a '
+               'condition of another or builds on its output agrees with the '
+               'order of their months: nothing is built on an unfinished output.'))
     try:
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
-            _ws.on_time(read, prompt))))
+            _ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt))))))
         if not _ws.problems({k: read[k] for k in _ws.ORDER}, lang):
             keep = read
     except Exception as exc:  # noqa: BLE001

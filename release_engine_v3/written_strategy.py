@@ -414,7 +414,8 @@ def one_row(sections: Dict[str, str]) -> Dict[str, str]:
                 found.setdefault((gaps.pop(), *months.groups()), []).append((p, n))
     drop = set()
     for (_gap, first, last), rows in found.items():
-        if len(rows) != 2 or rows[0][0] == rows[1][0]:
+        if len(rows) != 2 or (rows[0][0] == rows[1][0] and not _REST.match(
+                split_row(phases[rows[1][0]][rows[1][1]])[1])):
             continue
         early, late = rows
         others = [m for n, m in starts[early[0]].items() if n != early[1]]
@@ -423,6 +424,8 @@ def one_row(sections: Dict[str, str]) -> Dict[str, str]:
         a, b = (split_row(phases[x][n]) for x, n in (early, late))
         # the second half names itself «completing» the first
         rest = re.sub(r'^\s*استكمال\s+', '', b[1])
+        if early[0] == late[0]:     # the first says it all
+            rest = ''
         if rest != b[1] and re.match(r'(?:خطة|برنامج|سياسة|دليل|إجراء)\b', rest):
             rest = 'إعداد ' + rest
         activity = rest if len(rest) > len(a[1]) else a[1]
@@ -470,14 +473,20 @@ def on_time(sections: Dict[str, str], prompt: str) -> Dict[str, str]:
 _WHEN = re.compile(
     r'(?:(?:الأشهر|أشهر)|months)\s*(\d{1,2})\s*[-–—]\s*(\d{1,2})'
     r'|(?:(?:ابتداءً|بدءاً|اعتباراً) من الشهر|from month)\s*(\d{1,2})', re.I)
+# «بحلول الشهر 9», and not one of two dates such as a yearly report has
+_BY = re.compile(
+    r'((?:بحلول|قبل نهاية|في|حتى) (?:نهاية )?الشهر|by (?:the end of )?month)\s*(\d{1,2})'
+    r'(?!\s*(?:و|and|[-–—\d]))', re.I)
 
 
 def _promised(sections: Dict[str, str]) -> Dict[str, str]:
-    """Initiative -> the months its own description names."""
+    """Initiative -> the months its own description or output names."""
     out = {}
     for line in (sections.get('pillars') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
-        when = _WHEN.search(cells[2]) if len(cells) == 4 else None
+        when = next(filter(None, (
+            word.search(cell) for cell in cells[2:] for word in (_WHEN, _BY))),
+            None) if len(cells) == 4 else None
         if when:
             out[cells[1].strip(' *')] = when.group()
     return out
@@ -507,6 +516,15 @@ def same_months(sections: Dict[str, str]) -> Dict[str, str]:
             if old.group(3):    # «ابتداءً من الشهر 9» stood without «في»
                 when = ('خلال ' if 'الشهر' in old.group() else 'during ') + when
             cells[2] = cells[2][:old.start()] + when + after
+        if when:
+            # and the output beside it ends when the row does
+            first, last = _MONTHS.search(when).groups()
+            old = _WHEN.search(cells[3])
+            if old and old.group(1):
+                cells[3] = (cells[3][:old.start(1)] + f'{first}-{last}'
+                            + cells[3][old.end(2):])
+            elif not old and len(_BY.findall(cells[3])) == 1:
+                cells[3] = _BY.sub(rf'\g<1> {last}', cells[3])
             line = '| ' + ' | '.join(c.strip() for c in cells) + ' |'
         out.append(line)
     return dict(sections, pillars='\n'.join(out))
@@ -668,6 +686,8 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
             continue
         number, phase = int(cells[0]), int(cells[1])
         first, last = int(months.group(1)), int(months.group(2))
+        if 0 < number <= len(names) and _set_up(names[number - 1], body):
+            continue
         if (not 0 < number <= len(names) or not 0 < phase <= len(heads)
                 or number in seen or not 1 <= first <= last <= 24
                 or cells[2] in '--' or len(cells[4]) < 4):
@@ -697,6 +717,24 @@ def schedule(sections: Dict[str, str], answer: str, lang: str) -> Dict[str, str]
         sections, roadmap=_with_rows(body, heads, new),
         pillars=_without(_with_rows(
             sections.get('pillars') or '', pillars, joined), drop))
+
+
+_SETS_UP = r'(?:إنشاء|تأسيس|تشكيل|establish\w*|set(?:ting)? up|form(?:ing|ation of)?|creat\w+)'
+_BODY = re.compile(_SETS_UP + r'\s+(?:the\s+|an?\s+)?((?:لجنة|اللجنة|مجلس|المجلس|فريق)(?:\s+\S+)?'
+                   r'|(?:\w+\s+)?(?:committee|council|board))', re.I)
+
+
+def _set_up(name: str, roadmap: str) -> bool:
+    """«تأسيس اللجنة التوجيهية» when a row of the roadmap forms it already,
+    among other things: it was added a second time, with later months."""
+    made = _BODY.match(name.strip())
+    if not made:
+        return False
+    return any(
+        re.search(_SETS_UP + r'\s+(?:the\s+|an?\s+)?' + re.escape(made.group(1))
+                  + r'(?!\w)', split_row(line)[1], re.I)
+        for line in roadmap.split('\n')
+        if re.match(r'\s*\|\s*\d+\s*\|', line) and len(split_row(line)) == 5)
 
 
 def _repeats(body: str, names: List[str], again: Dict[int, int]) -> set:
@@ -739,7 +777,7 @@ _SINGLE = re.compile(r'(?:الشهر|month)\s*(\d{1,2})(?!\s*[-–—\d])', re.I
 _ONCE_DONE = re.compile(
     r'(?:بعد|عقب|after|once|following)[^|.؛;]{0,90}?(?:الفجوة|gap)\s*#?\s*(\d+)', re.I)
 _CLOSES = re.compile(
-    r'(?:يعالج|تعالج|معالجة|يغلق|إغلاق|closes|addresses)\s+(?:الفجوة|gap)\s*#?\s*(\d+)', re.I)
+    r'(?:[يت]ُ?عالج|معالجة|[يت]ُ?غلق|إغلاق|closes|addresses)\s+(?:الفجوة|gap)\s*(?:رقم|#)?\s*(\d+)', re.I)
 
 
 def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
@@ -793,6 +831,36 @@ def after_it_ends(sections: Dict[str, str]) -> Dict[str, str]:
         return sections
     return dict(sections, roadmap=before + ''.join(
         '\n'.join(_numbered(lines)) for lines in phases))
+
+
+_BUILDS_ON = re.compile(
+    r'[،,]?\s*(?:بالاستناد إلى|استناداً إلى|بناءً على|اعتماداً على|based on|building on|using)'
+    r'\s[^|،,.؛;]{3,120}?(?:الفجوة|gap)\s*(?:رقم|no\.?|#)?\s*(\d+)(?!\d)', re.I)
+
+
+def nothing_unfinished(sections: Dict[str, str]) -> Dict[str, str]:
+    """A guide step in month 11 «بالاستناد إلى النموذج المُنجز في الفجوة 7»
+    loses these words when gap 7 is closed in months 21-24."""
+    ends: Dict[str, int] = {}
+    for line in (sections.get('roadmap') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+        main = _CLOSES.search(cells[1]) if months else None
+        if main:
+            ends.setdefault(main.group(1), int(months.group(2)))
+    out = []
+    for line in (sections.get('gaps') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        when = re.search(r'\d+', cells[3]) if len(cells) == 5 else None
+        if when and cells[0].strip().isdigit():
+            step = _BUILDS_ON.sub(
+                lambda m: '' if ends.get(m.group(1), 0) >= int(when.group())
+                else m.group(), cells[1]).strip()
+            if step != cells[1].strip() and len(step) > 15:
+                cells[1] = step
+                line = '| ' + ' | '.join(c.strip() for c in cells) + ' |'
+        out.append(line)
+    return dict(sections, gaps='\n'.join(out))
 
 
 def _with_rows(body: str, heads, new: Dict[int, List[List[str]]]) -> str:

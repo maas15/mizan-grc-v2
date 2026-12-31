@@ -96,7 +96,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 
 **الرؤية:** (فقرة: أين ستكون المنظمة بعد 24 شهراً)
 
-**القرار المطلوب من المجلس:** (فقرة: ما الذي يُطلب اعتماده الآن، ولماذا، وضمن أي ميزانية ذُكرت أعلاه)
+**القرار المطلوب من المجلس:** (فقرة: ما الذي يُطلب اعتماده الآن، ولماذا، ومنه الخيار الموصى به من القسم 3 باسمه وبمستوى استثماره نفسه)
 
 ### الأهداف الاستراتيجية
 
@@ -153,7 +153,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 |---|---|---|---|---|
 (4 صفوف)
 
-**التوصية:** (فقرة: القرار الواحد الذي يبدأ التنفيذ، ومن يتولاه، وخلال أي مدة)
+**التوصية:** (فقرة: الخيار الموصى به من القسم 3 باسمه وسبب ترجيحه، وعليه بُنيت الخارطة، ثم القرار الواحد الذي يبدأ التنفيذ، ومن يتولاه، وخلال أي مدة)
 """
     fw = ', '.join(frameworks) or 'the user selected none'
     return f"""Write a "Board Executive Summary" for {domain}, in English, for the members of the board and not for the technical team.
@@ -184,7 +184,7 @@ Write these six sections with their headings and in this order, nothing before o
 
 **Vision:** (one paragraph: where the organisation stands in 24 months)
 
-**Decision requested:** (one paragraph: what the board is asked to approve now, why, and within which budget given above)
+**Decision requested:** (one paragraph: what the board is asked to approve now, and why, with the option of section 3 that is recommended, by its name and with the same level of investment)
 
 ### Strategic Objectives
 
@@ -241,7 +241,7 @@ Write these six sections with their headings and in this order, nothing before o
 |---|---|---|---|---|
 (4 rows)
 
-**Recommendation:** (one paragraph: the one decision that starts the work, who carries it, and by when)
+**Recommendation:** (one paragraph: the option of section 3 that is recommended, by its name and with the reason, which is the one the roadmap follows; then the one decision that starts the work, who carries it, and by when)
 """
 
 
@@ -304,6 +304,7 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 - إن حدد هدف مستهدفاً لشهر، فاللوحة تحمل المستهدف نفسه للشهر نفسه: ما مستهدفه 95% في الشهر 12 يُكتب 95% في عمود 12 شهراً، ولا يقل عنه في عمود 24 شهراً.
 - إن انتهى الهدف بعد الشهر 12، فمستهدفه في عمود 24 شهراً، ويحمل عمود 12 شهراً مستهدفاً مرحلياً أدنى منه أو «خط أساس مقاس»، لا المستهدف النهائي ولا صفراً ولا عبارة مثل «قيد التنفيذ». وما ينتهي في الشهر 12 أو قبله يحمل مستهدفه في العمودين.
 - كل مهلة في القسم 6، في الاستجابات والتوصية، توافق موعد العمل نفسه في الخارطة: عمل ينتهي في الشهر 6 لا يُطلب إكماله خلال 90 يوماً. وما يُطلب قبله يُسمى إجراءً مؤقتاً يختلف عن العمل الكامل.
+- الخيار الموصى به ومستوى استثماره يبقيان كما وردا في القسمين 1 و6.
 - الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس، ويُكتب بالوحدة التي ورد بها دون تحويل.
 - كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل."""
     return f"""These are four sections of one board summary:
@@ -315,6 +316,7 @@ Read them together, then write sections 1, 5 and 6 again, complete with their he
 - When an objective sets a target for a month, the dashboard has the same target for that month: 95% by month 12 is 95% in the 12-month column, and no less in the 24-month column.
 - When an objective ends after month 12, its target stands in the 24-month column, and the 12-month column has a lower interim target or "Measured baseline", not the final target, zero or words such as "In progress". What ends in month 12 or before has its target in both columns.
 - Every deadline in section 6, in the responses and the recommendation, agrees with the date of the same work in the roadmap: work that ends in month 6 is not asked for within 90 days. What is wanted sooner is named as an interim measure that differs from the full work.
+- The option recommended and its level of investment stay as sections 1 and 6 name them.
 - The current state is a figure only where the sections above say it was measured, in the unit they give it in and not converted.
 - Every row of the RACI table has exactly one A and at least one R."""
 
