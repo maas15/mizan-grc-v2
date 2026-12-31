@@ -722,6 +722,11 @@ def _promised(sections: Dict[str, str]) -> Dict[str, str]:
     return out
 
 
+_OTHERS_DATE = re.compile(
+    r'(?:المُ?عدّ?|المُ?نجز|المُ?عتمد|المكتمل|الصادر|المُ?نتهي|prepared|completed|approved|finished|issued)ة?\s*'
+    r'(?:في|خلال|بنهاية|in|during|by)?\s*$', re.I)
+
+
 def same_months(sections: Dict[str, str]) -> Dict[str, str]:
     """An initiative with a roadmap row of its own name has that row's months.
 
@@ -737,6 +742,9 @@ def same_months(sections: Dict[str, str]) -> Dict[str, str]:
         cells = split_row(line) if line.lstrip().startswith('|') else []
         when = dated.get(_bare(cells[1])) if len(cells) == 4 else None
         old = _WHEN.search(cells[2]) if when else None
+        # «وفق نتائج تحليل الأثر المُعدّ في الأشهر 4-6» dates the analysis
+        if old and _OTHERS_DATE.search(cells[2][:old.start()]):
+            old = None
         if old and _MONTHS.search(when).groups() != old.groups()[:2]:
             # what it ran beside in the old months it no longer runs beside
             after = re.sub(r'^\s*(?:بالتوازي|بالتزامن) مع[^،.؛—]*'
