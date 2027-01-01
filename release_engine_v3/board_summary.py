@@ -85,6 +85,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - لا تخترع أرقاماً أو وقائع عن المنظمة. ما لم يُذكر أعلاه اكتبه «غير مقاس حالياً» أو «يحتاج إلى تأكيد الإدارة».
 - كل صف خاص بهذه المنظمة وبالفجوات أعلاه، ولا خلايا فارغة.
 - لا خطوات تقنية ولا أسماء منتجات.
+- مستويات النضج: 1 ابتدائي، 2 تطويري، 3 محدد، 4 مُدار، 5 محسّن. إن ذكرت مستوى فباسمه ورقمه هنا.
 - سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
 - المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
 - في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل. ومن ينفذ العمل فيها هو نفسه مالكه التنفيذي في الخارطة.
@@ -174,6 +175,7 @@ Rules:
 - Invent no figures or facts about the organisation. Where nothing above says it, write "Not measured yet" or "To be confirmed by management".
 - Every row is specific to this organisation and to the gaps above. No empty cells.
 - No technical steps and no product names.
+- Maturity levels: 1 Initial, 2 Developing, 3 Defined, 4 Managed, 5 Optimized. A level you mention has its name and number from here.
 - Name a gap in words, never by its number: the board does not see the table of gaps above.
 - The same indicator has the same target for the same month in the objectives, the dashboard and the roadmap.
 - Every row of the RACI table has exactly one A and at least one R, and the one who does the work there is its executive owner in the roadmap.
@@ -531,7 +533,7 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
 
 {paper}
 
-لكل هدف في جدول الأهداف: ما آخر نشاط في الخارطة يكتمل به كل ما ورد في اسم الهدف ومستهدفه، ولو في شهر غير شهر الهدف؟ إن كان جزء من الهدف لا ينفذه أي نشاط، فاكتب 0، واكتب في بقية الأعمدة العمل نفسه الذي ينفذ ذلك الجزء، لا التحقق منه ولا قياسه ولا إعداد تقرير عنه: مالكه دور ورد أعلاه وعُيّن قبل بدء العمل، وشهره هو شهر الهدف. وتعليق العمل مؤقتاً ليس تنفيذاً لحله الدائم. وما ينفذه نشاط قائم، ولو بصياغة أخرى أو في شهر آخر، ليس ناقصاً. وإن لم ينقص شيء فاكتب رقم ذلك النشاط، ثم «-» في الأعمدة الخمسة بعده؛ ولا يُترك رقم النشاط فارغاً أبداً.
+لكل هدف في جدول الأهداف: ما آخر نشاط في الخارطة يكتمل به كل ما ورد في اسم الهدف ومستهدفه، ولو في شهر غير شهر الهدف؟ إن كان جزء من الهدف لا ينفذه أي نشاط، فاكتب 0، واكتب في بقية الأعمدة العمل نفسه الذي ينفذ ذلك الجزء، لا التحقق منه ولا قياسه ولا إعداد تقرير عنه: مالكه دور ورد أعلاه وعُيّن قبل بدء العمل، وشهره هو شهر الهدف. وتعليق العمل مؤقتاً ليس تنفيذاً لحله الدائم، وإنشاء جهة أو تعيين شاغليها ليس اعتماداً لميثاق أو سياسة. وما ينفذه نشاط قائم، ولو بصياغة أخرى أو في شهر آخر، ليس ناقصاً. وإن لم ينقص شيء فاكتب رقم ذلك النشاط، ثم «-» في الأعمدة الخمسة بعده؛ ولا يُترك رقم النشاط فارغاً أبداً.
 وهذه قائمة الأعمال بأرقامها: أولها الأهداف وعددها {aims}، وتليها مبادرات الركائز، ومع كل منها النتيجة التي وُعد بها المجلس. أجب عن كل عمل برقمه في هذه القائمة وحدها، والمبادرة كأنها هدف: حظر قناة قديمة لا يُنشئ البديل عنها، فإن كان في اسم المبادرة عمل كهذا لا ينفذه أي نشاط فهو ناقص. وشهر العمل الناقص هو الشهر الوارد في نتيجتها، وإلا فشهر الهدف الذي تخدمه:
 {works}
 
@@ -549,7 +551,7 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
 
 {paper}
 
-For each objective in the table: which is the last activity of the roadmap with which everything in its name and target is complete, even in another month than the objective's? When no activity carries out a part of the objective, write 0, and in the other columns the very work that carries out that part, not a check, measurement or report of it: its owner is a role named above and appointed before the work begins, and its month is the month of the objective. Suspending something for the time being is not its lasting solution. What an activity already does, in other words or in another month, is not missing. When nothing is missing write the number of that activity, then "-" in the five columns after it; the activity number is never left out.
+For each objective in the table: which is the last activity of the roadmap with which everything in its name and target is complete, even in another month than the objective's? When no activity carries out a part of the objective, write 0, and in the other columns the very work that carries out that part, not a check, measurement or report of it: its owner is a role named above and appointed before the work begins, and its month is the month of the objective. Suspending something for the time being is not its lasting solution, and setting up an office or filling its posts does not adopt a charter or a policy. What an activity already does, in other words or in another month, is not missing. When nothing is missing write the number of that activity, then "-" in the five columns after it; the activity number is never left out.
 This is the list of the work with its numbers: first the {aims} objectives, then the initiatives of the pillars, each with the result the board was promised. Answer for each by its number in this list only, an initiative as if it were an objective: banning an old channel does not build the one that replaces it, so when the name of an initiative holds such work and no activity does it, it is missing. The month of missing work is the one its result names, or else that of the objective it serves:
 {works}
 
@@ -565,6 +567,10 @@ Then for each of these indicators of the dashboard, given with its final target:
 Answer with the two tables only, one row per objective, per initiative and per indicator, numbers in figures."""
 
 
+_PAPERS = re.compile(
+    r'(?<!\w)(?:ال)?(?P<ar>ميثاق|سياس(?=ة|ات)|لائحة)|\b(?P<en>charter|polic(?=y|ies))', re.I)
+
+
 def covered(sections: Dict[str, str], answer: str, lang: str):
     """(sections with the missing activities in the roadmap, objective -> the
     number of the activity that completes it). An indicator stands there by
@@ -575,7 +581,10 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
     goals = {int(c[0]) for _n, c in _table(sections.get('vision'), 5)}
     if not rows or not goals:
         return sections, {}
-    goals |= set(_initiatives(sections))
+    promises = dict(enumerate(((c[1], c[3]) for _n, c in _table(
+        sections.get('pillars'), 4)), max(goals) + 1))
+    initiatives = {n: name for n, (name, _result) in promises.items()}
+    goals |= set(initiatives)
     phases = list(dict.fromkeys(c[1] for _n, c in rows))
     ends = [max(months_in(c[4]) or [0]) for _n, c in rows]
     paper = f"{sections['vision']} {sections['roadmap']} {sections.get('kpis')}"
@@ -598,6 +607,16 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
         if goal not in goals or goal in seen:
             continue
         seen.add(goal)
+        promised = initiatives.get(goal, '')
+        paper_of = _PAPERS.search(promised)
+        if 0 < done <= len(rows) and paper_of and not re.search(
+                paper_of.group('ar') or paper_of.group('en'),
+                str(sections['roadmap']), re.I):
+            # a charter no row names is not adopted by setting up the office
+            own = rows[done - 1][1]
+            cells = [cells[0], '0', str(phases.index(own[1]) + 1), *promises[goal][:1],
+                     own[3], str(ends[done - 1]), promises[goal][1]]
+            done = 0
         if 0 < done <= len(rows):
             table[next(i for i, t in enumerate(table) if t[0] == lines[rows[done - 1][0]])][2].add(goal)
             continue

@@ -93795,7 +93795,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
     try:
         keep = _ws.link_pillars(_ws.fit_phases(
             _ws.same_months(_ws.in_its_phase(
-                _ws.taught_first(_ws.after_it_ends(keep))))))
+                _ws.taught_first(_ws.taught_in_time(_ws.after_it_ends(keep)))))))
     except Exception as exc:  # noqa: BLE001
         print(f'[STRATEGY-{lang}] pillars not linked: {exc}', flush=True)
     # the guides were written before the roadmap was: the months of the same
@@ -93826,6 +93826,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
             _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(
             _ws.owners_exist(read, data.get('challenges')))))
+        read = _ws.levels_named(read)
         if not _ws.problems({k: read[k] for k in _ws.ORDER}, lang):
             keep = read
     except Exception as exc:  # noqa: BLE001
@@ -93916,6 +93917,7 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
     that is missing, cut off or thin is asked for once more on its own."""
     from release_engine_v3 import board_summary as _bs
     from release_engine_v3.gap_diagnosis import lead_rule
+    from release_engine_v3.written_strategy import levels_named as _levels_named
     label = domain_display_name(domain, lang)
     prompt = _bs.prompt(
         lang, domain=label, profile=profile + lead_rule(
@@ -93961,7 +93963,7 @@ def _generate_board_summary(data, domain, lang, profile, gaps):
                 sections = read
             sections['kpis'] = _bs.with_a_doer(sections['kpis'])
             sections = _bs.one_option(sections)
-            sections = _bs.as_told(sections, data.get('challenges'))
+            sections = _levels_named(_bs.as_told(sections, data.get('challenges')))
     except (ProviderTimeoutError, RuntimeError) as exc:
         print(f'[BOARD] generation failed: {exc}', flush=True)
         return jsonify({'success': False, 'error': str(exc)}), 503

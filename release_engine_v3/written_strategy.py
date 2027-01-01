@@ -834,7 +834,7 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
             '|---|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5. والعمود الأخير هو النشاط '
             'الذي تحتاج المبادرة إلى ناتجه المكتمل، مثل 1.3 للنشاط 3 في المرحلة 1: '
             'توعية أصحاب دور أو تدريبهم ينتظر تعيينهم، والتدريب على منهجية أو على قراءة '
-            'تقرير ينتظر إعدادهما. واكتب 0 إن لم تنتظر شيئاً.\n\n'
+            'تقرير ينتظر إعدادهما، ولا ينتظر نشاطاً يطبّقها المتدربون فيه. واكتب 0 إن لم تنتظر شيئاً.\n\n'
             'الجدول الثاني: صف لكل فجوة من الفجوات أعلاه بلا استثناء. اكتب رقم المبادرة '
             'التي تنفّذ النشاط الرئيسي الذي يغلقها في الخارطة، ثم «-» في بقية الأعمدة. '
             'التوعية بالعمل أو التدريب عليه أو التنبيه إليه أو التصعيد أو حفظ وثائقه أو '
@@ -860,7 +860,8 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
         '|---|---|---|---|---|---|\nWrite months as 3-5. The last column is the activity whose '
         'finished output the initiative needs, such as 1.3 for activity 3 of phase 1: '
         'awareness or training of people in a role waits for their appointment, and '
-        'training on a method or on reading a report waits until that is ready. Write '
+        'training on a method or on reading a report waits until that is ready, but not '
+        'for the activity in which the trained apply it. Write '
         '0 when it waits for nothing.\n\n'
         'Second table: one row for every gap above, leaving none out. Write the number '
         'of the initiative that carries out the main activity closing it in the roadmap, '
@@ -1151,6 +1152,9 @@ _IN_PHASE = re.compile(r'\s*(?:في|ضمن|خلال)\s+المرحلة\s+(?:ال�
                        r'|\s*(?:in|during)\s+phase\s+(?:\d|one|two|three|four)\b', re.I)
 
 
+_PHASE_NOTE = re.compile(r'\s*\([^()]*(?:المرحلة|phase)[^()]*\)', re.I)
+
+
 def waits_fit(sections: Dict[str, str]) -> Dict[str, str]:
     """A review in month 7 «بعد ثلاثة أشهر من التفعيل» of month 6 is one
     «بعد التفعيل»; and a roadmap row does not name the phase of other work,
@@ -1177,8 +1181,11 @@ def waits_fit(sections: Dict[str, str]) -> Dict[str, str]:
     road = []
     for line in (sections.get('roadmap') or '').split('\n'):
         cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
-        if len(cells) == 5 and cells[0].isdigit() and _IN_PHASE.search(cells[1]):
+        if len(cells) == 5 and cells[0].isdigit() and (
+                _IN_PHASE.search(cells[1]) or _PHASE_NOTE.search(cells[3])):
             cells[1] = _IN_PHASE.sub('', cells[1]).strip()
+            # «4-7 (يمتد إلى المرحلة 2)» in a phase that ends in month 7
+            cells[3] = _PHASE_NOTE.sub('', cells[3]).strip()
             line = '| ' + ' | '.join(cells) + ' |'
         road.append(line)
     return dict(sections, gaps='\n'.join(out), roadmap='\n'.join(road))
@@ -1209,6 +1216,80 @@ def taught_first(sections: Dict[str, str]) -> Dict[str, str]:
                     + cells[3][months.end():])
         lines[n] = '| ' + ' | '.join(cells) + ' |'
     return dict(sections, roadmap='\n'.join(lines))
+
+
+_PUTS_TO_USE = re.compile(
+    r'(?:تطبيق|تنفيذ)(?:ها|ه)?(?!\w)(?!\s+(?:ال)?(?:نظام|أداة|منصة|حل)(?!\w))'
+    r'|تأهيل\s+(?:ال)?مورد|apply\w*|qualif\w+', re.I)
+_A_TOOL = re.compile(r'(?<!\w)(?:ال)?(?:نظام|أداة|منصة)(?!\w)|\b(?:tool|platform|system)\b', re.I)
+_APPOINTS = re.compile(r'تعيين|شغل المناصب|appoint', re.I)
+
+
+def taught_in_time(sections: Dict[str, str]) -> Dict[str, str]:
+    """Those who apply a method are trained as it is first applied: risk
+    owners applied theirs in months 8-12 and were trained on it in 13-15,
+    buyers qualified the suppliers in 4-7 and learnt how in 13-15."""
+    about = {}
+    for line in (sections.get('pillars') or '').split('\n'):
+        cells = split_row(line) if line.lstrip().startswith('|') else []
+        gap = _GAP_NO.search(cells[2]) if len(cells) == 4 else None
+        if gap and _TEACHES.match(cells[1]) and not _A_TOOL.search(cells[1]):
+            about[_bare(cells[1])] = gap.group(1)
+    lines = (sections.get('roadmap') or '').split('\n')
+    rows, work = [], {}
+    for n, line in enumerate(lines):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
+        if not months:
+            continue
+        first, last = int(months.group(1)), int(months.group(2))
+        rows.append((n, cells, first, months))
+        if _PUTS_TO_USE.search(cells[1]) and not _APPOINTS.search(cells[1]):
+            for gap in _closed(cells[1])[:1]:
+                work.setdefault(gap, (first, last))
+    for n, cells, first, months in rows:
+        begin, end = work.get(about.get(_bare(cells[1])), (0, 0))
+        if begin and first > end > begin:
+            cells[3] = cells[3][:months.start()] + f'{begin}-{begin + 1}' + cells[3][months.end():]
+            lines[n] = '| ' + ' | '.join(cells) + ' |'
+    return dict(sections, roadmap='\n'.join(lines))
+
+
+# the scale the organisation chose its own level from
+_LEVELS = ((1, 'ابتدائي', 'initial'), (2, 'تطويري', 'developing'), (3, 'محدد', 'defined'),
+           (4, 'مدار', 'managed'), (5, 'محسن', 'optimi[sz]ed'))
+
+
+def levels_named(sections: Dict[str, str]) -> Dict[str, str]:
+    """«مُدار (مستوى 3)» is «محدد (مستوى 3)» on the scale of the form, where
+    «مُدار» is the fourth; the paper then names it so in every place."""
+    def spelt(word):
+        return word if word.isascii() else ''.join(c + '[\u064b-\u0652]*' for c in word)
+    text = '\n'.join(str(v) for v in sections.values())
+    wrong = {}
+    for number, ar, en in _LEVELS:
+        for word, level in ((spelt(ar), r'(?:ال)?مستوى'), (en, 'level')):
+            said = {int(x) for m in re.finditer(
+                rf'(?<!\w)(?:ال)?{word}\s*\(\s*(?:{level}\s*)?([1-5])\s*\)'
+                rf'|(?<!\w){level}\s*([1-5])\s*\(\s*(?:ال)?{word}\s*\)', text, re.I)
+                for x in m.groups() if x}
+            if len(said) == 1 and said != {number}:
+                wrong[word] = (level, _LEVELS[said.pop() - 1])
+    # two names that change places, or a name already in use, are left alone
+    if len(wrong) != 1:
+        return sections
+    (word, (level, (number, ar, en))), = wrong.items()
+    new = ar if level != 'level' else re.sub(r'\[sz\]', 'z', en).capitalize()
+    place = re.compile(
+        rf'(?P<a>(?<!\w)(?:ال)?)(?P<w1>{word})(?=\s*\(\s*(?:{level}\s*)?{number}\s*\))'
+        rf'|(?P<b>(?<!\w){level}\s*{number}\s*\(\s*(?:ال)?)(?P<w2>{word})(?=\s*\))'
+        rf'|(?P<c>(?<!\w){level}(?:\s+(?:ال)?نضج)?\s+)(?P<w3>{word})(?!\w)', re.I)
+
+    def put(m):
+        if m.group('c'):
+            return m.group('c') + (f'«{new}»' if level != 'level' else new)
+        return (m.group('a') or m.group('b') or '') + new
+    return {k: place.sub(put, v) if isinstance(v, str) else v for k, v in sections.items()}
 
 
 def unmeasured(sections: Dict[str, str], prompt: str) -> int:
