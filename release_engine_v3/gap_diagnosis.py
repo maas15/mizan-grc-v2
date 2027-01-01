@@ -175,13 +175,37 @@ _TWICE = re.compile(
     r'|نصف سنوي|semi-?annual', re.I)
 
 
+_HELD = re.compile(
+    r'تقرير|تقارير|اجتماع|مراجع(?:ة|ات)|تمرين|تمارين|اختبار|تدقيق|جلس(?:ة|ات)'
+    r'|report|meeting|review|exercise|\btests?\b|audit|session', re.I)
+_A_YEAR = re.compile(r'سنوي|السنة|year|annual', re.I)
+_TIMES = re.compile(
+    r'[:：][^:：]*?(?<![\d.])(?:(?P<n>3|4|6|12|٣|٤|٦|١٢)(?![\d.٠-٩]|\s*[%٪])'
+    r'|(?P<three>ثلاث|three)|(?P<four>أربع|four))', re.I)
+
+
+def _in_a_year(measure: str) -> int:
+    """How many reports, reviews or exercises a year the target counts."""
+    if _TWICE.search(measure):
+        return 2
+    if not (_HELD.search(measure) and _A_YEAR.search(measure)) or '%' in measure or '٪' in measure:
+        return 0
+    times = _TIMES.search(measure)
+    if not times:
+        return 0
+    return int(times.group('n') or (3 if times.group('three') else 4))
+
+
 def _room_for_two(gap: Dict[str, str]) -> None:
-    """Two reviews a year are not held in months 8-10: both were dated there
-    to close the gap in time. The work lasts until the second, half a year on."""
-    if 'measure' in gap and _TWICE.search(gap['measure']):
+    """Two reviews a year are not held in months 8-10, nor four quarterly
+    reports in 8-11: they were dated there to close the gap in time. The work
+    lasts until the last of them."""
+    times = _in_a_year(gap['measure']) if 'measure' in gap else 0
+    if times:
+        need = 12 - 12 // times
         first, last = map(int, gap['months'].split('-'))
-        if last - first < 6:
-            gap['months'] = f'{min(first, 18)}-{min(first, 18) + 6}'
+        if last - first < need:
+            gap['months'] = f'{min(first, 24 - need)}-{min(first, 24 - need) + need}'
 
 
 _ANALYSIS = re.compile(
