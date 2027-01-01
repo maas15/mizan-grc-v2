@@ -705,7 +705,7 @@ _WHEN = re.compile(
     r'|(?:(?:ابتداءً|بدءاً|اعتباراً) من الشهر|from month)\s*(\d{1,2})', re.I)
 # «بحلول الشهر 9», and not one of two dates such as a yearly report has
 _BY = re.compile(
-    r'((?:بحلول|قبل نهاية|في|حتى) (?:نهاية )?الشهر|by (?:the end of )?month)\s*(\d{1,2})'
+    r'((?:بحلول|قبل نهاية|في|حتى|خلال) (?:نهاية )?الشهر|(?:by|within|during) (?:the end of )?month)\s*(\d{1,2})'
     r'(?!\s*(?:و|and|[-–—\d]))', re.I)
 
 
@@ -761,7 +761,7 @@ def same_months(sections: Dict[str, str]) -> Dict[str, str]:
             if old and old.group(1):
                 cells[3] = (cells[3][:old.start(1)] + f'{first}-{last}'
                             + cells[3][old.end(2):])
-            elif not old and len(_BY.findall(cells[3])) == 1:
+            elif not old and len(re.findall(r'(?:ال)?شهر(?!\w)|\bmonths?\b', cells[3], re.I)) == 1:
                 cells[3] = _BY.sub(rf'\g<1> {last}', cells[3])
             line = '| ' + ' | '.join(c.strip() for c in cells) + ' |'
         out.append(line)
@@ -834,7 +834,7 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
             '|---|---|---|---|---|---|\nتُكتب الأشهر هكذا: 3-5. والعمود الأخير هو النشاط '
             'الذي تحتاج المبادرة إلى ناتجه المكتمل، مثل 1.3 للنشاط 3 في المرحلة 1: '
             'توعية أصحاب دور أو تدريبهم ينتظر تعيينهم، والتدريب على منهجية أو على قراءة '
-            'تقرير ينتظر إعدادهما، ولا ينتظر نشاطاً يطبّقها المتدربون فيه. واكتب 0 إن لم تنتظر شيئاً.\n\n'
+            'تقرير ينتظر إعدادهما، ولا ينتظر نشاطاً يطبّقها المتدربون فيه أو جلسات يحضرونها. واكتب 0 إن لم تنتظر شيئاً.\n\n'
             'الجدول الثاني: صف لكل فجوة من الفجوات أعلاه بلا استثناء. اكتب رقم المبادرة '
             'التي تنفّذ النشاط الرئيسي الذي يغلقها في الخارطة، ثم «-» في بقية الأعمدة. '
             'التوعية بالعمل أو التدريب عليه أو التنبيه إليه أو التصعيد أو حفظ وثائقه أو '
@@ -861,7 +861,7 @@ def schedule_prompt(sections: Dict[str, str], lang: str) -> str:
         'finished output the initiative needs, such as 1.3 for activity 3 of phase 1: '
         'awareness or training of people in a role waits for their appointment, and '
         'training on a method or on reading a report waits until that is ready, but not '
-        'for the activity in which the trained apply it. Write '
+        'for the activity in which the trained apply it or for meetings they sit in. Write '
         '0 when it waits for nothing.\n\n'
         'Second table: one row for every gap above, leaving none out. Write the number '
         'of the initiative that carries out the main activity closing it in the roadmap, '
@@ -1225,6 +1225,10 @@ _A_TOOL = re.compile(r'(?<!\w)(?:ال)?(?:نظام|أداة|منصة)(?!\w)|\b(?
 _APPOINTS = re.compile(r'تعيين|شغل المناصب|appoint', re.I)
 
 
+_AWARE = re.compile(r'(?<!\w)(?:ال)?(?:توعية|وعي)(?!\w)|\bawareness\b', re.I)
+_MEETS = re.compile(r'جلس(?:ة|ات)|اجتماع|تقرير|تقارير|session|meeting|report', re.I)
+
+
 def taught_in_time(sections: Dict[str, str]) -> Dict[str, str]:
     """Those who apply a method are trained as it is first applied: risk
     owners applied theirs in months 8-12 and were trained on it in 13-15,
@@ -1232,11 +1236,14 @@ def taught_in_time(sections: Dict[str, str]) -> Dict[str, str]:
     about = {}
     for line in (sections.get('pillars') or '').split('\n'):
         cells = split_row(line) if line.lstrip().startswith('|') else []
-        gap = _GAP_NO.search(cells[2]) if len(cells) == 4 else None
-        if gap and _TEACHES.match(cells[1]) and not _A_TOOL.search(cells[1]):
+        # «— معالجة الفجوة 2» stands after the name or in the description
+        gap = (re.search(r'(?:الفجو(?:ة|ات|تين)|gaps?)\s*#?\s*(\d+)', cells[1] + ' ' + cells[2], re.I)
+               if len(cells) == 4 else None)
+        if gap and (_TEACHES.match(cells[1]) or _AWARE.search(cells[1])) \
+                and not _A_TOOL.search(cells[1]):
             about[_bare(cells[1])] = gap.group(1)
     lines = (sections.get('roadmap') or '').split('\n')
-    rows, work = [], {}
+    rows, work, meets = [], {}, {}
     for n, line in enumerate(lines):
         cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
         months = _MONTHS.search(cells[3]) if len(cells) == 5 else None
@@ -1247,8 +1254,14 @@ def taught_in_time(sections: Dict[str, str]) -> Dict[str, str]:
         if _PUTS_TO_USE.search(cells[1]) and not _APPOINTS.search(cells[1]):
             for gap in _closed(cells[1])[:1]:
                 work.setdefault(gap, (first, last))
+        # meetings that run for months: those who sit in them learn their part first
+        if last - first >= 6 and _MEETS.search(cells[1]) and not _AWARE.search(cells[1]):
+            for gap in _closed(cells[1])[:1]:
+                meets.setdefault(gap, (first, last))
     for n, cells, first, months in rows:
-        begin, end = work.get(about.get(_bare(cells[1])), (0, 0))
+        name = _bare(cells[1])
+        kinds = (meets,) if _AWARE.search(name) else (work, meets)
+        begin, end = next((k[about[name]] for k in kinds if about.get(name) in k), (0, 0))
         if begin and first > end > begin:
             cells[3] = cells[3][:months.start()] + f'{begin}-{begin + 1}' + cells[3][months.end():]
             lines[n] = '| ' + ' | '.join(cells) + ' |'

@@ -88,7 +88,7 @@ def request(profile: Dict[str, Any], domain: str, frameworks: str,
 - الوصف جملة واحدة: ما الناقص، وأين، وما أثره.
 - action هو العمل الرئيسي الذي يغلق الفجوة، في عشر كلمات على الأكثر.
 - المنصب الشاغر يُغلق بتعيين شاغله الدائم لا المؤقت، ومن يتولاه مؤقتاً يُذكر في الوصف.
-- months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
+- months أول شهر وآخر شهر لذلك العمل بين 1 و24، مثل "2-5": الأشد أثراً أولاً، وبما يحتمله الحجم والميزانية. وآخر شهر هو الذي يبلغ فيه المؤشر مستهدفه: ما مستهدفه تطبيق في الوحدات كلها يمتد حتى تطبيقه فيها، لا حتى اعتماده. وما يعتمد على ناتج عمل آخر في القائمة يبدأ بعد آخر شهر لذلك العمل.
 - after رقم الفجوة في قائمتك التي يحتاج هذا العمل إلى ناتجها المكتمل، مثل خطة تُبنى على تحليل، أو ربط بين أنظمة يلتزم بنموذج بيانات أو معيار مشترك. إن ضمّت القائمة تحليلاً أو تقييماً أو جرداً وعملاً يُبنى عليه، فالعمل يحتاج إليه ولو كان أشد إلحاحاً، وما لا يحتمل الانتظار يُذكر في الوصف إجراءً مؤقتاً. وعمل يتولاه أصحاب أدوار تُعيّن في فجوة أخرى، كتحديث سجل أو تطبيق منهجية في الوحدات، يحتاج إلى تلك الفجوة، ويكون التعيين من أول الأعمال. اكتب 0 إن لم يحتج.
 - measure مؤشر واحد يثبت إغلاق الفجوة، ومستهدفه بعد نقطتين، مثل "نسبة كذا: 90%". المستهدف بوحدة المؤشر نفسه، ومما تبلغه منظمة بهذا النضج والحجم.
 {structure}
@@ -113,7 +113,7 @@ Write 5 to 7 gaps:
 - The description is one sentence: what is missing, where, and its effect.
 - action is the main work that closes the gap, in at most ten words.
 - A vacant post is closed by appointing its permanent holder, not an interim one; who stands in until then is named in the description.
-- months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. Work that needs the output of other work in the list starts after the last month of that work.
+- months are the first and last month of that work between 1 and 24, such as "2-5": the most serious first, and no more at once than the size and budget allow. The last month is the one in which the measure reaches its target: work whose target is use in every unit lasts until it is used there, not until it is approved. Work that needs the output of other work in the list starts after the last month of that work.
 - after is the number, in your list, of the gap whose finished output this work needs, such as a plan built on an analysis, or a link between systems that follows a shared data model or standard. When the list holds an analysis, assessment or inventory and work that is built on it, that work needs it even when it is more urgent; what cannot wait is named in the description as an interim measure. Work carried out by people whose roles another gap appoints, such as keeping a register or applying a method in the units, needs that gap, and the appointment is among the first work. Write 0 when it needs none.
 - measure is the one indicator that proves the gap closed, with its target after a colon, such as "Share of X that are Y: 90%". The target is in the unit of the indicator, and one that an organisation of this maturity and size can reach.
 {structure}
@@ -196,11 +196,26 @@ def _in_a_year(measure: str) -> int:
     return int(times.group('n') or (3 if times.group('three') else 4))
 
 
+_IN_EVERY_UNIT = re.compile(
+    r'نسبة\s+(?:ال)?(?:وحدات|إدارات|أقسام|مواقع|فروع|كليات|مصانع)(?!\w)'
+    r'|(?:share|percentage|proportion|%)\s+of\s+(?:\w+\s+)?(?:units|departments|sites|branches|plants)\b', re.I)
+
+
+_IN_USE = re.compile(r'طبق|تطبيق|أكملت|المكتمل|ملتزم|appl(?:y|ied)|us(?:e|ing)\b|complet|implement|adopt', re.I)
+
+
 def _room_for_two(gap: Dict[str, str]) -> None:
     """Two reviews a year are not held in months 8-10, nor four quarterly
     reports in 8-11: they were dated there to close the gap in time. The work
     lasts until the last of them."""
     times = _in_a_year(gap['measure']) if 'measure' in gap else 0
+    said = re.sub('[\u064b-\u0652]', '', gap.get('measure', ''))
+    if _IN_EVERY_UNIT.search(said) and _IN_USE.search(said):
+        # a method adopted in month 7 was due in 100% of the units that month,
+        # and the roadmap applied it until month 12
+        first, last = map(int, gap['months'].split('-'))
+        if last - first < 5:
+            gap['months'] = f'{min(first, 19)}-{min(first, 19) + 5}'
     if times:
         need = 12 - 12 // times
         first, last = map(int, gap['months'].split('-'))

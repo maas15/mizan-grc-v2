@@ -87,7 +87,7 @@ def prompt(lang: str, *, domain: str, profile: str, gaps: str,
 - لا خطوات تقنية ولا أسماء منتجات.
 - مستويات النضج: 1 ابتدائي، 2 تطويري، 3 محدد، 4 مُدار، 5 محسّن. إن ذكرت مستوى فباسمه ورقمه هنا.
 - سمِّ الفجوة بكلماتها لا برقمها: لا يرى المجلس جدول الفجوات أعلاه.
-- المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ.
+- المستهدف نفسه للمؤشر نفسه وللشهر نفسه في الأهداف ولوحة الأداء وخارطة التنفيذ. وعدد التقارير أو الاجتماعات واحد فيها كلها، وتتسع له أشهر رفعها.
 - في كل صف من مصفوفة المسؤوليات خلية A واحدة، ومعها R واحدة على الأقل. ومن ينفذ العمل فيها هو نفسه مالكه التنفيذي في الخارطة.
 - كل خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري يخصه في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
 - موعد واحد لكل عمل في الأقسام كلها. لا تُسند عملاً إلى دور لم يُعيَّن بعد قبل شهر تعيينه؛ اذكر من يتولاه إلى ذلك الحين.
@@ -329,6 +329,7 @@ def align_prompt(sections: Dict[str, str], lang: str) -> str:
 - إن انتهى الهدف بعد الشهر 12، فمستهدفه في عمود 24 شهراً، ويحمل عمود 12 شهراً مستهدفاً مرحلياً أدنى منه أو «خط أساس مقاس»، لا المستهدف النهائي ولا صفراً ولا عبارة مثل «قيد التنفيذ». وما ينتهي في الشهر 12 أو قبله يحمل مستهدفه في العمودين.
 - كل مهلة في القسم 6، في الاستجابات والتوصية، توافق موعد العمل نفسه في الخارطة: عمل ينتهي في الشهر 6 لا يُطلب إكماله خلال 90 يوماً. وما يُطلب قبله يُسمى إجراءً مؤقتاً يختلف عن العمل الكامل.
 - كل خطر قائم الآن يُوصف بأنه حرج أو لا يحتمل التأجيل، ولا يكتمل علاجه في الشهر الأول، له إجراء مؤقت فوري يخصه في القرار المطلوب والتوصية: ما الذي يُعلَّق أو يُقيَّد من يوم الاعتماد، ومن يتولاه، وإلى أي شهر.
+- عدد التقارير أو الاجتماعات في هدف أو مؤشر لا يزيد على ما ترفعه الخارطة أو تعقده حتى ذلك الشهر: إن رفعت «أول تقريرين» فالمستهدف تقريران لا أربعة. وهدف رفع التقارير ينتهي بانتهاء نشاط رفعها، لا باعتماد قالبها.
 - الخيار الموصى به ومستوى استثماره يبقيان كما وردا في القسمين 1 و6.
 - الوضع الحالي لا يُكتب رقماً إلا إن ذُكر في الأقسام أعلاه أنه مقاس، ويُكتب بالوحدة التي ورد بها دون تحويل.
 - كل صف في مصفوفة المسؤوليات فيه A واحدة، ومعها R واحدة على الأقل، وR لعمود مالك العمل في الخارطة.{told}"""
@@ -342,6 +343,7 @@ Read them together, then write sections 1, 5 and 6 again, complete with their he
 - When an objective ends after month 12, its target stands in the 24-month column, and the 12-month column has a lower interim target or "Measured baseline", not the final target, zero or words such as "In progress". What ends in month 12 or before has its target in both columns.
 - Every deadline in section 6, in the responses and the recommendation, agrees with the date of the same work in the roadmap: work that ends in month 6 is not asked for within 90 days. What is wanted sooner is named as an interim measure that differs from the full work.
 - Every risk that exists now and is called critical or urgent, and whose full treatment is not finished in the first month, has an immediate interim measure of its own in the decision requested and the recommendation: what is suspended or restricted from the day of approval, who does it, and until which month.
+- The number of reports or meetings in an objective or indicator is no more than the roadmap delivers by that month: when it delivers "the first two reports" the target is two, not four. An objective of reporting ends with the activity that sends the reports, not with the approval of their template.
 - The option recommended and its level of investment stay as sections 1 and 6 name them.
 - The current state is a figure only where the sections above say it was measured, in the unit they give it in and not converted.
 - Every row of the RACI table has exactly one A and at least one R, and the R stands in the column of the owner of the work in the roadmap.{told}"""
@@ -666,6 +668,11 @@ def on_the_day(sections: Dict[str, str], link: Dict[int, int], lang: str) -> Dic
     lines = str(out.get('vision') or '').split('\n')
     for n, cells in _table(out.get('vision'), 5):
         end, due = ends.get(link.get(int(cells[0]), 0), 0), months_in(cells[4])
+        # «أربعة تقارير خلال الشهر الثاني عشر إلى الرابع والعشرين» is not due in 18
+        until = re.findall(r'(?:إلى|حتى|بحلول|to|until|by)\s+(?:(?:ال)?شهر\s+|month\s+)?'
+                           r'(\d{1,2}(?![\d%٪])|ال\w+(?:\s+(?:عشر|وال\w+))?)', cells[2], re.I)
+        if until and re.search(r'شهر|month', cells[2], re.I):
+            end = max([end, *(m for u in until for m in months_in('الشهر ' + u) if m <= 24)])
         if end and len(due) == 1 and due[0] != end:
             cells[4] = f'الشهر {end}' if ar else f'Month {end}'
             lines[n] = '| ' + ' | '.join(cells) + ' |'
