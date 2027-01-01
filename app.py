@@ -93821,7 +93821,7 @@ def _save_written_strategy(content, prompt, data, domain, lang='en'):
                'month of the change is the same in every place, and work that '
                'begins after it is given to the permanent one.'))
     try:
-        read = _ws.after_what_is_ready(read)
+        read = _ws.waits_fit(_ws.after_what_is_ready(read))
         read = _ws.after_the_interim(
             _ws.by_others(_ws.nothing_unfinished(_ws.one_row(_ws.on_time(read, prompt)))))
         read = _ws.link_pillars(_ws.fit_phases(_ws.same_months(

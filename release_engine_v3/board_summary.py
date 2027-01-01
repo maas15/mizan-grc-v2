@@ -350,9 +350,9 @@ def _recommended(sections: Dict[str, str]) -> str:
     for line in str(sections.get('gaps') or '').split('\n'):
         cells = [c.strip(' *') for c in line.strip().strip('|').split('|')]
         if line.lstrip().startswith('|') and len(cells) == 5 and re.search(
-                r'\((?:الخيار )?(?:الموصى|recommended)', cells[0], re.I):
+                r'\(\W*(?:الخيار )?(?:(?:ال)?موصى|recommended)', cells[0], re.I):
             ar = re.search('[\u0600-\u06ff]', cells[0])
-            name = re.sub(r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
+            name = re.sub(r'[\s*_]*\(\W*(?:الخيار )?(?:(?:ال)?موصى|recommended)[^)]*\)[\s*_]*', '',
                           cells[0], flags=re.I).strip()
             if not re.match(r'الخيار|option', name, re.I):
                 name = ('الخيار ' if ar else 'Option ') + name
@@ -465,7 +465,7 @@ def one_option(sections: Dict[str, str]) -> Dict[str, str]:
             place = next(i for i, p in enumerate(_PLACES)
                          if m.group('no').lower() in [w.lower() for w in p])
             names[place] = re.sub(
-                r'[\s*_]*\((?:الخيار )?(?:الموصى|recommended)[^)]*\)[\s*_]*', '',
+                r'[\s*_]*\(\W*(?:الخيار )?(?:(?:ال)?موصى|recommended)[^)]*\)[\s*_]*', '',
                 m.group('name'), flags=re.I).strip(' *_«»"')
     out = dict(sections)
     for key in ('vision', 'roadmap', 'confidence'):
@@ -508,6 +508,13 @@ def _table(body: str, columns: int):
             yield n, cells
 
 
+def _initiatives(sections: Dict[str, str]) -> Dict[int, str]:
+    """The initiatives of the pillars, counted on from the last objective."""
+    first = max((int(c[0]) for _n, c in _table(sections.get('vision'), 5)), default=0) + 1
+    return {n: f'{c[1]} ({c[3]})' for n, (_line, c) in enumerate(
+        _table(sections.get('pillars'), 4), first)}
+
+
 def cover_prompt(sections: Dict[str, str], lang: str) -> str:
     """Ask which roadmap activity completes each objective.
 
@@ -515,12 +522,19 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
     and no activity in its roadmap put the encryption in place."""
     paper = f"{sections['vision']}\n\n{sections['roadmap']}"
     signs = '\n'.join(f'{c[0]}. {c[1]}: {c[4]}' for _n, c in _table(sections.get('kpis'), 6))
+    # one list with one count: two tables that both begin at 1 were mixed up
+    works = '\n'.join([f'{int(c[0])}. {c[1]} ({c[2]})' for _n, c in _table(sections['vision'], 5)]
+                      + [f'{n}. {w}' for n, w in _initiatives(sections).items()])
+    aims = len(list(_table(sections['vision'], 5)))
     if lang_of(lang) == 'ar':
         return f"""هذان قسما الأهداف وخارطة التنفيذ من ملخص مجلس الإدارة نفسه:
 
 {paper}
 
-لكل هدف في جدول الأهداف: ما آخر نشاط في الخارطة يكتمل به كل ما ورد في اسم الهدف ومستهدفه، ولو في شهر غير شهر الهدف؟ إن كان جزء من الهدف لا ينفذه أي نشاط، فاكتب 0، واكتب في بقية الأعمدة العمل نفسه الذي ينفذ ذلك الجزء، لا التحقق منه ولا قياسه ولا إعداد تقرير عنه: مالكه دور ورد أعلاه وعُيّن قبل بدء العمل، وشهره هو شهر الهدف. وتعليق العمل مؤقتاً ليس تنفيذاً لحله الدائم. وما ينفذه نشاط قائم، ولو بصياغة أخرى أو في شهر آخر، ليس ناقصاً. وإن لم ينقص شيء فاكتب «-» في بقية الأعمدة.
+لكل هدف في جدول الأهداف: ما آخر نشاط في الخارطة يكتمل به كل ما ورد في اسم الهدف ومستهدفه، ولو في شهر غير شهر الهدف؟ إن كان جزء من الهدف لا ينفذه أي نشاط، فاكتب 0، واكتب في بقية الأعمدة العمل نفسه الذي ينفذ ذلك الجزء، لا التحقق منه ولا قياسه ولا إعداد تقرير عنه: مالكه دور ورد أعلاه وعُيّن قبل بدء العمل، وشهره هو شهر الهدف. وتعليق العمل مؤقتاً ليس تنفيذاً لحله الدائم. وما ينفذه نشاط قائم، ولو بصياغة أخرى أو في شهر آخر، ليس ناقصاً. وإن لم ينقص شيء فاكتب رقم ذلك النشاط، ثم «-» في الأعمدة الخمسة بعده؛ ولا يُترك رقم النشاط فارغاً أبداً.
+وهذه قائمة الأعمال بأرقامها: أولها الأهداف وعددها {aims}، وتليها مبادرات الركائز، ومع كل منها النتيجة التي وُعد بها المجلس. أجب عن كل عمل برقمه في هذه القائمة وحدها، والمبادرة كأنها هدف: حظر قناة قديمة لا يُنشئ البديل عنها، فإن كان في اسم المبادرة عمل كهذا لا ينفذه أي نشاط فهو ناقص. وشهر العمل الناقص هو الشهر الوارد في نتيجتها، وإلا فشهر الهدف الذي تخدمه:
+{works}
+
 | رقم الهدف | رقم النشاط | رقم المرحلة | النشاط الناقص | المالك التنفيذي | الشهر | ما يراجعه المجلس |
 |---|---|---|---|---|---|---|
 
@@ -530,12 +544,15 @@ def cover_prompt(sections: Dict[str, str], lang: str) -> str:
 | رقم المؤشر | رقم النشاط |
 |---|---|
 
-أجب بالجدولين وحدهما، بصف واحد لكل هدف ولكل مؤشر، والأرقام بالأرقام لا بالحروف."""
+أجب بالجدولين وحدهما، بصف واحد لكل هدف ولكل مبادرة ولكل مؤشر، والأرقام بالأرقام لا بالحروف."""
     return f"""These are the objectives and the roadmap of one board summary:
 
 {paper}
 
-For each objective in the table: which is the last activity of the roadmap with which everything in its name and target is complete, even in another month than the objective's? When no activity carries out a part of the objective, write 0, and in the other columns the very work that carries out that part, not a check, measurement or report of it: its owner is a role named above and appointed before the work begins, and its month is the month of the objective. Suspending something for the time being is not its lasting solution. What an activity already does, in other words or in another month, is not missing. When nothing is missing write "-" in the other columns.
+For each objective in the table: which is the last activity of the roadmap with which everything in its name and target is complete, even in another month than the objective's? When no activity carries out a part of the objective, write 0, and in the other columns the very work that carries out that part, not a check, measurement or report of it: its owner is a role named above and appointed before the work begins, and its month is the month of the objective. Suspending something for the time being is not its lasting solution. What an activity already does, in other words or in another month, is not missing. When nothing is missing write the number of that activity, then "-" in the five columns after it; the activity number is never left out.
+This is the list of the work with its numbers: first the {aims} objectives, then the initiatives of the pillars, each with the result the board was promised. Answer for each by its number in this list only, an initiative as if it were an objective: banning an old channel does not build the one that replaces it, so when the name of an initiative holds such work and no activity does it, it is missing. The month of missing work is the one its result names, or else that of the objective it serves:
+{works}
+
 | Objective no. | Activity no. | Phase no. | Missing activity | Executive owner | Month | What the board reviews |
 |---|---|---|---|---|---|---|
 
@@ -545,7 +562,7 @@ Then for each of these indicators of the dashboard, given with its final target:
 | Indicator no. | Activity no. |
 |---|---|
 
-Answer with the two tables only, one row per objective and per indicator, numbers in figures."""
+Answer with the two tables only, one row per objective, per initiative and per indicator, numbers in figures."""
 
 
 def covered(sections: Dict[str, str], answer: str, lang: str):
@@ -558,6 +575,7 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
     goals = {int(c[0]) for _n, c in _table(sections.get('vision'), 5)}
     if not rows or not goals:
         return sections, {}
+    goals |= set(_initiatives(sections))
     phases = list(dict.fromkeys(c[1] for _n, c in rows))
     ends = [max(months_in(c[4]) or [0]) for _n, c in rows]
     paper = f"{sections['vision']} {sections['roadmap']} {sections.get('kpis')}"
@@ -583,24 +601,30 @@ def covered(sections: Dict[str, str], answer: str, lang: str):
         if 0 < done <= len(rows):
             table[next(i for i, t in enumerate(table) if t[0] == lines[rows[done - 1][0]])][2].add(goal)
             continue
+        # the phase follows from the month where the phases name theirs
+        spans = [re.search(r'(\d+)\s*[-–—]\s*(\d+)', p) for p in phases]
         phase, month = (re.search(r'\d+', cells[i]) for i in (2, 5))
+        number = int(phase.group()) if phase else 0
+        label = phases[number - 1] if 0 < number <= len(phases) else ''
+        if all(spans) and month:
+            label = next((p for p, m in zip(phases, spans)
+                          if int(month.group()) <= int(m.group(2))), label)
         roles = re.split(r'\s*(?:[،,/]|\s[—–-]\s)\s*', cells[4])
-        if done or not phase or not month or not 1 <= int(month.group()) <= 24 \
-                or not 0 < int(phase.group()) <= len(phases) or len(cells[3]) < 10 \
+        if done or not label or not month or not 1 <= int(month.group()) <= 24 \
+                or len(cells[3]) < 10 \
                 or len(cells[6]) < 4 or not all(r and r in paper for r in roles):
             continue
         # the same work in other words is there already
-        words = _stems(cells[3])
-        same = next((n for n, c in rows if c[5] == cells[6]
-                     or len(words & _stems(c[2])) >= .6 * max(1, len(words))), None)
+        words, first = _stems(cells[3]), _stems(' '.join(cells[3].split()[:2]))
+        there = [[c.strip() for c in t[0].strip().strip('|').split('|')] for t in table]
+        # «تعيين أمناء البيانات في الوحدات» is not «رسم خريطة البيانات في الوحدات»
+        same = next((t for t, c in zip(table, there) if c[5] == cells[6]
+                     or first <= _stems(c[2])
+                     and len(words & _stems(c[2])) >= .6 * max(1, len(words))), None)
         if same is not None:
-            next(t for t in table if t[0] == lines[same])[2].add(goal)
+            same[2].add(goal)
             continue
-        month, label = int(month.group()), phases[int(phase.group()) - 1]
-        # the phase that has this month, whatever number was given
-        spans = [re.search(r'(\d+)\s*[-–—]\s*(\d+)', p) for p in phases]
-        if all(spans):
-            label = next((p for p, m in zip(phases, spans) if month <= int(m.group(2))), label)
+        month = int(month.group())
         row = '| ' + ' | '.join(('0', label, cells[3], cells[4],
                                  f'الشهر {month}' if ar else f'Month {month}', cells[6])) + ' |'
         near = [i for i, t in enumerate(table) if t[0].split('|')[2] == row.split('|')[2]]

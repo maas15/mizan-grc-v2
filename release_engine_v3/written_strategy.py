@@ -1141,6 +1141,49 @@ def after_what_is_ready(sections: Dict[str, str]) -> Dict[str, str]:
     return dict(sections, roadmap='\n'.join(lines))
 
 
+_WAIT = re.compile(
+    r'بعد\s+(?:(?P<one>شهر)|(?P<two>شهرين)|(?P<n>\d+|ثلاثة|أربعة|خمسة|ستة)\s+أشهر)\s+من\s+(?P<ar>ال?تفعيل\w*|ال?إطلاق\w*)'
+    r'|(?P<en_n>\d+|one|two|three|four|six)\s+months?\s+after\s+(?P<en>(?:its\s+|the\s+)?(?:activation|launch))', re.I)
+_COUNT = {'ثلاثة': 3, 'أربعة': 4, 'خمسة': 5, 'ستة': 6,
+          'one': 1, 'two': 2, 'three': 3, 'four': 4, 'six': 6}
+_STARTED = re.compile(r'تفعيل|إطلاق|activat|launch', re.I)
+_IN_PHASE = re.compile(r'\s*(?:في|ضمن|خلال)\s+المرحلة\s+(?:الأولى|الثانية|الثالثة|الرابعة|\d)(?!\w)'
+                       r'|\s*(?:in|during)\s+phase\s+(?:\d|one|two|three|four)\b', re.I)
+
+
+def waits_fit(sections: Dict[str, str]) -> Dict[str, str]:
+    """A review in month 7 «بعد ثلاثة أشهر من التفعيل» of month 6 is one
+    «بعد التفعيل»; and a roadmap row does not name the phase of other work,
+    which may have moved since: the months are beside it."""
+    out, begun = [], 0
+    for line in (sections.get('gaps') or '').split('\n'):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        if not cells:
+            begun = 0
+        elif len(cells) == 5 and cells[0].isdigit():
+            wait = _WAIT.search(cells[1])
+            ends = months_in(cells[3]) + [int(n) for n in re.findall(r'\d+', cells[3])]
+            if wait and begun and ends:
+                n = wait.group('n') or (wait.group('en_n') or '').lower()
+                need = (1 if wait.group('one') else 2 if wait.group('two')
+                        else int(n) if n.isdigit() else _COUNT[n])
+                if max(ends) - begun < need:
+                    cells[1] = _WAIT.sub(lambda m: f'بعد {m.group("ar")}' if m.group('ar')
+                                         else f'after {m.group("en")}', cells[1], count=1)
+                    line = '| ' + ' | '.join(cells) + ' |'
+            elif not wait and _STARTED.search(cells[1]) and ends:
+                begun = max(ends)
+        out.append(line)
+    road = []
+    for line in (sections.get('roadmap') or '').split('\n'):
+        cells = [c.strip() for c in split_row(line)] if line.lstrip().startswith('|') else []
+        if len(cells) == 5 and cells[0].isdigit() and _IN_PHASE.search(cells[1]):
+            cells[1] = _IN_PHASE.sub('', cells[1]).strip()
+            line = '| ' + ' | '.join(cells) + ' |'
+        road.append(line)
+    return dict(sections, gaps='\n'.join(out), roadmap='\n'.join(road))
+
+
 _TEACHES = re.compile(r'\s*(?:برنامج\s+)?(?:تدريب|تأهيل|train)', re.I)
 _AUDITS = re.compile(r'(?:مراجع(?:ة|ات)|تدقيق)\s+(?:ال)?داخلي|(?:المراجع(?:ة|ات)|التدقيق)\s+الداخلي'
                      r'|internal audits?', re.I)
